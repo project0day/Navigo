@@ -1,33 +1,36 @@
-/// v6.7 place search: a real full-screen window with live suggestions.
-///
-/// Two bugs the user named: «выходит снизу отдельное окно sheets — зачем?»
-/// and «полностью окно полноценное, а не поверх экрана». So this is not a
-/// modal sheet any more — it is its own opaque page on the navigator stack,
-/// and because the map lives in the route BELOW, this page is free to resize
-/// with the keyboard (the old «панель поднимает карту» ban only applied to
-/// sheets drawn over the live map).
 library;
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/lux_theme.dart';
+import '../core/place_icons.dart';
 import '../core/strings.dart';
 import '../places/geocoding.dart';
+import '../places/nearby.dart';
+import '../places/pin_names.dart';
+import '../places/place_text.dart';
+import 'place_sheet.dart' show placeCategoryIcon;
 import 'widgets.dart';
 
-Future<LuxPlace?> openPlaceSearch(BuildContext context, {LuxCam? camera}) =>
+Future<LuxPlace?> openPlaceSearch(BuildContext context,
+        {LuxCam? camera, String query = ''}) =>
     Navigator.of(context).push<LuxPlace>(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => PlaceSearchPage(camera: camera),
+        builder: (_) => PlaceSearchPage(camera: camera, query: query),
       ),
     );
 
 class PlaceSearchPage extends StatefulWidget {
-  const PlaceSearchPage({super.key, this.camera});
+  const PlaceSearchPage({super.key, this.camera, this.query = ''});
+
+  /// Searched for as soon as the page opens.
+  final String query;
 
   /// Live camera — the anchor when there is no GPS fix yet.
   final LuxCam? camera;
@@ -51,9 +54,16 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   @override
   void initState() {
     super.initState();
+    _ctrl.text = widget.query;
     _ctrl.addListener(_onTextChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _focus.requestFocus();
+      if (!mounted) return;
+      unawaited(PinNames.resolve(context.read<AppState>(), _geo));
+      if (widget.query.isEmpty) {
+        _focus.requestFocus();
+      } else {
+        _searchRemote(widget.query.trim(), submitted: true);
+      }
     });
   }
 
@@ -72,13 +82,39 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
 
   void _onChanged(String q) {
     _timer?.cancel();
+    _kind = null;
     _timer = Timer(
       const Duration(milliseconds: 300),
       () => _searchRemote(q.trim()),
     );
   }
 
-  Future<void> _searchRemote(String q) async {
+  final Nearby _nearby = Nearby();
+
+  /// The category being shown, null for a text search.
+  String? _kind;
+
+  Future<void> _showKind(String key) async {
+    final at = _anchor(context.read<AppState>());
+    if (at == null) return;
+    _timer?.cancel();
+    _focus.unfocus();
+    final token = ++_token;
+    setState(() {
+      _kind = key;
+      _remote = [];
+      _busy = true;
+    });
+    _ctrl.text = pt(key);
+    final res = await _nearby.find(key, at.lat, at.lon);
+    if (!mounted || token != _token) return;
+    setState(() {
+      _remote = res ?? [];
+      _busy = false;
+    });
+  }
+
+  Future<void> _searchRemote(String q, {bool submitted = false}) async {
     final token = ++_token;
     if (q.length < 2) {
       setState(() {
@@ -92,7 +128,8 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       final res = await _geo.suggest(
         q,
         near: _anchor(context.read<AppState>()),
-        language: Localizations.maybeLocaleOf(context)?.toLanguageTag(),
+        language: S.current.languageCode,
+        submitted: submitted,
       );
       if (!mounted || token != _token) return;
       setState(() {
@@ -132,6 +169,10 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
 
   void _clear() {
     _ctrl.clear();
+    _token++;
+    _kind = null;
+    _remote = [];
+    _busy = false;
     _focus.requestFocus();
   }
 
@@ -141,7 +182,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     final state = context.watch<AppState>();
     final q = _ctrl.text.trim();
     final searching = q.length >= 2;
-    final local = _local(state, q);
+    final local = _kind == null ? _local(state, q) : const <LuxPlace>[];
     final remote = _remote
         .where((p) => !local.any((l) => l.lat == p.lat && l.lon == p.lon))
         .toList();
@@ -161,7 +202,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                   IconButton(
                     onPressed: () => Navigator.of(context).maybePop(),
                     icon: Icon(
-                      Icons.arrow_back_rounded,
+                      Symbols.arrow_back_rounded,
                       size: 22,
                       color: t.onBackground,
                     ),
@@ -171,13 +212,18 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                       controller: _ctrl,
                       focusNode: _focus,
                       onChanged: _onChanged,
-                      onSubmitted: (v) => _searchRemote(v.trim()),
+                      onSubmitted: (v) {
+                        _timer?.cancel();
+                        _searchRemote(v.trim(), submitted: true);
+                      },
                       onClear: _clear,
                     ),
                   ),
                 ],
               ),
             ),
+            if (!searching || _kind != null)
+              _KindChips(selected: _kind, onTap: _showKind),
             Expanded(
               child: nothing
                   ? _EmptyState(query: q)
@@ -220,12 +266,8 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
 
   List<Widget> _quickSection(AppState state) {
     final t = luxThemeOf(context);
-    final mine = <LuxPlace?>[
-      state.home,
-      state.work,
-      ...state.favorites,
-    ].whereType<LuxPlace>().toList();
-    if (mine.isEmpty && state.recents.isEmpty) {
+    final own = [state.home, state.work].whereType<LuxPlace>().toList();
+    if (own.isEmpty && state.favorites.isEmpty && state.recents.isEmpty) {
       return [
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 34),
@@ -239,53 +281,162 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       ];
     }
     return [
-      for (final p in mine) _row(p, saved: true),
+      for (final p in own) _row(p, saved: true),
       if (state.recents.isNotEmpty) ...[
-        const _SectionGap(),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
-          child: Row(
-            children: [
-              Icon(Icons.history_rounded, size: 14, color: t.textMuted),
-              const SizedBox(width: 7),
-              Text(
-                S.of('recent').toUpperCase(),
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.9,
-                  color: t.textMuted,
-                ),
-              ),
-            ],
-          ),
-        ),
+        if (own.isNotEmpty) const _SectionGap(),
+        _head(Symbols.history_rounded, S.of('recent')),
         for (final p in state.recents.take(8)) _row(p),
+      ],
+      if (state.favorites.isNotEmpty) ...[
+        const _SectionGap(),
+        _head(Symbols.star_rounded, S.of('favorites')),
+        for (final p in state.favorites) _row(p, saved: true),
       ],
     ];
   }
 
-  Widget _row(LuxPlace p, {bool saved = false}) {
-    final icon = p.kind == 'home'
-        ? Icons.home_rounded
-        : p.kind == 'work'
-        ? Icons.work_rounded
-        : saved
-        ? Icons.star_rounded
-        : Icons.place_rounded;
+  Widget _head(IconData icon, String text) {
+    final t = luxThemeOf(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: LuxTile(
-        icon: icon,
-        title: p.name,
-        subtitle: p.subtitle.isEmpty ? null : p.subtitle,
-        selected: saved,
-        trailing: p.distanceKm == null
-            ? null
-            : LuxPill(label: _distance(p.distanceKm!), dense: true),
-        onTap: () => _pick(p),
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 6),
+      child: Row(
+        children: [
+          Icon(icon, size: 14, color: t.textMuted),
+          const SizedBox(width: 7),
+          Text(
+            text.toUpperCase(),
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.9,
+              color: t.textMuted,
+            ),
+          ),
+        ],
       ),
     );
+  }
+
+  Widget _row(LuxPlace p, {bool saved = false}) {
+    final t = luxThemeOf(context);
+    final mine = p.kind == 'home' || p.kind == 'work'
+        ? null
+        : context.read<AppState>().favoriteAt(p);
+    if (mine != null) {
+      saved = true;
+      if (p.name != mine.name || p.icon != mine.icon) p = mine;
+    }
+    final cat = p.category ?? (p.kind == 'poi' ? p.subtitle : null);
+    final key = cat == null
+        ? null
+        : (cat == 'street' ? 'street' : categoryKey(cat));
+    final (IconData icon, Color color) = p.kind == 'home'
+        ? (Symbols.home_rounded, const Color(0xFF2E9E62))
+        : p.kind == 'work'
+            ? (Symbols.work_rounded, const Color(0xFF8A5CF6))
+            : saved
+                ? (
+                    placeIcon(p.icon),
+                    kFavPinColors[
+                        p.colorIdx.clamp(0, kFavPinColors.length - 1)],
+                  )
+                : _catStyle(key, cat, t);
+    final catLabel = key == null || key == 'place' || key == 'street'
+        ? null
+        : pt(key);
+    final addr = p.kind == 'poi' ? '' : p.subtitle;
+    final own = p.kind == 'home'
+        ? S.of('home')
+        : p.kind == 'work'
+            ? S.of('work')
+            : null;
+    final title = own ?? p.name;
+    final named = own != null && !PinNames.isPin(p.name) && p.name != own;
+    final sub = [
+      ?catLabel,
+      if (named) p.name,
+      if (addr.isNotEmpty && addr != p.name) addr,
+    ].join(' · ');
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => _pick(p),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              child: Icon(icon, size: 21, color: Colors.white, fill: 1),
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                      color: t.onBackground,
+                    ),
+                  ),
+                  if (sub.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        sub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: t.textMuted),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (p.distanceKm != null) ...[
+              const SizedBox(width: 10),
+              Text(
+                _distance(p.distanceKm!),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: t.textMuted,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  (IconData, Color) _catStyle(String? key, String? cat, LuxTheme t) {
+    if (key == null) return (Symbols.location_on_rounded, const Color(0xFF8E96A3));
+    if (key == 'street') return (Symbols.add_road_rounded, const Color(0xFF8E96A3));
+    const cityLike = {'city', 'town', 'village', 'suburb', 'hamlet', 'locality', 'quarter', 'neighbourhood'};
+    if (cityLike.contains(cat)) {
+      return (Symbols.location_city_rounded, const Color(0xFF6B7A90));
+    }
+    final color = switch (key) {
+      'restaurant' || 'fast_food' || 'cafe' || 'bar' || 'bakery' ||
+      'ice_cream' => const Color(0xFFF08A24),
+      'supermarket' || 'mall' || 'shop' => const Color(0xFF8A5CF6),
+      'pharmacy' || 'hospital' || 'doctors' || 'dentist' ||
+      'veterinary' => const Color(0xFFE5484D),
+      'bus' || 'tram' || 'subway' || 'station' || 'airport' || 'parking' ||
+      'fuel' || 'charging' => const Color(0xFF2F7DE1),
+      'museum' || 'castle' || 'theatre' || 'cinema' || 'attraction' ||
+      'worship' => const Color(0xFFD9468F),
+      'park' || 'sport' || 'stadium' => const Color(0xFF2FA24F),
+      'hotel' => const Color(0xFF7A6CD8),
+      _ => t.primary,
+    };
+    return (placeCategoryIcon(cat ?? ''), color);
   }
 
   String _distance(double km) {
@@ -320,19 +471,17 @@ class _SearchField extends StatelessWidget {
       decoration: BoxDecoration(
         color: t.surfaceAlt,
         borderRadius: BorderRadius.circular(25),
-        border: Border.all(color: t.outline.withValues(alpha: 0.8)),
       ),
       padding: const EdgeInsets.symmetric(horizontal: 6),
       child: Row(
         children: [
           const SizedBox(width: 8),
-          Icon(Icons.search_rounded, size: 21, color: t.primary),
+          Icon(Symbols.search_rounded, size: 22, color: t.textMuted),
           const SizedBox(width: 8),
           Expanded(
             child: TextField(
               controller: controller,
               focusNode: focusNode,
-              autofocus: true,
               onChanged: onChanged,
               onSubmitted: onSubmitted,
               textInputAction: TextInputAction.search,
@@ -351,7 +500,61 @@ class _SearchField extends StatelessWidget {
           if (controller.text.isNotEmpty)
             IconButton(
               onPressed: onClear,
-              icon: Icon(Icons.cancel_rounded, size: 21, color: t.textMuted),
+              icon: Icon(Symbols.cancel_rounded, size: 21, color: t.textMuted),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _KindChips extends StatelessWidget {
+  const _KindChips({required this.selected, required this.onTap});
+  final String? selected;
+  final ValueChanged<String> onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return SizedBox(
+      height: 48,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+        children: [
+          for (final k in kNearby.keys)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Material(
+                color: k == selected ? t.primary : t.surfaceAlt,
+                borderRadius: BorderRadius.circular(19),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => onTap(k),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 13),
+                    child: Row(
+                      children: [
+                        Icon(
+                          placeCategoryIcon(k),
+                          size: 18,
+                          fill: 1,
+                          color: k == selected ? t.onPrimary : t.primary,
+                        ),
+                        const SizedBox(width: 7),
+                        Text(
+                          pt(k),
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: k == selected ? t.onPrimary : t.onBackground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
         ],
       ),
@@ -388,7 +591,7 @@ class _EmptyState extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.travel_explore_rounded, size: 40, color: t.textMuted),
+            Icon(Symbols.travel_explore_rounded, size: 40, color: t.textMuted),
             const SizedBox(height: 12),
             Text(
               S.of('noResults'),

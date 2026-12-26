@@ -1,14 +1,20 @@
 /// App state: persisted settings + live navigation state (ChangeNotifier).
 library;
 
+import '../places/street_photos.dart';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../route/route_service.dart' show Lane;
 import '../route/speed_cameras.dart';
 import '../route/transit_model.dart';
+import '../route/transit_session.dart' show RidePhase;
 import 'lux_theme.dart';
+import 'place_icons.dart';
+import 'dlog.dart';
 import 'strings.dart';
 
 /// The ONE version the UI shows. It used to be a literal in the About block,
@@ -35,22 +41,8 @@ extension TravelModeX on TravelMode {
 /// v5.5: what the user optimises for when several route variants exist.
 enum RoutePref { fast, short }
 
-/// v5.6: WHAT MOVES on the map while navigating — the user asked for a
-/// settings choice («сделай в настройках выбор кто будет двигаться стрелка
-/// машина … после запуска маршрута только точка местоположения она не
-/// меняется на стрелку или же машину»). [auto] derives the marker from the
-/// travel profile: авто → стрелка, велосипед → велосипед, пешком → человек
-/// («для велосипеда пусть будет велосипед для пешехода пусть будет
-/// человечек»). [dot] keeps the classic round location dot.
 enum PuckPref { auto, arrow, car, dot }
 
-/// v5.9: HOW BUILDINGS RENDER — the user asked for flat footprints back
-/// («Добавь здания не 3d а обычные чтобы я сам выбрал на карте какие
-/// будут!») plus the freedom to pick the mode himself:
-///   [flat]   quiet 2D footprints — the new default;
-///   [threeD] the classic extruded skyline;
-///   [off]    nothing — satellite-clean ground.
-/// In EVERY flat/3D mode the footprints stay tappable (выбор здания тапом).
 enum BuildingsMode { flat, threeD, off }
 
 /// The RESOLVED marker kind actually drawn on the map.
@@ -69,64 +61,13 @@ PuckKind resolvePuck(PuckPref pref, TravelMode mode) => switch (pref) {
   },
 };
 
-/// BASE MAP STYLE: the THEMES the user asked for. Graphite, Noir and
-/// Forest are COLORS OF THE MAP ITSELF (premium hosted cartography), not app
-/// skins. The app itself has exactly two looks: light and dark.
-///
-/// v5.2: TEN premium recolors of the Classic (Liberty) document — 5 dark +
-/// 5 light — appended AFTER the v5.1 values so saved `lux.mapStyle` indices
-/// keep meaning exactly what they meant (enum order is a persisted format).
-enum MapStyle {
-  classic,
-  graphite,
-  noir,
-  forest,
-  satellite,
-  relief,
-  // v5.2 premium dark recolors of Classic.
-  midnight,
-  amethyst,
-  emerald,
-  abyss,
-  espresso,
-  // v5.2 premium light recolors of Classic.
-  pearl,
-  sand,
-  arctic,
-  rose,
-  mint,
-  // v6.3: the user's style bake-off («все стили рядом сделаем») — hosted
-  // keyless OSM Bright (OpenFreeMap, same infra as Classic). Appended at
-  // the end so saved lux.mapStyle indices keep their meaning.
-  bright,
-  // v6.5 MEGA-PREMIUM CARTOGRAPHIES («сделай две именно совершенно другие!
-  // отрисовка poi, тайлы — совершенно другой стиль!»): Atlas (light) and
-  // Onyx (dark) — complete from-scratch documents in the spirit of Apple
-  // Maps (github.com/dddevid/…, MIT), NOT recolors of Classic: own road
-  // hierarchy, own POI chip system, own label ladder. Same enum slots as
-  // the retired v6.4 paint-rewrites (porcelain/obsidian) → persisted
-  // indices keep their meaning.
-  silk,
-  onyx,
-}
+/// The three basemaps: the light and dark cartography and satellite imagery.
+enum MapStyle { light, dark, satellite }
 
-/// v6.8: the themes AUTO-NIGHT is allowed to paint = the dark slice of the
-/// catalog, minus satellite (a photo basemap cannot be "made night"). The
-/// list lives here rather than next to [kMapStyleCatalog] because
-/// map_catalog.dart already imports this library.
-bool isNightCapable(MapStyle s) => switch (s) {
-  MapStyle.noir ||
-  MapStyle.onyx ||
-  MapStyle.midnight ||
-  MapStyle.amethyst ||
-  MapStyle.emerald ||
-  MapStyle.abyss ||
-  MapStyle.espresso => true,
-  _ => false,
-};
+/// Old persisted indices (≤6.9) of the dark themes, migrated to [MapStyle.dark].
+const Set<int> _legacyDarkIdx = {2, 6, 7, 8, 9, 10, 18};
+const int _legacySatelliteIdx = 4;
 
-/// v5.4: persisted map camera (the app must reopen WHERE THE USER CLOSED
-/// IT — «всегда открывается париж» is a bug, not a default).
 class LuxCam {
   const LuxCam({
     required this.lat,
@@ -155,13 +96,11 @@ class LuxCam {
   );
 }
 
-/// v5.8: premium palette for FAVORITE pins — the user picks the color when
-/// saving («цветные булавки избранного»). Indices are a persisted format.
 const List<Color> kFavPinColors = [
   Color(0xFFF2A93B), // amber (classic favorite)
   Color(0xFF22A35F), // green
   Color(0xFFE2452F), // red
-  Color(0xFF1FA9A0), // teal
+  Color(0xFF3D8BFF), // blue
   Color(0xFF7C5CE0), // violet
   Color(0xFFE36BA0), // rose
 ];
@@ -175,8 +114,13 @@ class LuxPlace {
     this.subtitle = '',
     this.kind = 'place',
     this.colorIdx = 0,
+    this.icon = kDefaultPlaceIcon,
     this.distanceKm,
+    this.category,
   });
+
+  /// OSM class of a geocoded place (pharmacy, theatre, street…).
+  final String? category;
 
   final String name;
   final String subtitle;
@@ -185,6 +129,9 @@ class LuxPlace {
 
   /// v5.8: pin color index for favorites (kFavPinColors).
   final int colorIdx;
+
+  /// Key of [kPlaceIcons], saved places only.
+  final String icon;
 
   /// v6.7: straight-line distance to the search anchor, set only by
   /// geocoding. Transient — saving a place must not freeze a distance.
@@ -197,6 +144,8 @@ class LuxPlace {
     'lon': lon,
     'kind': kind,
     if (colorIdx != 0) 'color': colorIdx,
+    if (icon != kDefaultPlaceIcon) 'icon': icon,
+    if (category != null) 'cat': category!,
   };
 
   factory LuxPlace.fromJson(Map<String, dynamic> j) => LuxPlace(
@@ -206,6 +155,8 @@ class LuxPlace {
     lon: (j['lon'] as num).toDouble(),
     kind: (j['kind'] ?? 'place') as String,
     colorIdx: (j['color'] as num?)?.toInt() ?? 0,
+    icon: (j['icon'] ?? kDefaultPlaceIcon) as String,
+    category: j['cat'] as String?,
   );
 
   LuxPlace copyWith({
@@ -220,6 +171,8 @@ class LuxPlace {
     lon: lon,
     kind: kind ?? this.kind,
     colorIdx: colorIdx ?? this.colorIdx,
+    icon: icon,
+    category: category,
   );
 }
 
@@ -243,18 +196,8 @@ class AppState extends ChangeNotifier {
   // v6.2: English is the default first-launch language.
   Locale locale = kEn;
   bool metric = true;
-  MapStyle mapStyle = MapStyle.classic;
+  MapStyle mapStyle = MapStyle.light;
 
-  /// v6.6 THE PREMIUM RENDER FAMILY («все наши цвета карт перенести на
-  /// новые»): when true, the ACTIVE map theme is drawn by the Atlas engine
-  /// (the v6.5 Apple-Maps-like cartography — POI chips, own road hierarchy,
-  /// own label ladder) repainted into that theme's OWN palette. The colors
-  /// stay the user's; only the RENDERING changes. Satellite/relief are
-  /// imagery and always render as themselves.
-  bool premiumRender = false;
-
-  /// v5.9: flat footprints by default (the user asked for "обычные" houses
-  /// and the freedom to switch to 3D himself).
   BuildingsMode buildingsMode = BuildingsMode.flat;
   bool voiceOn = true;
 
@@ -265,13 +208,11 @@ class AppState extends ChangeNotifier {
   String voiceEngine = 'auto';
   TravelMode mode = TravelMode.car;
 
-  // ── v5.5: route options («быстрее/короче, платные/бесплатные…») ────────
   RoutePref routePref = RoutePref.fast;
   bool avoidTolls = false;
   bool avoidMotorways = false;
   bool avoidFerries = false;
 
-  // ── v5.6: the moving marker (стрелка / машина / велосипед / человек) ───
   PuckPref puckPref = PuckPref.auto;
 
   /// The marker kind for the CURRENT settings (drives the map layer).
@@ -287,32 +228,17 @@ class AppState extends ChangeNotifier {
   /// The map dims itself after sunset and returns after dawn.
   bool autoNightOn = true;
 
-  /// v6.7: AUTO-NIGHT is a RENDER-TIME shade, not a theme change. [mapStyle]
-  /// always keeps the theme the user actually picked; while it is night the
-  /// basemap draws [renderedStyle] instead. Nothing here is persisted, so
-  /// neither a restart nor the dawn can leave him on a theme he never chose
-  /// (the «был Оникс, стал Нуар» report).
   bool nightShade = false;
 
-  /// v6.8: which dark theme the AUTO-NIGHT shade paints. Chosen by the user
-  /// in Settings → Карта; [mapStyle] (his day theme) is never touched, so
-  /// dawn hands back exactly what he left.
-  MapStyle nightStyle = MapStyle.noir;
-
   /// The theme the basemap must draw right now.
-  MapStyle get renderedStyle => nightShade ? nightStyle : mapStyle;
+  MapStyle get renderedStyle => nightShade ? MapStyle.dark : mapStyle;
 
-  /// v6: internet enrichment of place cards (photos / description / flag /
-  /// emblem from Wikipedia + Wikidata + Commons). The user asked for a
-  /// toggle: «для нее тумблер сделай чтобы отключить можно было для тех
-  /// кому она не нужна или она жрет инет».
   bool onlineInfoOn = true;
 
   // ── Places ────────────────────────────────────────────────────────────
   LuxPlace? home, work;
   final List<LuxPlace> favorites = [];
 
-  // ── v5.8: recent destinations (история поездок) ────────────────────────
   final List<LuxPlace> recents = [];
 
   /// Adds a destination to the history (deduped by name+coords, max 12).
@@ -329,6 +255,42 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Iterable<LuxPlace> get savedPoints =>
+      [...recents, ...favorites, ?destination];
+
+  /// Replaces the name of a saved map point everywhere it is kept.
+  Future<void> renamePoint(LuxPlace p, String name, String subtitle) async {
+    bool same(LuxPlace o) =>
+        o.name == p.name && o.lat == p.lat && o.lon == p.lon;
+    LuxPlace named(LuxPlace o) =>
+        same(o) ? o.copyWith(name: name, subtitle: subtitle) : o;
+    final d = destination;
+    if (d != null) destination = named(d);
+    if (recents.any(same)) {
+      final all = recents.map(named).toList();
+      recents.clear();
+      for (final r in all) {
+        if (!recents.any((o) =>
+            o.name == r.name &&
+            (o.lat - r.lat).abs() < 3e-4 &&
+            (o.lon - r.lon).abs() < 5e-4)) {
+          recents.add(r);
+        }
+      }
+      await _prefs.setString('lux.recents',
+          jsonEncode(recents.map((r) => r.toJson()).toList()));
+    }
+    if (favorites.any(same)) {
+      final all = favorites.map(named).toList();
+      favorites
+        ..clear()
+        ..addAll(all);
+      await _prefs.setString('lux.favs',
+          jsonEncode(favorites.map((f) => f.toJson()).toList()));
+    }
+    notifyListeners();
+  }
+
   Future<void> clearRecents() async {
     recents.clear();
     await _prefs.remove('lux.recents');
@@ -339,29 +301,29 @@ class AppState extends ChangeNotifier {
   LuxCam? lastCamera;
   LuxCam? lastGps;
 
-  /// The vector theme to return to when Спутник / Рельеф is switched off
-  /// in the layers sheet. v5.6 FIX (the user: «выбираю спутник и когда его
-  /// отключаю карта сбивается включается классическая»): the value is now
-  /// PERSISTED — it used to reset to classic on every app start, so turning
-  /// the satellite OFF always fell back to Classic instead of the theme the
-  /// user actually had.
-  MapStyle _preVector = MapStyle.classic;
+  /// The vector theme to return to when satellite is switched off.
+  MapStyle _preVector = MapStyle.light;
   MapStyle get lastVectorStyle => _preVector;
 
   /// v5.4: layers sheet toggles for the two raster basemap types. Turning
   /// one on switches the map style to it; turning it off restores the last
   /// vector theme (themes themselves live in Settings).
+  bool streetLayer = false;
+
+  void toggleStreetLayer() {
+    streetLayer = !streetLayer;
+    notifyListeners();
+  }
+
   Future<void> toggleBasemap(MapStyle type) async {
     if (mapStyle == type) {
       await setMapStyle(_preVector);
     } else {
-      if (type != MapStyle.satellite && type != MapStyle.relief) {
-        _preVector = type;
-      }
+      if (type != MapStyle.satellite) _preVector = type;
       await setMapStyle(type);
     }
     // Remember the vector theme across restarts (see the v5.6 fix above).
-    await _prefs.setInt('lux.preVector', _preVector.index);
+    await _prefs.setString('lux.preVector3', _preVector.name);
   }
 
   // ── Selection / routing ───────────────────────────────────────────────
@@ -372,8 +334,6 @@ class AppState extends ChangeNotifier {
   /// allows previewing the route but not turn-by-turn guidance.
   LuxPlace? routeOrigin;
 
-  /// v5.8: intermediate stops of the CURRENT plan (A → B → C → D). Kept in
-  /// state so «Начать» re-fetches the SAME multi-stop route.
   List<LuxPlace> routeStops = const [];
   NavPhase navPhase = NavPhase.idle;
   String? routeError;
@@ -385,8 +345,8 @@ class AppState extends ChangeNotifier {
   double remainingMeters = 0;
   double remainingSeconds = 0;
 
-  /// Maneuver key of the CURRENT navigation step (drives the HUD glyph).
-  String currentManeuver = 'straight';
+  /// What the driver's screen shows right now.
+  NavView navView = const NavView();
 
   // ── v5.5: route variants + road incidents ──────────────────────────────
   /// Alternative routes returned by the router (fastest / shorter, with and
@@ -398,7 +358,6 @@ class AppState extends ChangeNotifier {
   /// effort). 0 → nothing found; -1 → the lookup is still running.
   int incidentsCount = 0;
 
-  // ── v5.7: public transport (общественный транспорт) ──────────────────
   /// The itineraries the Transitous router returned (list of departure
   /// options). Filled by the transit flow; cleared in [resetRoute].
   List<TransitItinerary> transitOptions = const [];
@@ -406,12 +365,8 @@ class AppState extends ChangeNotifier {
   /// The itinerary DRAWN on the map and (during follow) being ridden.
   TransitItinerary? transitPlan;
 
-  /// Index of the leg the rider is currently on (HUD + notifications).
-  int transitLeg = 0;
-
-  /// v5.7: metres from the rider to the current leg's exit/transfer point
-  /// (fed by the TransitSession on every fix; HUD display only).
-  double transitStopM = 0;
+  /// The running ride, null outside of it.
+  RideView? ride;
 
   // ── v5.8: driving-assist live state ───────────────────────────────────
   /// When the guidance started (elapsed time in the HUD + arrival card).
@@ -425,22 +380,10 @@ class AppState extends ChangeNotifier {
   double speedKmh = 0;
 
   // ── v5.9: navigation HUD compact top strip + sheet ────────────────────
-  /// Device-compass heading (0° = north, clockwise) from the magnetometer —
-  /// the IDLE arrow spins with the phone («стрелка крутилась по сторонам
-  /// север запад юг восток в зависимости куда я поверну телефон»). null →
-  /// the sensor is absent and GPS course is used.
   double? deviceHeading;
 
-  /// Street of the CURRENT maneuver step (compact HUD line).
-  String maneuverStreet = '';
-
-  /// Distance to the CURRENT maneuver (compact HUD line, metres).
-  double maneuverDistanceM = 0;
-
-  /// Legal speed limit of the current road (OSM maxspeed via Overpass);
-  /// null → unknown, the badge hides.
+  /// Limit of the road under the car, null when unknown.
   int? speedLimitKmh;
-  DateTime speedLimitAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Active camera warning (null → none).
   CamAlert? camAlert;
@@ -508,37 +451,20 @@ class AppState extends ChangeNotifier {
     if (lang != null) S.current = Locale(lang);
     locale = S.current;
     metric = _prefs.getBool('lux.metric') ?? true;
-    final savedStyle = _prefs.getInt('lux.mapStyle');
-    if (savedStyle != null) {
-      mapStyle = MapStyle.values.asMap()[savedStyle] ?? MapStyle.classic;
-    } else {
-      // Legacy (≤5.0) indices: 0 scheme, 1 satellite, 2 relief, 3 night.
-      // v6.6.1: relief left the app, so the old relief slot restores Classic.
-      mapStyle = switch (_prefs.getInt('lux.mapType')) {
-        1 => MapStyle.satellite,
-        3 => MapStyle.noir,
-        _ => MapStyle.classic,
-      };
-    }
-    // v5.6: restore the vector theme the satellite/relief toggles return to.
-    final savedPre = _prefs.getInt('lux.preVector');
-    _preVector =
-        MapStyle.values.asMap()[savedPre ?? MapStyle.classic.index] ??
-        MapStyle.classic;
-    if (_preVector == MapStyle.satellite || _preVector == MapStyle.relief) {
-      _preVector = MapStyle.classic; // never a raster theme
-    }
-    // v6.6.1: «рельеф убери» — the theme is gone from the catalog, so a
-    // device that last used it comes back on its last vector theme.
-    if (mapStyle == MapStyle.relief) mapStyle = _preVector;
-    // v6.8: the night theme AUTO-NIGHT paints. Anything that is not a dark
-    // vector theme (or a stale index from a future build) falls back to Noir.
-    final savedNight = _prefs.getInt('lux.nightStyle');
-    final nightCandidate = MapStyle.values.asMap()[savedNight ?? -1] ??
-        MapStyle.noir;
-    nightStyle = isNightCapable(nightCandidate)
-        ? nightCandidate
-        : MapStyle.noir;
+    MapStyle? byName(String? n) =>
+        MapStyle.values.where((v) => v.name == n).firstOrNull;
+    MapStyle fromLegacy(int? i) => i == null
+        ? MapStyle.light
+        : i == _legacySatelliteIdx
+        ? MapStyle.satellite
+        : _legacyDarkIdx.contains(i)
+        ? MapStyle.dark
+        : MapStyle.light;
+    mapStyle = byName(_prefs.getString('lux.mapStyle3')) ??
+        fromLegacy(_prefs.getInt('lux.mapStyle'));
+    _preVector = byName(_prefs.getString('lux.preVector3')) ??
+        fromLegacy(_prefs.getInt('lux.preVector'));
+    if (_preVector == MapStyle.satellite) _preVector = MapStyle.light;
     // v5.9: buildings mode with legacy migration (the old 3D bool).
     buildingsMode = switch (_prefs.getString('lux.buildings')) {
       'flat' => BuildingsMode.flat,
@@ -550,6 +476,8 @@ class AppState extends ChangeNotifier {
             ? BuildingsMode.threeD
             : BuildingsMode.flat,
     };
+    streetSource = _prefs.getString('lux.street') ?? 'both';
+    StreetPhotos.configure(streetSource);
     voiceOn = _prefs.getBool('lux.voice') ?? true;
     voiceEngine = switch (_prefs.getString('lux.voiceEngine')) {
       'system' => 'system',
@@ -589,13 +517,17 @@ class AppState extends ChangeNotifier {
             .map(LuxPlace.fromJson),
       );
     lastCamera = _cam('lux.cam');
+    try {
+      final raw = _prefs.getString('lux.trip');
+      if (raw != null) {
+        final j = jsonDecode(raw) as Map<String, dynamic>;
+        final age = DateTime.now().millisecondsSinceEpoch - (j['t'] as num);
+        if (age < const Duration(hours: 4).inMilliseconds) pendingTrip = j;
+      }
+    } catch (_) {}
     lastGps = _cam(
       'lux.gps2',
     ); // v6.4: fresh key — the old one may hold the poisoned stale-cache fix
-    // v6.6.1: Atlas is the default RENDERING for every color theme now («все
-    // цвета тем на новом оформлении»). New key so the older, saved "off"
-    // choice does not outlive the decision; the toggle still persists.
-    premiumRender = _prefs.getBool('lux.premiumRender2') ?? true;
     loaded = true;
     notifyListeners();
   }
@@ -610,9 +542,6 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  /// v5.4: persist the camera on every idle movement + on app pause, so the
-  /// next start opens exactly where the user left («на каком участке
-  /// закрыл приложение или свернул»).
   Future<void> saveCamera(LuxCam c) async {
     lastCamera = c;
     await _prefs.setString('lux.cam', jsonEncode(c.toJson()));
@@ -663,19 +592,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// v6.6: [premium] pins the rendering family together with the theme (the
-  /// picker passes it so «Аметист в Классике» and «Аметист в Премиуме» are
-  /// two distinct choices). Callers that omit it keep the current family.
-  Future<void> setMapStyle(MapStyle s, {bool? premium}) async {
+  Future<void> setMapStyle(MapStyle s) async {
     mapStyle = s;
-    // v6.7: a deliberate pick always wins over the transient night shade —
-    // the next AUTO-NIGHT tick re-decides if it is still night.
     nightShade = false;
-    if (premium != null) premiumRender = premium;
-    if (s != MapStyle.satellite && s != MapStyle.relief) _preVector = s;
-    await _prefs.setInt('lux.mapStyle', s.index);
-    await _prefs.setBool('lux.premiumRender2', premiumRender);
-    await _prefs.setInt('lux.preVector', _preVector.index);
+    if (s != MapStyle.satellite) _preVector = s;
+    await _prefs.setString('lux.mapStyle3', s.name);
+    await _prefs.setString('lux.preVector3', _preVector.name);
     notifyListeners();
   }
 
@@ -687,25 +609,15 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// v6.8: the dark theme AUTO-NIGHT paints at night. Changing it while the
-  /// shade is already on re-renders the basemap immediately (the render
-  /// signature carries [renderedStyle]).
-  Future<void> setNightStyle(MapStyle s) async {
-    if (!isNightCapable(s) || nightStyle == s) return;
-    nightStyle = s;
-    await _prefs.setInt('lux.nightStyle', s.index);
+  String streetSource = 'both';
+
+  Future<void> setStreetSource(String v) async {
+    streetSource = v;
+    StreetPhotos.configure(v);
+    await _prefs.setString('lux.street', v);
     notifyListeners();
   }
 
-  /// v6.6: switch the rendering family for the CURRENT theme.
-  Future<void> setPremiumRender(bool v) async {
-    if (premiumRender == v) return;
-    premiumRender = v;
-    await _prefs.setBool('lux.premiumRender2', v);
-    notifyListeners();
-  }
-
-  /// v5.9: buildings render mode (Обычные / 3D / Выкл).
   Future<void> setBuildingsMode(BuildingsMode m) async {
     buildingsMode = m;
     await _prefs.setString('lux.buildings', m.name);
@@ -725,9 +637,6 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// v6.8: a voice finished downloading (or was removed). Nothing of ours
-  /// changed — the settings «кто озвучивает» line did, and it is built from
-  /// AppState notifications.
   void touchVoice() => notifyListeners();
 
   // ── v5.5 route options mutators ────────────────────────────────────────
@@ -795,40 +704,55 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setHome(LuxPlace? p) async {
+    DLog.w('fav', 'setHome ${p?.lat},${p?.lon} "${p?.name}" "${p?.subtitle}"');
     home = p;
     await _savePlace('lux.home', p);
     notifyListeners();
   }
 
   Future<void> setWork(LuxPlace? p) async {
+    DLog.w('fav', 'setWork ${p?.lat},${p?.lon} "${p?.name}" "${p?.subtitle}"');
     work = p;
     await _savePlace('lux.work', p);
     notifyListeners();
   }
 
-  Future<void> toggleFavorite(LuxPlace p, {int colorIdx = 0}) async {
-    final i = favorites.indexWhere(
-      (f) => (f.name == p.name) && (f.lat - p.lat).abs() < 1e-6,
-    );
-    if (i >= 0) {
-      favorites.removeAt(i);
-    } else {
-      favorites.insert(0, p.copyWith(kind: 'favorite', colorIdx: colorIdx));
-    }
+  static bool _samePlace(LuxPlace a, LuxPlace b) =>
+      (a.lat - b.lat).abs() < 1e-5 && (a.lon - b.lon).abs() < 1e-5;
+
+  LuxPlace? favoriteAt(LuxPlace p) =>
+      favorites.where((f) => _samePlace(f, p)).firstOrNull;
+
+  bool isFavorite(LuxPlace p) => favoriteAt(p) != null;
+
+  Future<void> _storeFavorites() async {
+    notifyListeners();
     await _prefs.setString(
       'lux.favs',
       jsonEncode(favorites.map((f) => f.toJson()).toList()),
     );
-    notifyListeners();
   }
 
-  bool isFavorite(LuxPlace p) =>
-      favorites.any((f) => f.name == p.name && (f.lat - p.lat).abs() < 1e-6);
+  /// Adds the place or replaces the one saved at the same spot; the history
+  /// takes over its name.
+  Future<void> saveFavorite(LuxPlace p) async {
+    final i = favorites.indexWhere((f) => _samePlace(f, p));
+    if (i >= 0) {
+      favorites[i] = p;
+    } else {
+      favorites.insert(0, p);
+    }
+    await _storeFavorites();
+    for (final r in recents.where((r) => _samePlace(r, p)).toList()) {
+      await renamePoint(r, p.name, p.subtitle);
+    }
+  }
 
-  /// v5.3: removing saved places from the Favorites window (the user asked
-  /// «поставленную избранную точку как убрать?»). [removeSaved] handles
-  /// home / work / favorites uniformly and returns true when something was
-  /// actually removed.
+  Future<void> dropFavorite(LuxPlace p) async {
+    favorites.removeWhere((f) => _samePlace(f, p));
+    await _storeFavorites();
+  }
+
   Future<bool> removeSaved(LuxPlace p) async {
     if (home != null &&
         (home!.lat - p.lat).abs() < 1e-6 &&
@@ -858,6 +782,29 @@ class AppState extends ChangeNotifier {
   }
 
   // ── Navigation state ──────────────────────────────────────────────────
+  /// The trip that was active when the process died (restored on boot).
+  Map<String, dynamic>? pendingTrip;
+
+  void _saveTrip(bool navigating) {
+    final d = destination;
+    if (d == null) return;
+    // ignore: discarded_futures
+    _prefs.setString('lux.trip', jsonEncode({
+      'dest': d.toJson(),
+      if (routeOrigin != null) 'from': routeOrigin!.toJson(),
+      'stops': [for (final s in routeStops) s.toJson()],
+      'mode': mode.name,
+      'nav': navigating,
+      't': DateTime.now().millisecondsSinceEpoch,
+    }));
+  }
+
+  void _clearTrip() {
+    pendingTrip = null;
+    // ignore: discarded_futures
+    _prefs.remove('lux.trip');
+  }
+
   void beginRouting() {
     navPhase = NavPhase.routing;
     routeError = null;
@@ -884,6 +831,7 @@ class AppState extends ChangeNotifier {
     routeAlts = alts;
     selectedAlt = preferredAlt.clamp(0, alts.isEmpty ? 0 : alts.length - 1);
     incidentsCount = 0; // re-probed after the line is drawn
+    _saveTrip(false);
     notifyListeners();
   }
 
@@ -897,18 +845,14 @@ class AppState extends ChangeNotifier {
 
   void startNavigating() {
     navPhase = NavPhase.navigating;
-    // v5.8: elapsed-time + average-speed bookkeeping for the HUD/summary.
+    _drivenBefore = 0;
     navStartedAt = DateTime.now();
+    _saveTrip(true);
     notifyListeners();
   }
 
   void rerouting() {
     if (navPhase == NavPhase.navigating) navPhase = NavPhase.rerouting;
-    notifyListeners();
-  }
-
-  void backToPreview() {
-    navPhase = NavPhase.preview;
     notifyListeners();
   }
 
@@ -923,15 +867,54 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// v5.8: public repaint pulse for the driving-assist fields (speed limit,
-  /// camera alert) — the GPS feed sets them directly and asks for one
-  /// controlled notifyListeners afterwards.
-  void pulseAssist() => notifyListeners();
+  /// Puts a new line under a running trip.
+  void replaceRoute({
+    required double meters,
+    required double seconds,
+    required List<List<double>> line,
+    required List<LuxPlace> stops,
+    double driven = 0,
+  }) {
+    _drivenBefore += driven;
+    routeMeters = meters;
+    routeSeconds = seconds;
+    remainingMeters = meters;
+    remainingSeconds = seconds;
+    routeLine = line;
+    traveledLine = [];
+    routeStops = stops;
+    routeOrigin = null;
+    routeAlts = const [];
+    selectedAlt = 0;
+    incidentsCount = 0;
+    navPhase = NavPhase.navigating;
+    _saveTrip(true);
+    notifyListeners();
+  }
+
+  double _drivenBefore = 0;
+
+  /// Driven since the start, over all reroutes.
+  double get drivenMeters =>
+      _drivenBefore + math.max(0, routeMeters - remainingMeters);
+
+  double get tripProgress {
+    final all = drivenMeters + remainingMeters;
+    return all <= 0 ? 0 : (drivenMeters / all).clamp(0.0, 1.0);
+  }
+
+  /// The reroute attempt is over, guidance goes on.
+  void resumeGuidance() {
+    if (navPhase == NavPhase.rerouting) navPhase = NavPhase.navigating;
+    notifyListeners();
+  }
 
   void arrive() {
     navPhase = NavPhase.arrived;
+    _clearTrip();
     // v5.8: premium arrival summary — freeze the trip stats.
-    tripMeters = (routeMeters - remainingMeters).clamp(0, routeMeters);
+    tripMeters = _drivenBefore +
+        (routeMeters - remainingMeters).clamp(0, routeMeters);
     tripSeconds = navStartedAt == null
         ? 0
         : DateTime.now().difference(navStartedAt!).inSeconds.toDouble();
@@ -940,6 +923,7 @@ class AppState extends ChangeNotifier {
 
   void resetRoute() {
     navPhase = NavPhase.idle;
+    _clearTrip();
     destination = null;
     routeOrigin = null;
     routeStops = const [];
@@ -950,10 +934,11 @@ class AppState extends ChangeNotifier {
     selectedAlt = 0;
     incidentsCount = 0;
     arrivalTitle = null;
-    currentManeuver = 'straight';
+    navView = const NavView();
+    _drivenBefore = 0;
     transitOptions = const [];
     transitPlan = null;
-    transitLeg = 0;
+    ride = null;
     // v5.8: driving-assist live state lives and dies with the route.
     navStartedAt = null;
     tripMeters = 0;
@@ -961,8 +946,6 @@ class AppState extends ChangeNotifier {
     speedKmh = 0;
     speedLimitKmh = null;
     camAlert = null;
-    maneuverStreet = '';
-    maneuverDistanceM = 0;
     notifyListeners();
   }
 
@@ -978,7 +961,6 @@ class AppState extends ChangeNotifier {
     transitPlan = list.isEmpty
         ? null
         : list[preferred.clamp(0, list.length - 1)];
-    transitLeg = 0;
     if (transitPlan != null) {
       navPhase = NavPhase.preview;
       routeError = null;
@@ -1000,7 +982,6 @@ class AppState extends ChangeNotifier {
       return null;
     }
     transitPlan = transitOptions[i];
-    transitLeg = 0;
     routeLine = [for (final l in transitPlan!.legs) ...l.points];
     routeMeters = transitPlan!.meters;
     routeSeconds = transitPlan!.durationSec.toDouble();
@@ -1008,17 +989,19 @@ class AppState extends ChangeNotifier {
     return transitPlan;
   }
 
-  /// Starts riding the chosen itinerary (HUD + notifications + TTS).
-  void startTransit() {
-    if (transitPlan == null) return;
+  void startTransit(TransitItinerary plan) {
+    transitPlan = plan;
+    routeLine = [for (final l in plan.legs) ...l.points];
+    routeMeters = remainingMeters = plan.meters;
+    if (navPhase != NavPhase.navigating) navStartedAt = DateTime.now();
     navPhase = NavPhase.navigating;
-    transitLeg = 0;
     notifyListeners();
   }
 
-  /// The rider boarded the next vehicle / started the next walk leg.
-  void advanceTransitLeg(int i) {
-    transitLeg = i;
+  void updateRide(RideView v) {
+    ride = v;
+    remainingSeconds = math.max(
+        0, v.eta.difference(DateTime.now()).inSeconds.toDouble());
     notifyListeners();
   }
 
@@ -1044,6 +1027,53 @@ class AppState extends ChangeNotifier {
     final mm = m % 60;
     return '$h ${S.of('h')} $mm ${S.of('min')}';
   }
+}
+
+/// The moment of a public transport trip as the screen needs it.
+class RideView {
+  const RideView({
+    required this.index,
+    required this.phase,
+    required this.departs,
+    required this.eta,
+    required this.stopsLeft,
+    required this.legProgress,
+    required this.guided,
+  });
+
+  /// The current leg.
+  final int index;
+  final RidePhase phase;
+  final DateTime departs, eta;
+  final int stopsLeft;
+  final double legProgress;
+
+  /// Walking with turn-by-turn directions.
+  final bool guided;
+}
+
+/// The next maneuver as the screen needs it.
+class NavView {
+  const NavView({
+    this.key = 'continue|straight',
+    this.road = '',
+    this.exit = '',
+    this.distance = 0,
+    this.lanes = const [],
+    this.then,
+    this.offRoute = false,
+    this.offline = false,
+  });
+  final String key, road, exit;
+  final double distance;
+  final List<Lane> lanes;
+
+  /// Key of a maneuver that follows right after.
+  final String? then;
+  final bool offRoute;
+
+  /// Off the route with no way to ask for a new one.
+  final bool offline;
 }
 
 /// v5.5: one route variant (geometry + totals only — steps are refetched

@@ -12,17 +12,27 @@ library;
 
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
 
 import '../core/app_state.dart';
+import '../core/dlog.dart';
+import '../core/strings.dart';
+import '../places/street_cover.dart';
+import '../places/street_coverage.dart';
+import '../places/street_photos.dart';
+import 'carto/carto_style.dart';
+import 'carto/place_translit.dart';
 import 'poi_chips.dart';
 import 'sprites.dart';
 import 'style_pack.dart';
 
 const String kRouteSrc = 'lux-route';
 const String kTraveledSrc = 'lux-traveled';
+const String kTailSrc = 'lux-tail';
 const String kSelSrc = 'lux-sel';
 const String kPinSrc = 'lux-pins';
 const String kFavSrc = 'lux-favs';
@@ -32,32 +42,13 @@ const String kTransitSrc = 'lux-transit';
 const String kCamSrc = 'lux-cams';
 const String kBldSrc = 'lux-bldsel';
 
-/// v5.5 CRITICAL ROOT-CAUSE FIX (the user saw «маршрут не прокладывается»
-/// in every release since v5.0):
-///
-/// MapLibre layer/symbol properties travel through a platform channel that
-/// uses StandardMessageCodec — and StandardMessageCodec CANNOT encode a
-/// Flutter `Color` object (verified: encodeMessage({'lineColor': Color})
-/// throws "Invalid argument: Instance of 'Color'").
-///
-/// The route line / casing / traveled / selection-circle layers were built
-/// with `lineColor: Color(...)` — every addLineLayer/addCircleLayer call
-/// threw BEFORE reaching native code, the error was swallowed by the
-/// install guard, the route SOURCE existed but NO layer ever rendered it.
-/// Pins and favorites kept working because SymbolLayerProperties only held
-/// strings — exactly what the user observed (pins fine, route invisible).
-///
-/// EVERY color below is now a '#rrggbb' STRING (valid MapLibre paint).
+/// Layer properties cross the platform channel, whose codec cannot encode
+/// a Color, so every color is passed as a #rrggbb string.
 String colHex(String rgb) => '#$rgb';
 
 String colorToHex(Color c) {
   final v = c.toARGB32() & 0xFFFFFF;
   return '#${v.toRadixString(16).padLeft(6, '0')}';
-}
-
-String clrHex(Clr c) {
-  String p(int v) => v.clamp(0, 255).toRadixString(16).padLeft(2, '0');
-  return '#${p(c.r)}${p(c.g)}${p(c.b)}';
 }
 
 /// Last known puck position/kind — survives style reloads (the layer is
@@ -84,10 +75,6 @@ class PickedFeature {
   final double lat, lon;
 }
 
-/// v5.9: a BUILDING footprint picked on the map — the user selects which
-/// house to look at («чтобы я сам выбрал на карте какие будут»). The ring
-/// is [lat, lon] pairs of the outer contour; the centroid anchors the
-/// selection pulse and the info card.
 class BuildingPick {
   const BuildingPick({
     required this.ring,
@@ -133,14 +120,12 @@ class MapEngine {
   MapLibreMapController? _c;
   bool _styleReady = false;
   Timer? _pulse;
-  double _pulsePhase = 0;
   String _cachedSig = '';
   String _cachedDoc = '';
 
   /// v5.4: true when the current style is the HOSTED Liberty URL (the only
   /// major style whose flat building layer keeps the maxzoom=14 cap —
   /// inline recolors are patched in the document itself).
-  bool _hostedLiberty = false;
 
   /// Hit-test layers of the currently loaded style.
   List<String> _poiLayers = const [];
@@ -155,12 +140,204 @@ class MapEngine {
   void attach(MapLibreMapController c) {
     _c = c;
     _styleReady = false;
+    _streetBuilt = false;
+    _pegBuilt = false;
+    _momentum = null;
   }
 
   bool get ready => _c != null && _styleReady;
 
+  bool _streetOn = false;
+  bool _streetBuilt = false;
+  int _streetGen = 0;
+  String _streetShown = '';
+
+  /// Street coverage: thin lines along the roads that have photos.
+  Future<void> setStreetLayer(bool on) async {
+    _streetOn = on;
+    final c = _c;
+    if (c == null || !_styleReady) return;
+    if (!_streetBuilt) {
+      if (!on) return;
+      _streetBuilt = true;
+      _streetShown = '';
+      try {
+        await c.addGeoJsonSource('cover', _emptyFeatures());
+        await c.addLineLayer(
+          'cover',
+          'cover-line',
+          const LineLayerProperties(
+            lineColor: '#4C9BFF',
+            lineWidth: [
+              'interpolate', ['linear'], ['zoom'],
+              12, 0.8, 14, 1.4, 16, 2.2, 18, 3.2, 20, 4,
+            ],
+            lineOpacity: 0.95,
+            lineCap: 'round',
+            lineJoin: 'round',
+          ),
+          belowLayerId: 'ov-route-casing',
+          minzoom: 12,
+          enableInteraction: false,
+        );
+      } catch (e) {
+        _streetBuilt = false;
+        DLog.w('street', 'layer failed $e');
+        return;
+      }
+    }
+    try {
+      await c.setLayerVisibility('cover-line', on);
+    } catch (_) {}
+    if (on) await _fillStreet();
+  }
+
+  /// Fetches the coverage tiles in view, nearest to the centre first, and
+  /// shows each one as it arrives.
+  Future<void> _fillStreet() async {
+    final c = _c, cam = cameraPosition;
+    if (c == null || cam == null || !_streetOn || !_streetBuilt) return;
+    if (cam.zoom < 12.4) return;
+    final gen = ++_streetGen;
+    final LatLngBounds b;
+    try {
+      b = await c.getVisibleRegion();
+    } catch (_) {
+      return;
+    }
+    final (x0, y0) = Coverage.tileOf(b.northeast.latitude, b.southwest.longitude);
+    final (x1, y1) = Coverage.tileOf(b.southwest.latitude, b.northeast.longitude);
+    final (cx, cy) = Coverage.tileOf(cam.target.latitude, cam.target.longitude);
+    final want = [
+      for (var x = x0; x <= x1; x++)
+        for (var y = y0; y <= y1; y++) (x, y),
+    ]..sort((a, b) => ((a.$1 - cx).abs() + (a.$2 - cy).abs())
+        .compareTo((b.$1 - cx).abs() + (b.$2 - cy).abs()));
+    final list = want.take(6).toList();
+
+    Future<void> show() async {
+      final got = [for (final t in list) ?StreetCover.I.peek(t.$1, t.$2)];
+      final key = '${StreetPhotos.useMly}${StreetPhotos.usePmx}'
+          '${got.map((t) => '${t.x}/${t.y}').join(',')}';
+      if (got.isEmpty || key == _streetShown || gen != _streetGen) return;
+      _streetShown = key;
+      final sw = Stopwatch()..start();
+      try {
+        await c.setGeoJsonSource(
+          'cover',
+          _fc([for (final t in got) feature('MultiLineString', t.lines)]),
+        );
+        DLog.w('street', 'lines tiles=${got.length}/${list.length} '
+            'set=${sw.elapsedMilliseconds}ms');
+      } catch (_) {
+        _streetShown = '';
+      }
+    }
+
+    await show();
+    for (var i = 0; i < list.length; i += 2) {
+      if (gen != _streetGen || !_streetOn) return;
+      await Future.wait([
+        for (final t in list.skip(i).take(2))
+          StreetCover.I.tile(t.$1, t.$2).then((_) => show()),
+      ]);
+    }
+  }
+
+  /// Where a point is on a map view of [size], in logical pixels, from the
+  /// live camera and without a platform call.
+  Offset? project(double lat, double lon, Size size) {
+    final cam = cameraPosition;
+    if (cam == null) return null;
+    double my(double v) {
+      final r = v * math.pi / 180;
+      return (1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2;
+    }
+
+    final world = 512 * math.pow(2, cam.zoom);
+    final dx = (lon - cam.target.longitude) / 360 * world;
+    final dy = (my(lat) - my(cam.target.latitude)) * world;
+    final b = cam.bearing * math.pi / 180, t = cam.tilt * math.pi / 180;
+    final x = dx * math.cos(b) + dy * math.sin(b);
+    final y = dy * math.cos(b) - dx * math.sin(b);
+    final d = size.height * 1.5;
+    final k = d / math.max(d * 0.1, d - y * math.sin(t));
+    return Offset(size.width / 2 + x * k, size.height / 2 + y * math.cos(t) * k);
+  }
+
+  Future<LatLng?> toLatLng(Offset px) async {
+    final c = _c;
+    if (c == null) return null;
+    try {
+      return await c.toLatLng(math.Point<double>(px.dx, px.dy));
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// v5.4: the live camera (trackCameraPosition is enabled on the widget).
-  CameraPosition? get cameraPosition => _c?.cameraPosition;
+  CameraPosition? get cameraPosition => _momentum ?? _c?.cameraPosition;
+  CameraPosition? _momentum;
+
+  /// A camera step of the native zoom momentum.
+  void onMomentum(List<double> v) {
+    placeNames.cancel();
+    _momentum = CameraPosition(
+        target: LatLng(v[0], v[1]), zoom: v[2], bearing: v[3], tilt: v[4]);
+  }
+
+  bool _pegBuilt = false;
+
+  /// Stands the pegman on a point as part of the map itself.
+  Future<bool> showPegman(LatLng at, Uint8List png) async {
+    final c = _c;
+    if (c == null || !_styleReady) return false;
+    final data = _fc([
+      feature('Point', [at.longitude, at.latitude]),
+    ]);
+    try {
+      if (_pegBuilt) {
+        await c.setGeoJsonSource('pegman', data);
+        return true;
+      }
+      await c.addImage('pegman', png);
+      await c.addGeoJsonSource('pegman', data);
+      await c.addSymbolLayer(
+        'pegman',
+        'pegman-pin',
+        const SymbolLayerProperties(
+          iconImage: 'pegman',
+          iconSize: 1,
+          iconAnchor: 'bottom',
+          iconAllowOverlap: true,
+          iconIgnorePlacement: true,
+        ),
+        enableInteraction: false,
+      );
+      _pegBuilt = true;
+      return true;
+    } catch (e) {
+      DLog.w('pegman', 'pin failed $e');
+      return false;
+    }
+  }
+
+  Future<void> hidePegman() async {
+    if (!_pegBuilt) return;
+    try {
+      await _c?.setGeoJsonSource('pegman', _emptyFeatures());
+    } catch (_) {}
+  }
+
+  /// Physical pixels of a point on the map view.
+  Future<Offset?> toScreen(LatLng at) async {
+    try {
+      final p = await _c?.toScreenLocation(at);
+      return p == null ? null : Offset(p.x.toDouble(), p.y.toDouble());
+    } catch (_) {
+      return null;
+    }
+  }
 
   bool get vectorStyle => _vector;
 
@@ -172,41 +349,24 @@ class MapEngine {
   /// v6.7: the DRAWN theme is `state.renderedStyle` — AUTO-NIGHT's shade
   /// changes what the basemap looks like without touching the saved pick.
   String styleJson(AppState state, {bool fallback = false}) {
-    // v6.6: the premium render family is part of the signature — switching
-    // «Классика ↔ Премиум Atlas» swaps the document without a restart.
     final sig =
-        '${state.renderedStyle.name}|${state.premiumRender ? 1 : 0}|$fallback|${packReadyFor(state.renderedStyle, state.premiumRender)}'
-            .replaceAll('true', '1')
-            .replaceAll('false', '0');
+        '${state.renderedStyle.name}|${S.current.languageCode}|$fallback';
     if (sig == _cachedSig && _cachedDoc.isNotEmpty) return _cachedDoc;
     _cachedSig = sig;
-    final pack = fallback
-        ? fallbackPack
-        : packForFamily(state.renderedStyle, state.premiumRender);
+    final pack = fallback ? fallbackPack : packFor(state.renderedStyle);
     _poiLayers = pack.poiLayerIds;
     _vector = pack.vector;
-    _hostedLiberty = pack.styleString == kStyleLiberty;
     _cachedDoc = pack.styleString;
     return _cachedDoc;
   }
 
-  /// Discover the hosted style's real symbol layer ids (async, best
-  /// effort). Call right after the map is created; pickPoi keeps working
-  /// with the built-in list if the fetch fails.
   Future<void> prepareLayers(AppState state, {required bool fallback}) async {
-    final pack = fallback
-        ? fallbackPack
-        : packForFamily(state.renderedStyle, state.premiumRender);
-    _vector = pack.vector;
-    final dyn = await discoverPoiLayers(pack.styleString);
-    if (dyn.isNotEmpty) _poiLayers = dyn;
+    _vector = (fallback ? fallbackPack : packFor(state.renderedStyle)).vector;
   }
 
-  /// Pre-flight probe of the primary hosted style (v5): on a dead/slow
-  /// network the UI learns within ~6 s that the basemap must start in
-  /// simplified raster mode instead of staring at the boot screen.
-  Future<bool> probePrimary(AppState state) => probeStyle(
-      packForFamily(state.renderedStyle, state.premiumRender).styleString);
+  /// Pre-flight probe of the vector tile service: on a dead network the
+  /// basemap starts in simplified raster mode instead of a blank screen.
+  Future<bool> probePrimary(AppState state) => probeStyle(kCartoTiles);
 
   /// Called by the widget when the style finished (re)loading.
   ///
@@ -217,6 +377,8 @@ class MapEngine {
     final c = _c;
     if (c == null) return;
     _styleReady = true;
+    _streetBuilt = false;
+    _pegBuilt = false;
     try {
       await registerSprites(
         (name, bytes) => c.addImage(name, bytes),
@@ -227,26 +389,13 @@ class MapEngine {
       // GPU-less early frames, …) — the basemap does not depend on it.
     }
     try {
-      // v6.5: the Apple-Maps-like cartographies draw POIs as COLORED
-      // CHIPS (a-food, a-cafe, …) — the icons are canvas-drawn and
-      // registered here, right after the style lands. The document's
-      // symbol layers may render for a few frames without them (text
-      // still shows) — the v6.5 fade-in masks that moment too.
-      // v6.6: EVERY theme of the premium render family rides the same
-      // Apple documents (repainted) — chips register for all of them.
-      // v6.6.1: and they are painted FROM THAT THEME'S PALETTE (chip
-      // body, ring, glyph contrast), keyed per theme so the bitmaps are
-      // cached and a theme switch stays instant.
-      final look = atlasLookFor(state.renderedStyle, state.premiumRender);
-      if (look != null) {
-        await registerPoiChips(
-          (n, b) => c.addImage(n, b),
-          look.palette.dark,
-          deco: look.deco,
-          cacheId: state.renderedStyle.name,
-          tag: chipTagFor(state.renderedStyle),
-        );
-      }
+      // POI chips are canvas-drawn per theme palette and cached per theme.
+      await registerPoiChips(
+        (n, b) => c.addImage(n, b),
+        state.renderedStyle != MapStyle.light,
+        cacheId: state.renderedStyle.name,
+        tag: chipTagFor(state.renderedStyle),
+      );
     } catch (_) {
       // Chip registration is optional — POIs degrade to labels only.
     }
@@ -254,49 +403,31 @@ class MapEngine {
       await _installOverlays(state);
     } catch (_) {}
     try {
-      // v5.4: hosted Classic keeps Liberty's maxzoom=14 cap on the flat
-      // building layer — patch it with an uncapped 2D fill so «дома не
-      // видны при зуме» never happens on the default theme either.
-      if (_hostedLiberty) await _ensureFlatBuildings();
-    } catch (_) {}
-    try {
-      // v5.9: the persisted buildings mode (Обычные / 3D / Выкл).
       await applyBuildingsMode(state.buildingsMode);
     } catch (_) {}
+    if (_streetOn) await setStreetLayer(true);
+    placeNames.onStyleLoaded(
+      cartoStyle: _vector,
+      lang: S.current.languageCode,
+    );
+    placeNames.schedule(c);
   }
 
-  /// v5.4: adds an uncapped flat building fill (same source, same colors
-  /// as Liberty's own) BELOW the 3D extrusion. The 3D toggle then only
-  /// controls the extrusion — footprints stay visible at every zoom.
-  Future<void> _ensureFlatBuildings() async {
+  /// Transliterated place labels for the carto styles.
+  final PlaceTranslit placeNames = PlaceTranslit();
+
+  /// Camera moving: hold back label work.
+  void onCameraMove() {
+    _momentum = null;
+    placeNames.cancel();
+  }
+
+  /// Camera settled: refresh labels that depend on loaded tiles.
+  void onCameraIdle() {
+    _momentum = null;
     final c = _c;
-    if (c == null || !_styleReady) return;
-    const props = FillLayerProperties(
-      fillColor: '#e3ded3',
-      fillOutlineColor: '#cdc6b7',
-      fillOpacity: 1,
-    );
-    try {
-      await c.addFillLayer(
-        'openmaptiles',
-        'lux-building-flat',
-        props,
-        sourceLayer: 'building',
-        minzoom: 13,
-        belowLayerId: 'building-3d',
-      );
-    } catch (_) {
-      // building-3d missing or already added — retry without the anchor.
-      try {
-        await c.addFillLayer(
-          'openmaptiles',
-          'lux-building-flat',
-          props,
-          sourceLayer: 'building',
-          minzoom: 13,
-        );
-      } catch (_) {}
-    }
+    if (c != null && _styleReady) placeNames.schedule(c);
+    if (_streetOn) _fillStreet();
   }
 
   // ── GeoJSON helpers ───────────────────────────────────────────────────
@@ -311,11 +442,6 @@ class MapEngine {
         'properties': props ?? const {},
       };
 
-  /// v5 CRITICAL FIX: the app works with [lat, lon] pairs everywhere
-  /// (route service, favorites, pins), but GeoJSON mandates [lon, lat].
-  /// Feeding [lat, lon] straight into a LineString produced transposed
-  /// coordinates (lat≈49° as longitude is invalid) — MapLibre silently
-  /// drew NOTHING. That was exactly the "маршрут не появляется" bug.
   static List<double> _xy(List<double> p) => [p[1], p[0]];
 
   static List<List<double>> _line(List<List<double>> latlng) =>
@@ -324,7 +450,7 @@ class MapEngine {
   static Map<String, dynamic> _emptyLine() =>
       _fc([feature('LineString', <double>[])]);
   static Map<String, dynamic> _emptyPoint() =>
-      _fc([feature('Point', <double>[], {'r': 12, 'o': 0.3})]);
+      _fc(const []);
   static Map<String, dynamic> _emptyPolygon() =>
       // A degenerate-but-VALID polygon (empty `coordinates: []` is rejected
       // by the native GeoJSON converter).
@@ -353,22 +479,17 @@ class MapEngine {
     final c = _c;
     if (c == null || !_styleReady) return;
     final t = state.effectiveTheme;
-    // v6.6.1: when the basemap is an Atlas document, the route line is
-    // painted from THAT theme's palette — a signal color that keeps its
-    // distance from the theme's own road colors, with a casing carved out of
-    // the basemap. On host-drawn Classic/imagery the app tokens still rule.
-    final deco = atlasLookFor(state.renderedStyle, state.premiumRender)?.deco;
-    final routeLineHex = deco != null ? clrHex(deco.route) : colHex(t.map.route);
-    final routeCasingHex =
-        deco != null ? clrHex(deco.routeCasing) : colHex(t.map.routeCasing);
-    final traveledHex =
-        deco != null ? clrHex(deco.routeTraveled) : colHex(t.map.traveled);
+    final lightMap = state.renderedStyle == MapStyle.light;
+    final routeLineHex = lightMap ? '#1E78FF' : '#3FA8FF';
+    final routeCasingHex = lightMap ? '#FFFFFF' : '#0E2440';
+    final traveledHex = lightMap ? '#9AA6B8' : '#5E6B80';
 
     for (final id in const [
       'ov-route-casing', 'ov-route-line', 'ov-route-traveled',
-      'ov-sel-halo', 'ov-sel-core', 'ov-pins', 'ov-favs',
+      'ov-route-tail',
+      'ov-sel-halo', 'ov-sel-core', 'ov-pins', 'ov-favs', 'ov-fav-names',
       'ov-incidents', 'ov-puck',
-      'ov-transit-walk', 'ov-transit-ride', 'ov-cams',
+      'ov-transit-walk-casing', 'ov-transit-walk', 'ov-transit-ride', 'ov-cams',
       'ov-bld-sel',
     ]) {
       try {
@@ -377,7 +498,7 @@ class MapEngine {
     }
     for (final src in const [
       kRouteSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
-      kTransitSrc, kCamSrc, kBldSrc,
+      kTransitSrc, kCamSrc, kBldSrc, kTailSrc,
     ]) {
       try {
         await c.removeSource(src);
@@ -400,6 +521,7 @@ class MapEngine {
 
     await add('src route', () => c.addGeoJsonSource(kRouteSrc, _emptyLine()));
     await add('src traveled', () => c.addGeoJsonSource(kTraveledSrc, _emptyLine()));
+    await add('src tail', () => c.addGeoJsonSource(kTailSrc, _emptyLine()));
     await add('src sel', () => c.addGeoJsonSource(kSelSrc, _emptyPoint()));
     await add('src pins', () => c.addGeoJsonSource(kPinSrc, _emptyFeatures()));
     await add('src favs', () => c.addGeoJsonSource(kFavSrc, _emptyFeatures()));
@@ -417,11 +539,15 @@ class MapEngine {
         LineLayerProperties(
           // v5.5: STRING colors — Color objects crash the platform codec.
           lineColor: routeCasingHex,
-          lineWidth: 11,
+          lineWidth: const [
+            'interpolate', ['linear'], ['zoom'],
+            12, 10, 15, 12, 17, 17,
+          ],
           lineOpacity: 0.9,
           lineJoin: 'round',
           lineCap: 'round',
         ),
+        enableInteraction: false,
       ),
     );
     await add(
@@ -431,11 +557,15 @@ class MapEngine {
         'ov-route-line',
         LineLayerProperties(
           lineColor: routeLineHex,
-          lineWidth: 6.5,
+          lineWidth: const [
+            'interpolate', ['linear'], ['zoom'],
+            12, 6.5, 15, 8.5, 17, 12,
+          ],
           lineOpacity: 1,
           lineJoin: 'round',
           lineCap: 'round',
         ),
+        enableInteraction: false,
       ),
     );
     await add(
@@ -445,11 +575,34 @@ class MapEngine {
         'ov-route-traveled',
         LineLayerProperties(
           lineColor: traveledHex,
-          lineWidth: 5.5,
-          lineOpacity: 0.9,
+          lineWidth: const [
+            'interpolate', ['linear'], ['zoom'],
+            12, 6.5, 15, 8.5, 17, 12,
+          ],
+          lineOpacity: 1,
           lineJoin: 'round',
           lineCap: 'round',
         ),
+        enableInteraction: false,
+      ),
+    );
+
+    // The last metres behind the marker, kept up to date by NavCam.kt.
+    await add(
+      'layer route-tail',
+      () => c.addLineLayer(
+        kTailSrc,
+        'ov-route-tail',
+        LineLayerProperties(
+          lineColor: traveledHex,
+          lineWidth: const [
+            'interpolate', ['linear'], ['zoom'],
+            12, 6.5, 15, 8.5, 17, 12,
+          ],
+          lineJoin: 'round',
+          lineCap: 'round',
+        ),
+        enableInteraction: false,
       ),
     );
 
@@ -467,6 +620,7 @@ class MapEngine {
           fillOutlineColor: colorToHex(t.primary),
         ),
         belowLayerId: 'ov-route-casing',
+        enableInteraction: false,
       ),
     );
 
@@ -481,6 +635,7 @@ class MapEngine {
           circleOpacity: ['get', 'o'],
           circleStrokeWidth: 0,
         ),
+        enableInteraction: false,
       ),
     );
     await add(
@@ -495,6 +650,7 @@ class MapEngine {
           circleStrokeWidth: 3,
           circleStrokeColor: colorToHex(t.primary),
         ),
+        enableInteraction: false,
       ),
     );
     // v5.5: roadworks / closures along the route (OpenStreetMap data) —
@@ -511,6 +667,7 @@ class MapEngine {
           circleStrokeWidth: 2.4,
           circleStrokeColor: '#FFFFFF',
         ),
+        enableInteraction: false,
       ),
     );
 
@@ -519,15 +676,29 @@ class MapEngine {
       () => c.addSymbolLayer(
         kPinSrc,
         'ov-pins',
-        const SymbolLayerProperties(
+        SymbolLayerProperties(
           iconImage: ['get', 'icon'],
           iconSize: 1,
-          // v5.7: the teardrop TIP must sit on the geographic point —
-          // the default 'center' anchor made pins float mid-air.
-          iconAnchor: 'bottom',
+          iconAnchor: ['coalesce', ['get', 'anchor'], 'bottom'],
           iconAllowOverlap: true,
         ),
         filter: ['has', 'icon'],
+        enableInteraction: false,
+      ),
+    );
+    await add(
+      'layer fav names',
+      () => c.addSymbolLayer(
+        kFavSrc,
+        'ov-fav-names',
+        const SymbolLayerProperties(
+          iconImage: ['get', 'name'],
+          iconSize: 1,
+          iconAnchor: 'top',
+        ),
+        filter: ['!=', ['get', 'name'], ''],
+        minzoom: 12.5,
+        enableInteraction: false,
       ),
     );
     await add(
@@ -544,6 +715,7 @@ class MapEngine {
           iconIgnorePlacement: true,
           symbolSortKey: ['get', 'rank'],
         ),
+        enableInteraction: false,
       ),
     );
     // v5.8: fixed speed cameras along the route (OSM) — red badges that
@@ -560,11 +732,9 @@ class MapEngine {
           iconIgnorePlacement: true,
           symbolSortKey: 2,
         ),
+        enableInteraction: false,
       ),
     );
-    // v5.6: THE MOVING MARKER (стрелка / машина / велосипед / человек).
-    // Rotates with the course bearing, lies flat on the map plane so it
-    // behaves exactly like a real navigator arrow during turn-by-turn.
     await add(
       'layer puck',
       () => c.addSymbolLayer(
@@ -579,34 +749,52 @@ class MapEngine {
           iconAllowOverlap: true,
           iconIgnorePlacement: true,
         ),
+        enableInteraction: false,
       ),
     );
     // Re-apply the last puck state on the freshly (re)loaded style.
     await add('puck reapply', () => _applyPuck());
     // v6.7: same for the saved places — the fav source was just recreated
     // empty, and the UI won't push it again unless the places changed.
+    _favImages.clear();
+    _favDark = !lightMap;
     await add('favs reapply', _pushFavorites);
 
-    // ── v5.7: TRANSIT ROUTE (общественный транспорт) ────────────────────
-    // One GeoJSON source, TWO layers: walking legs are dashed neutral
-    // lines, transit legs are thick data-driven colored lines (the GTFS
-    // line color when the agency provides one). Filtered on the feature
-    // properties; both re-created idempotently on style reloads.
+    // Walking is a row of round dots in the colour of the route.
+    await add(
+      'layer transit-walk-casing',
+      () => c.addLineLayer(
+        kTransitSrc,
+        'ov-transit-walk-casing',
+        LineLayerProperties(
+          lineColor: routeCasingHex,
+          lineWidth: 10.5,
+          lineOpacity: 1,
+          lineDasharray: const [0.01, 1.1333],
+          lineJoin: 'round',
+          lineCap: 'round',
+        ),
+        filter: ['==', ['get', 'kind'], 'walk'],
+        belowLayerId: 'ov-pins',
+        enableInteraction: false,
+      ),
+    );
     await add(
       'layer transit-walk',
       () => c.addLineLayer(
         kTransitSrc,
         'ov-transit-walk',
         LineLayerProperties(
-          lineColor: colHex(t.map.traveled),
-          lineWidth: 4.5,
-          lineOpacity: 0.95,
-          lineDasharray: [1.6, 1.6],
+          lineColor: routeLineHex,
+          lineWidth: 7,
+          lineOpacity: 1,
+          lineDasharray: const [0.01, 1.7],
           lineJoin: 'round',
           lineCap: 'round',
         ),
         filter: ['==', ['get', 'kind'], 'walk'],
         belowLayerId: 'ov-pins',
+        enableInteraction: false,
       ),
     );
     await add(
@@ -624,11 +812,11 @@ class MapEngine {
         ),
         filter: ['==', ['get', 'kind'], 'ride'],
         belowLayerId: 'ov-pins',
+        enableInteraction: false,
       ),
     );
   }
 
-  // ── v5.6: the moving marker (стрелка / машина / велосипед / человек) ───
   _PuckState _puck = const _PuckState(kind: PuckKind.arrow, lat: 0, lon: 0, bearing: 0, shown: false);
 
   /// Shows / hides the custom moving marker. [shown=false] clears the layer
@@ -719,6 +907,7 @@ class MapEngine {
   Future<void> drawTraveled(List<List<double>> line) async {
     final c = _c;
     if (c == null || !_styleReady) return;
+    if (line.isEmpty) await c.setGeoJsonSource(kTailSrc, _emptyLine());
     await c.setGeoJsonSource(
       kTraveledSrc,
       line.length < 2
@@ -740,7 +929,10 @@ class MapEngine {
     final feats = <Map<String, dynamic>>[];
     for (var i = 0; i < points.length; i++) {
       feats.add(
-        feature('Point', _xy(points[i]), {'icon': icons?[i] ?? 'lux-pin-drop'}),
+        feature('Point', _xy(points[i]), {
+          'icon': icons?[i] ?? 'lux-pin-drop',
+          'anchor': icons?[i] == 'lux-pin-start' ? 'center' : 'bottom',
+        }),
       );
     }
     await c.setGeoJsonSource(kPinSrc, _fc(feats));
@@ -748,63 +940,59 @@ class MapEngine {
 
   /// The last favorites push, kept so a style reload can replay it.
   /// Null until the UI pushes the saved places for the first time.
-  List<List<double>>? _favPoints;
-  List<String>? _favIcons;
+  List<LuxPlace>? _favs;
 
-  /// Saved places as permanent map icons: home (green house), work (red
-  /// briefcase) and favorites (amber star). rank: home/work above favs.
-  ///
-  /// v6.7: the push is CACHED and replayed by [_installOverlays], exactly
-  /// like the puck. `_installOverlays` re-creates `kFavSrc` EMPTY on every
-  /// style reload, and the caller's signature check then skipped the
-  /// re-push — which is how Дом/Работа vanished after any theme switch and
-  /// only came back after an app restart.
-  Future<void> setFavorites({
-    List<List<double>>? points,
-    List<String>? icons,
-  }) async {
-    _favPoints = points ?? const [];
-    _favIcons = icons;
+  /// Pictures the current style already has.
+  final Set<String> _favImages = {};
+  bool _favDark = false;
+
+  /// Home and work come with their kinds, everything else is a favorite.
+  Future<void> setFavorites(List<LuxPlace> places) async {
+    _favs = places;
     await _pushFavorites();
   }
 
   Future<void> _pushFavorites() async {
     final c = _c;
-    if (c == null || !_styleReady) return;
-    final points = _favPoints;
-    if (points == null) return;
-    final icons = _favIcons;
-    if (points.isEmpty) {
-      await c.setGeoJsonSource(kFavSrc, _emptyFeatures());
-      return;
+    final favs = _favs;
+    if (c == null || !_styleReady || favs == null) return;
+    Future<void> image(String key, Future<Uint8List> Function() png) async {
+      if (!_favImages.add(key)) return;
+      try {
+        await c.addImage(key, await png());
+      } catch (_) {
+        _favImages.remove(key);
+      }
     }
+
     final feats = <Map<String, dynamic>>[];
-    for (var i = 0; i < points.length; i++) {
-      final icon = icons?[i] ?? 'lux-fav';
-      feats.add(
-        feature(
-          'Point',
-          _xy(points[i]),
-          {
-            'icon': icon,
-            'rank': (icon == 'lux-home' || icon == 'lux-work') ? 10 : 5,
-          },
-        ),
-      );
+    for (final p in favs) {
+      final own = p.kind == 'home' || p.kind == 'work';
+      final icon = own ? 'lux-${p.kind}' : 'lux-fav-${p.colorIdx}-${p.icon}';
+      final name = own ? '' : 'lux-favname-$_favDark-${p.name}';
+      if (!own) {
+        await image(icon, () => favPinPng(p));
+        await image(name, () => favNamePng(p.name, dark: _favDark));
+      }
+      feats.add(feature('Point', _xy([p.lat, p.lon]), {
+        'icon': icon,
+        'name': name,
+        'rank': own ? 10 : 5,
+      }));
     }
-    await c.setGeoJsonSource(kFavSrc, _fc(feats));
+    if (c != _c || !identical(favs, _favs)) return;
+    await c.setGeoJsonSource(
+        kFavSrc, feats.isEmpty ? _emptyFeatures() : _fc(feats));
   }
 
   Future<void> showSelection(double lat, double lon) async {
     final c = _c;
     if (c == null || !_styleReady) return;
-    _pulsePhase = 0;
     _selPoint = [lon, lat];
     await c.setGeoJsonSource(
       kSelSrc,
-      _fc([feature('Point', _selPoint, {'r': 12, 'o': 0.3})]),
+      _fc([feature('Point', _selPoint, {'r': 15, 'o': 0.22})]),
     );
-    _startPulse();
   }
 
   Future<void> clearSelection() async {
@@ -814,24 +1002,6 @@ class MapEngine {
     await c.setGeoJsonSource(kSelSrc, _emptyPoint());
   }
 
-  void _startPulse() {
-    _pulse?.cancel();
-    _pulse = Timer.periodic(const Duration(milliseconds: 48), (t) async {
-      final c = _c;
-      if (c == null || !_styleReady) return;
-      _pulsePhase += 0.048;
-      final phase = _pulsePhase % 1;
-      final r = 11 + phase * 13;
-      final o = 0.34 * (1 - phase) + 0.04;
-      try {
-        await c.setGeoJsonSource(
-          kSelSrc,
-          _fc([feature('Point', _selPoint, {'r': r, 'o': o})]),
-        );
-      } catch (_) {}
-    });
-  }
-
   List<double> _selPoint = const [];
 
   void _stopPulse() {
@@ -839,18 +1009,7 @@ class MapEngine {
     _pulse = null;
   }
 
-  /// 3D buildings: v5.5 — the user reported «отключаю 3d здания они не
-  /// отключаются на карте». Two causes, both fixed here:
-  ///   1. the v5.4 flat-building overlay (`lux-building-flat`) and the
-  ///      uncapped `building` footprint layer kept painting houses after
-  ///      the extrusion was hidden;
-  ///   2. nothing re-applied the toggle on the live map (it only landed on
-  ///      the next style reload) — the HomeScreen now calls this on every
-  ///      state change.
-  /// All building-carrying layers are switched together; satellite/relief
-  /// styles simply no-op (per-layer try/catch).
-  /// v5.9: superseded by [applyBuildingsMode] — the boolean wrapper is gone
-  /// and the mode itself (Обычные / 3D / Выкл) is the single source of truth.
+  /// Buildings mode (flat / 3D / off) applied to the live map.
   Future<void> applyBuildingsMode(BuildingsMode mode) async {
     final c = _c;
     if (c == null || !_styleReady) return;
@@ -858,9 +1017,6 @@ class MapEngine {
     final flat = mode != BuildingsMode.off;
     try {
       await c.setLayerVisibility('building-3d', extrusion);
-    } catch (_) {}
-    try {
-      await c.setLayerVisibility('lux-building-flat', flat);
     } catch (_) {}
     try {
       await c.setLayerVisibility('building', flat);
@@ -966,15 +1122,10 @@ class MapEngine {
     );
   }
 
-  // ── v5.9: BUILDING SELECTION («я сам выбрал на карте какие будут») ─────
   /// The flat footprints the user can tap. Works on every vector theme:
   /// hosted Liberty exposes them via our `lux-building-flat` overlay, the
   /// premium recolors via the uncapped `building` layer. The extrusion is
   /// queried too so 3D-mode taps still resolve.
-  static const List<String> _hostedBuildingLayers = [
-    'lux-building-flat',
-    'building-3d',
-  ];
   static const List<String> _inlineBuildingLayers = [
     'building',
     'building-3d',
@@ -990,7 +1141,7 @@ class MapEngine {
   ) async {
     final c = _c;
     if (c == null || !_styleReady || !_vector) return null;
-    final layers = _hostedLiberty ? _hostedBuildingLayers : _inlineBuildingLayers;
+    const layers = _inlineBuildingLayers;
     try {
       final feats = await c.queryRenderedFeatures(
         math.Point<double>(screenPoint.dx, screenPoint.dy),
@@ -1074,8 +1225,8 @@ class MapEngine {
   // ── Camera ────────────────────────────────────────────────────────────
   Future<void> fitLine(
     List<List<double>> line, {
-    double top = 96,
-    double bottom = 220,
+    double top = 130,
+    double bottom = 350,
     double side = 48,
   }) async {
     final c = _c;
@@ -1099,6 +1250,47 @@ class MapEngine {
         bottom: bottom,
       ),
       duration: const Duration(milliseconds: 850),
+    );
+  }
+
+  /// The whole line from straight above, north up, inside a view of [size].
+  Future<void> overview(
+    List<List<double>> line,
+    ui.Size size, {
+    double top = 190,
+    double bottom = 230,
+    double side = 44,
+  }) async {
+    final c = _c;
+    if (c == null || line.length < 2) return;
+    double my(double lat) =>
+        0.5 -
+        math.log(math.tan(math.pi / 4 + lat * math.pi / 360)) / (2 * math.pi);
+    double mx(double lon) => lon / 360 + 0.5;
+    var x0 = 1.0, x1 = 0.0, y0 = 1.0, y1 = 0.0;
+    for (final p in line) {
+      final x = mx(p[1]), y = my(p[0]);
+      x0 = math.min(x0, x);
+      x1 = math.max(x1, x);
+      y0 = math.min(y0, y);
+      y1 = math.max(y1, y);
+    }
+    final w = math.max(50, size.width - 2 * side);
+    final h = math.max(50, size.height - top - bottom);
+    final world = math.min(w / math.max(x1 - x0, 1e-9),
+        h / math.max(y1 - y0, 1e-9));
+    final zoom = (math.log(world / 512) / math.ln2).clamp(2.0, 16.5);
+    final scale = 512 * math.pow(2, zoom);
+    final cx = (x0 + x1) / 2;
+    final cy = (y0 + y1) / 2 + (bottom - top) / 2 / scale;
+    final lat = 360 / math.pi * math.atan(math.exp((0.5 - cy) * 2 * math.pi)) -
+        90;
+    await c.animateCamera(
+      CameraUpdate.newCameraPosition(CameraPosition(
+        target: LatLng(lat, (cx - 0.5) * 360),
+        zoom: zoom,
+      )),
+      duration: const Duration(milliseconds: 900),
     );
   }
 
@@ -1146,24 +1338,6 @@ class MapEngine {
         ),
       ),
       duration: const Duration(milliseconds: 450),
-    );
-  }
-
-  /// Rotate the camera back to north-up (custom compass button).
-  Future<void> resetNorth() async {
-    final c = _c;
-    if (c == null) return;
-    final pos = c.cameraPosition;
-    await c.animateCamera(
-      CameraUpdate.newCameraPosition(
-        CameraPosition(
-          target: pos?.target ?? LatLng(48.8566, 2.3522),
-          zoom: pos?.zoom ?? 14,
-          bearing: 0,
-          tilt: pos?.tilt ?? 0,
-        ),
-      ),
-      duration: const Duration(milliseconds: 350),
     );
   }
 

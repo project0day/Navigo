@@ -5,6 +5,10 @@ import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
 
+import '../core/geo_math.dart';
+import '../route/nav_session.dart' show NavFix;
+import 'still_filter.dart';
+
 class LocationStream {
   StreamSubscription<Position>? _sub;
 
@@ -19,10 +23,6 @@ class LocationStream {
         perm == LocationPermission.always;
   }
 
-  /// v6.4: Android's last-known position is a DEVICE-WIDE cache — fed by
-  /// ANY app, possibly days old and miles away. That was the «без геолокации
-  /// моё расположение показывает рандомно: то на речке, то в центре города»
-  /// bug. Only a FRESH fix (≤3 min) is trustworthy enough to show as «я».
   Future<Position?> lastKnown() async {
     try {
       final p = await Geolocator.getLastKnownPosition();
@@ -39,8 +39,6 @@ class LocationStream {
 
   Future<Position?> current() async {
     try {
-      // v6.4: an explicit time limit — the «крутится, когда ищет» spinner on
-      // the recenter button must always END, success or not.
       return await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
@@ -52,15 +50,64 @@ class LocationStream {
     }
   }
 
-  void listen(void Function(double lat, double lon, double? heading, double speedMps) onFix) {
+  void Function(NavFix f)? _onFix;
+  bool _guiding = false;
+
+  void listen(void Function(NavFix f) onFix) {
+    _onFix = onFix;
+    _open();
+  }
+
+  /// Guidance needs a fix every second, also at a red light.
+  void guide(bool on) {
+    if (_guiding == on) return;
+    _guiding = on;
+    if (_sub != null) _open();
+  }
+
+  final StillFilter _still = StillFilter();
+
+  Position? _from;
+  double? _moved;
+
+  /// The course of the fix, or one worked out from the movement when the
+  /// device leaves it at zero.
+  double? _course(Position p) {
+    final a = _from;
+    if (a == null) {
+      _from = p;
+    } else if (distanceM(a.latitude, a.longitude, p.latitude, p.longitude) >
+        8) {
+      _moved = bearingDeg(a.latitude, a.longitude, p.latitude, p.longitude);
+      _from = p;
+    }
+    return p.heading.isFinite && p.heading != 0 ? p.heading : _moved;
+  }
+
+  void _open() {
     _sub?.cancel();
     _sub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 5,
+      locationSettings: AndroidSettings(
+        accuracy: _guiding
+            ? LocationAccuracy.bestForNavigation
+            : LocationAccuracy.high,
+        distanceFilter: _guiding ? 0 : 5,
+        intervalDuration: Duration(seconds: _guiding ? 1 : 2),
       ),
     ).listen(
-      (p) => onFix(p.latitude, p.longitude, p.heading, p.speed),
+      (p) {
+        final v = p.speed.isFinite && p.speed > 0 ? p.speed : 0.0;
+        final moved = _still.accept(p.latitude, p.longitude,
+            accuracy: p.accuracy, speed: v, speedAccuracy: p.speedAccuracy);
+        _onFix?.call(NavFix(
+          lat: _still.lat,
+          lon: _still.lon,
+          time: DateTime.now(),
+          heading: moved && v > 0.8 ? _course(p) : null,
+          speed: moved ? v : 0,
+          accuracy: p.accuracy,
+        ));
+      },
       onError: (_) {},
     );
   }

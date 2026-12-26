@@ -1,164 +1,234 @@
-/// v5.8: legal SPEED LIMITS of the road the driver is on — the Google-Maps
-/// style badge in the navigation HUD.
+/// Speed limits along the whole route, loaded once.
 ///
-/// The vector tiles (OpenMapTiles schema) do NOT carry `maxspeed` — verified
-/// against the live TileJSON (`vector_layers.transportation` has no such
-/// field). The legal source is OpenStreetMap itself: a corridor of the route
-/// AHEAD is fetched from Overpass (`way["maxspeed"]` + full geometry), cached
-/// and re-used while the driver advances; the limit is resolved by projecting
-/// the GPS fix onto the nearest cached way.
-///
-/// One request covers ~1.2 km of the road ahead, so an hour-long drive costs
-/// a handful of small queries.
+/// Valhalla walks the line and names the limit of every road piece. Pieces
+/// it has no number for are looked up in OpenStreetMap by way id, where
+/// national defaults such as `RU:urban` are stored.
 library;
 
-import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 
-import '../core/geo_math.dart';
+import 'package:http/http.dart' as http;
+
+import '../core/dlog.dart';
 import 'overpass.dart';
+import 'route_track.dart';
 
-class _LimitWay {
-  _LimitWay(this.limit, this.pts);
-  final int limit;
-  final List<List<double>> pts;
+class _Piece {
+  _Piece(this.from, this.to, this.way, this.limit);
+  final double from, to;
+  final int way;
+  int? limit;
 }
 
-class SpeedLimitEngine {
-  SpeedLimitEngine(this._op);
+class SpeedLimits {
+  SpeedLimits(this._op, {http.Client? client})
+      : _client = client ?? http.Client();
+
+  static const _url = 'https://valhalla1.openstreetmap.de/trace_attributes';
+  static const _chunkM = 120000.0;
 
   final Overpass _op;
+  final http.Client _client;
+  List<_Piece> _pieces = const [];
+  int _gen = 0;
 
-  final List<_LimitWay> _ways = [];
-  String _bboxKey = '';
-  bool _fetching = false;
-  Timer? _corridorTimer;
-
-  /// The last known limit. [lastChangedAt] lets the UI hide the badge when
-  /// the value went stale (off-road, yard, tunnel, no OSM data).
-  int? lastLimit;
-  DateTime lastChangedAt = DateTime.now();
-
-  void dispose() {
-    _corridorTimer?.cancel();
+  void clear() {
+    _gen++;
+    _pieces = const [];
   }
 
-  /// Call on every GPS fix. [ahead] — the remaining route polyline; only the
-  /// next few km are used. Null outside navigation (the badge is HUD-only).
-  Future<void> update(double lat, double lon, List<List<double>>? ahead) async {
-    if (ahead == null || ahead.length < 2) return;
-    _maybePrefetchCorridor(ahead);
-    _resolveFromCache(lat, lon);
-  }
-
-  // ── corridor prefetch ───────────────────────────────────────────────────
-  void _maybePrefetchCorridor(List<List<double>> ahead) {
-    // 1.2 km of the road ahead (+60 m halo) — small bbox, small answer.
-    final chunk = trimToLength(ahead, 1200);
-    if (chunk.length < 2) return;
-    double minLat = 90, maxLat = -90, minLon = 180, maxLon = -180;
-    for (final p in chunk) {
-      if (p[0] < minLat) minLat = p[0];
-      if (p[0] > maxLat) maxLat = p[0];
-      if (p[1] < minLon) minLon = p[1];
-      if (p[1] > maxLon) maxLon = p[1];
+  /// Limit in km/h at [s] metres of the route, null when unknown.
+  int? at(double s) {
+    final p = _pieces;
+    var lo = 0, hi = p.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      if (s < p[mid].from) {
+        hi = mid - 1;
+      } else if (s >= p[mid].to) {
+        lo = mid + 1;
+      } else {
+        return p[mid].limit;
+      }
     }
-    minLat -= 0.0006;
-    maxLat += 0.0006;
-    minLon -= 0.0006;
-    maxLon += 0.0006;
-    final key = '${minLat.toStringAsFixed(4)},${minLon.toStringAsFixed(4)},'
-        '${maxLat.toStringAsFixed(4)},${maxLon.toStringAsFixed(4)}';
-    if (key == _bboxKey || _fetching) return;
+    return null;
+  }
 
-    // The cached corridor must cover the road AHEAD: prefetch when the fix
-    // is inside the old bbox but already halfway through the chunk.
-    final dToEnd = distanceM(
-      chunk.first[0],
-      chunk.first[1],
-      chunk.last[0],
-      chunk.last[1],
-    );
-    if (_bboxKey.isNotEmpty && dToEnd < 600) return;
-
-    _bboxKey = key;
-    _fetching = true;
-    () async {
+  Future<void> load(RouteTrack track) async {
+    clear();
+    final gen = _gen;
+    final out = <_Piece>[];
+    var a = 0;
+    while (a < track.line.length - 1) {
+      var b = a + 1;
+      while (b < track.line.length - 1 &&
+          b - a < 6000 &&
+          track.cumAt(b + 1) - track.cumAt(a) < _chunkM) {
+        b++;
+      }
       try {
-        final ql = '[out:json][timeout:15];'
-            'way["maxspeed"]($minLat,$minLon,$maxLat,$maxLon);'
-            'out geom 40;';
-        final json = await _op.query(ql);
-        if (json == null) return;
-        final els = json['elements'] as List? ?? const [];
-        final fresh = <_LimitWay>[];
-        for (final e in els) {
-          if (e is! Map || e['type'] != 'way') continue;
-          final lim = parseMaxspeed(e['tags'] as Map?);
-          if (lim == null) continue;
-          final geom = e['geometry'] as List? ?? const [];
-          final pts = <List<double>>[
-            for (final g in geom)
-              if (g is Map && g['lat'] is num && g['lon'] is num)
-                [(g['lat'] as num).toDouble(), (g['lon'] as num).toDouble()],
-          ];
-          if (pts.length >= 2) fresh.add(_LimitWay(lim, pts));
-        }
-        if (fresh.isNotEmpty) {
-          _ways
-            ..clear()
-            ..addAll(fresh);
-          _corridorTimer?.cancel();
-          // The cached corridor expires — the badge hides when we leave it.
-          _corridorTimer = Timer(const Duration(minutes: 6), () => _ways.clear);
-        }
-      } catch (_) {
-        // Keep whatever we have; the next fix retries.
-      } finally {
-        _fetching = false;
+        out.addAll(await _trace(track, a, b));
+      } catch (e) {
+        DLog.w('limits', 'trace failed $e');
       }
-    }();
+      if (gen != _gen) return;
+      _pieces = List.of(out);
+      a = b;
+    }
+    await _fillGaps(gen);
+    if (gen != _gen) return;
+    var known = 0.0;
+    for (final p in _pieces) {
+      if (p.limit != null) known += p.to - p.from;
+    }
+    DLog.w('limits',
+        '${_pieces.length} pieces, known ${(100 * known / math.max(1, track.length)).round()}%');
   }
 
-  // ── resolve ──────────────────────────────────────────────────────────────
-  void _resolveFromCache(double lat, double lon) {
-    _LimitWay? best;
-    var bestD = 24.0; // metres — two parallel carriageways apart
-    for (final w in _ways) {
-      final proj = nearestOnPolyline(lat, lon, w.pts);
-      if (proj.distanceM < bestD) {
-        bestD = proj.distanceM;
-        best = w;
+  Future<List<_Piece>> _trace(RouteTrack track, int a, int b) async {
+    final shape = [
+      for (var i = a; i <= b; i++)
+        {'lat': track.line[i][0], 'lon': track.line[i][1]},
+    ];
+    Object? last;
+    for (final how in const ['edge_walk', 'map_snap']) {
+      final res = await _client
+          .post(
+            Uri.parse(_url),
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': 'Navigo/3.0 (Android)',
+            },
+            body: jsonEncode({
+              'shape': shape,
+              'costing': 'auto',
+              'shape_match': how,
+              'filters': {
+                'attributes': [
+                  'edge.speed_limit',
+                  'edge.length',
+                  'edge.way_id',
+                ],
+                'action': 'include',
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) {
+        last = 'HTTP ${res.statusCode}';
+        continue;
       }
+      return parseTrace(jsonDecode(res.body) as Map<String, dynamic>,
+          track.cumAt(a), track.cumAt(b));
     }
-    if (best != null && best.limit != lastLimit) {
-      lastLimit = best.limit;
-      lastChangedAt = DateTime.now();
+    throw Exception(last);
+  }
+
+  static List<_Piece> parseTrace(
+      Map<String, dynamic> body, double from, double to) {
+    final edges = body['edges'] as List? ?? const [];
+    var total = 0.0;
+    for (final e in edges) {
+      total += ((e as Map)['length'] as num? ?? 0).toDouble();
+    }
+    if (total <= 0) return const [];
+    final k = (to - from) / total;
+    final out = <_Piece>[];
+    var s = from;
+    for (final e in edges) {
+      final m = e as Map;
+      final end = s + (m['length'] as num? ?? 0).toDouble() * k;
+      final v = (m['speed_limit'] as num?)?.toInt();
+      out.add(_Piece(s, end, (m['way_id'] as num? ?? 0).toInt(),
+          v == null || v < 5 || v > 160 ? null : v));
+      s = end;
+    }
+    return out;
+  }
+
+  Future<void> _fillGaps(int gen) async {
+    final ids = <int>{
+      for (final p in _pieces)
+        if (p.limit == null && p.way > 0) p.way,
+    }.toList();
+    for (var i = 0; i < ids.length && gen == _gen; i += 400) {
+      final part = ids.sublist(i, math.min(i + 400, ids.length));
+      final json = await _op.query(
+        '[out:json][timeout:20];way(id:${part.join(',')});out tags;',
+        minGap: const Duration(seconds: 1),
+      );
+      if (json == null || gen != _gen) return;
+      final found = <int, int>{};
+      for (final e in json['elements'] as List? ?? const []) {
+        if (e is! Map) continue;
+        final v = parseMaxspeed(e['tags'] as Map?);
+        if (v != null) found[(e['id'] as num).toInt()] = v;
+      }
+      for (final p in _pieces) {
+        p.limit ??= found[p.way];
+      }
     }
   }
 }
 
-/// OSM maxspeed value → km/h. Handles plain numbers, lane syntax
-/// ("50;60"), French symbolic values, and mph; returns null for
-/// un-parseable ones ("signals", "walk", "none").
+const _zones = <String, int>{
+  'urban': 50,
+  'rural': 90,
+  'trunk': 110,
+  'motorway': 130,
+  'living_street': 20,
+  'walk': 10,
+};
+
+const _national = <String, int>{
+  'FR:rural': 80,
+  'RU:urban': 60,
+  'RU:motorway': 110,
+  'BY:urban': 60,
+  'BY:motorway': 110,
+  'KZ:urban': 60,
+  'KZ:motorway': 140,
+  'DE:rural': 100,
+  'DE:living_street': 10,
+  'AT:rural': 100,
+  'ES:motorway': 120,
+  'PT:motorway': 120,
+  'BE:motorway': 120,
+  'CH:rural': 80,
+  'CH:motorway': 120,
+  'NL:rural': 80,
+  'PL:motorway': 140,
+};
+
+/// OSM speed tags in km/h, null when they hold no usable number.
 int? parseMaxspeed(Map? tags) {
   if (tags == null) return null;
-  final raw = tags['maxspeed'] ?? tags['maxspeed:forward'];
-  if (raw is! String) return null;
-  final v = raw.trim();
-  const fr = <String, int>{
-    'FR:urban': 50,
-    'FR:zone30': 30,
-    'FR:meet': 20,
-    'FR:walk': 20,
-    'RU:urban': 60,
-    'RU:rural': 90,
-  };
-  if (fr.containsKey(v)) return fr[v];
-  // "50" | "50;60" | "50 mph" — take the first number.
-  final m = RegExp(r'^(\d+)').firstMatch(v);
-  if (m == null) return null;
-  final n = int.tryParse(m.group(1)!);
-  if (n == null || n < 5 || n > 200) return null;
-  if (v.toLowerCase().endsWith('mph')) return (n * 1.609).round();
-  return n;
+  for (final key in const [
+    'maxspeed',
+    'maxspeed:forward',
+    'maxspeed:type',
+    'source:maxspeed',
+    'zone:maxspeed',
+    'zone:traffic',
+  ]) {
+    final raw = tags[key];
+    if (raw is! String) continue;
+    final v = raw.trim();
+    if (v.toLowerCase() == 'de:motorway') return null;
+    final m = RegExp(r'^(\d+)').firstMatch(v);
+    if (m != null) {
+      final n = int.parse(m.group(1)!);
+      if (n < 5 || n > 160) return null;
+      return v.toLowerCase().contains('mph') ? (n * 1.609).round() : n;
+    }
+    final z = RegExp(r'^([A-Za-z]{2}):(.+)$').firstMatch(v);
+    if (z == null) continue;
+    final kind = z.group(2)!.toLowerCase();
+    final digits = RegExp(r'(\d+)$').firstMatch(kind);
+    if (digits != null) return int.parse(digits.group(1)!);
+    final hit = _national['${z.group(1)!.toUpperCase()}:$kind'] ?? _zones[kind];
+    if (hit != null) return hit;
+  }
+  return null;
 }

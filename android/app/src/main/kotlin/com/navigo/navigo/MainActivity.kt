@@ -1,31 +1,151 @@
 package com.navigo.navigo
 
 import android.Manifest
-import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Rational
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterActivity() {
 
-    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    private var channels: AppChannels? = null
+    private val pipAble by lazy {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+    }
+
+    override fun provideFlutterEngine(context: Context): FlutterEngine? = AppChannels.kept?.engine
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        val kept = AppChannels.kept?.takeIf { it.engine === flutterEngine }
+        if (kept == null) super.configureFlutterEngine(flutterEngine)
+        channels = (kept ?: AppChannels(applicationContext, flutterEngine)).also { it.attach(this) }
+    }
+
+    override fun shouldDestroyEngineWithHost(): Boolean = !NavService.running
+
+    override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val old = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        if (savedInstanceState == null && !old) linkOf(intent)?.let { channels?.link(it) }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        linkOf(intent)?.let { channels?.link(it) }
+    }
+
+    override fun onDestroy() {
+        channels?.let {
+            it.detach(this)
+            if (NavService.running) AppChannels.kept = it
+        }
+        channels = null
+        super.onDestroy()
+    }
+
+    /** What another app wants to show: a geo link or shared text. */
+    private fun linkOf(i: Intent?): String? = when (i?.action) {
+        Intent.ACTION_VIEW -> i.dataString
+        Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)
+        else -> null
+    }
+
+    // On resume Flutter puts a new virtual display on the map's surface. If
+    // the old one still holds it, the new one fails to connect and the map
+    // stays blank, so the surface is let go while the app is away.
+    private val handler = Handler(Looper.getMainLooper())
+    private val releaseMap = Runnable {
+        if (!inPip() || stopped) {
+            flutterEngine?.platformViewsController
+                ?.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+        }
+    }
+    private var stopped = false
+
+    private fun inPip() =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+
+    override fun onPause() {
+        super.onPause()
+        // The small window is reported a moment later than the pause.
+        handler.postDelayed(releaseMap, if (channels?.pip == true) 700 else 150)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        stopped = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        stopped = true
+        handler.removeCallbacks(releaseMap)
+        releaseMap.run()
+    }
+
+    override fun onResume() {
+        handler.removeCallbacks(releaseMap)
+        super.onResume()
+    }
+
+    fun applyPip(on: Boolean) {
+        if (!pipAble || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        setPictureInPictureParams(pipParams(on))
+    }
+
+    private fun pipParams(auto: Boolean): PictureInPictureParams {
+        val b = PictureInPictureParams.Builder().setAspectRatio(Rational(3, 4))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            b.setAutoEnterEnabled(auto).setSeamlessResizeEnabled(false)
+        }
+        return b.build()
+    }
+
+    private fun enterPip(): Boolean = try {
+        pipAble && channels?.pip == true && !inPip() &&
+            enterPictureInPictureMode(pipParams(true))
+    } catch (_: Exception) {
+        false
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) enterPip()
+    }
+
+    override fun onPictureInPictureModeChanged(on: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(on, newConfig)
+        channels?.pipChanged(on)
+    }
+
+    /** Back on the map: the app steps aside, it is never closed. */
+    fun leave() {
+        if (!enterPip()) moveTaskToBack(true)
+    }
+
+    override fun popSystemNavigator(): Boolean {
+        leave()
+        return true
     }
 
     /**
-     * The map is a full-bleed canvas: the Android system navigation bar must
-     * be transparent (no opaque black strip over the basemap). Flutter draws
-     * behind both bars and handles safe-area insets in Dart.
+     * The map is a full-bleed canvas: both system bars are transparent and
+     * Flutter handles the insets.
      */
     private fun enableEdgeToEdge() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -36,97 +156,34 @@ class MainActivity : FlutterActivity() {
             window.attributes.layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        // Navigation-bar icons stay light over the (possibly light) map;
-        // the Flutter layer re-styles them per theme when needed.
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         controller.isAppearanceLightNavigationBars = false
         controller.isAppearanceLightStatusBars = false
     }
 
     /**
-     * v5.7 — the navigation channel:
-     *  • requestPermissions → POST_NOTIFICATIONS (13+) and, separately,
-     *    ACCESS_BACKGROUND_LOCATION (10+; Android silently ignores it when
-     *    requested in a group, so it gets its own request);
-     *  • show / stop → the [NavService] foreground service + notification;
-     *  • keepScreenOn → FLAG_KEEP_SCREEN_ON while the HUD is up.
+     * Notifications first, background location second: Android ignores the
+     * latter when it is asked for in a group.
      */
-    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
-        super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "navigo/nav")
-            .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "requestPermissions" -> {
-                        requestNavPermissions()
-                        result.success(true)
-                    }
-                    "show" -> {
-                        val i = Intent(this, NavService::class.java)
-                            .putExtra(NavService.EXTRA_TITLE, call.argument<String>("title") ?: "Navigo")
-                            .putExtra(NavService.EXTRA_TEXT, call.argument<String>("text") ?: "")
-                        ContextCompat.startForegroundService(this, i)
-                        result.success(true)
-                    }
-                    "stop" -> {
-                        stopService(Intent(this, NavService::class.java))
-                        result.success(true)
-                    }
-                    "keepScreenOn" -> {
-                        if (call.argument<Boolean>("on") == true) {
-                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        } else {
-                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        }
-                        result.success(true)
-                    }
-                    // v5.8: the system share sheet — place cards and the
-                    // long-press map menu hand off to any app.
-                    "share" -> {
-                        try {
-                            val text = call.argument<String>("text") ?: ""
-                            val title = call.argument<String>("title") ?: "Navigo"
-                            val send = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, text)
-                                putExtra(Intent.EXTRA_TITLE, title)
-                            }
-                            startActivity(Intent.createChooser(send, title))
-                            result.success(true)
-                        } catch (e: Exception) {
-                            result.error("share_failed", e.message, null)
-                        }
-                    }
-                    else -> result.notImplemented()
-                }
-            }
-    }
-
-    /** Two SEQUENTIAL permission requests: notifications first, background
-     *  location second (it must ride alone on Android 10+). */
-    private fun requestNavPermissions() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ActivityCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
+    fun requestNavPermissions() {
+        if (Build.VERSION.SDK_INT >= 33 && missing(Manifest.permission.POST_NOTIFICATIONS)) {
             ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                4701
+                this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4701
             )
-            return // background location follows in onRequestPermissionsResult
+            return
         }
         requestBackgroundLocation()
     }
 
+    private fun missing(p: String) =
+        ActivityCompat.checkSelfPermission(this, p) != PackageManager.PERMISSION_GRANTED
+
     private fun requestBackgroundLocation() {
         if (Build.VERSION.SDK_INT >= 29 &&
-            ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_BACKGROUND_LOCATION) !=
-            PackageManager.PERMISSION_GRANTED
+            missing(Manifest.permission.ACCESS_BACKGROUND_LOCATION)
         ) {
             ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION),
-                4702
+                this, arrayOf(Manifest.permission.ACCESS_BACKGROUND_LOCATION), 4702
             )
         }
     }

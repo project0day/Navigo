@@ -6,3 +6,6 @@
 -keep class com.baseflow.** { *; }
 # TTS
 -keep class com.tundem.** { *; }
+# Offline routing: models are created by name
+-keep class btools.** { *; }
+-dontwarn btools.**

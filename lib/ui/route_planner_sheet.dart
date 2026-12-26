@@ -1,18 +1,9 @@
-/// Route planner sheet (v5.6 → v5.8): «Откуда → Куда» with INLINE, TYPEABLE
-/// endpoint fields, live address suggestions, a device-location start,
-/// one-tap SWAP of the endpoints, the travel-mode row — and, new in v5.8,
-/// INTERMEDIATE STOPS (A → B → C → D, the user approved «промежуточные
-/// точки») plus RECENT destinations chips (история поездок).
-///
-/// The result is a [RoutePlan]: [RoutePlan.fromDevice] = start at the device
-/// location, otherwise an explicit start place. [RoutePlan.stops] carries
-/// the intermediates. The caller fetches and draws the route — the sheet
-/// never touches the map.
 library;
 
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
@@ -87,16 +78,12 @@ class _PlannerSheetState extends State<_PlannerSheet> {
     _to.place = widget.to;
     _from.ctrl.text = widget.from?.name ?? '';
     _to.ctrl.text = widget.to?.name ?? '';
-    // A prefilled destination → start editing the start point; otherwise
-    // put the cursor straight into the destination field.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      if (widget.to != null) {
-        _from.focus.requestFocus();
-      } else {
-        _to.focus.requestFocus();
-      }
-    });
+    // With a known destination everything is ready: no keyboard then.
+    if (widget.to == null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _to.focus.requestFocus();
+      });
+    }
   }
 
   @override
@@ -171,9 +158,6 @@ class _PlannerSheetState extends State<_PlannerSheet> {
     });
   }
 
-  /// THE swap («перевернуть маршрут»). Works whenever a destination exists;
-  /// a device-location start is materialised as an explicit point so it can
-  /// travel to the other side. The stop list reverses along with them.
   void _swap() {
     final st = context.read<AppState>();
     if (_to.place == null && _to.ctrl.text.trim().isEmpty) return;
@@ -218,7 +202,8 @@ class _PlannerSheetState extends State<_PlannerSheet> {
     final q = f.ctrl.text.trim();
     if (q.isEmpty) return null;
     try {
-      final res = await _geo.suggest(q, near: _anchor(), language: _lang());
+      final res = await _geo.suggest(q,
+          near: _anchor(), language: _lang(), submitted: true);
       if (res.isEmpty) return null;
       return res.first;
     } catch (_) {
@@ -230,10 +215,10 @@ class _PlannerSheetState extends State<_PlannerSheet> {
   /// typing a French address does not get a same-named street abroad.
   LuxCam? _anchor() => context.read<AppState>().lastGps;
 
-  String _lang() =>
-      Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+  String _lang() => S.current.languageCode;
 
   Future<void> _build() async {
+    FocusManager.instance.primaryFocus?.unfocus();
     final to = await _resolve(_to);
     if (!mounted) return;
     if (to == null) {
@@ -288,7 +273,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
                 color: t.primary.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(13),
               ),
-              child: Icon(Icons.route_rounded, color: t.primary),
+              child: Icon(Symbols.route_rounded, color: t.primary),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -303,7 +288,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
             IconButton(
               tooltip: S.of('close'),
               onPressed: () => Navigator.of(context).pop(),
-              icon: const Icon(Icons.close_rounded),
+              icon: const Icon(Symbols.close_rounded),
             ),
           ],
         ),
@@ -319,8 +304,8 @@ class _PlannerSheetState extends State<_PlannerSheet> {
                   _EndpointField(
                     ctl: _from,
                     icon: _from.place == null
-                        ? Icons.my_location_rounded
-                        : Icons.trip_origin_rounded,
+                        ? Symbols.my_location_rounded
+                        : Symbols.start_rounded,
                     accent: t.primary,
                     label: S.of('from'),
                     hint: S.of('myLocation'),
@@ -340,7 +325,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
                   const SizedBox(height: 8),
                   _EndpointField(
                     ctl: _to,
-                    icon: Icons.place_rounded,
+                    icon: Symbols.place_rounded,
                     accent: const Color(0xFFE2543E),
                     label: S.of('to'),
                     hint: S.of('chooseDest'),
@@ -351,7 +336,6 @@ class _PlannerSheetState extends State<_PlannerSheet> {
               ),
             ),
             const SizedBox(width: 10),
-            // THE swap («перевернуть маршрут») button.
             Tooltip(
               message: S.of('swap'),
               child: Material(
@@ -364,7 +348,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
                     width: 46,
                     height: 46,
                     child: Icon(
-                      Icons.swap_vert_rounded,
+                      Symbols.swap_vert_rounded,
                       color: t.primary,
                       size: 24,
                     ),
@@ -387,7 +371,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
             shrinkWrap: true,
             children: [
               _QuickChip(
-                icon: Icons.my_location_rounded,
+                icon: Symbols.my_location_rounded,
                 label: S.of('myLocation'),
                 active: _from.place == null && _from.ctrl.text.isEmpty,
                 onTap: () {
@@ -401,7 +385,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
               ),
               if (state.home != null)
                 _QuickChip(
-                  icon: Icons.home_rounded,
+                  icon: Symbols.home_rounded,
                   label: S.of('home'),
                   active:
                       _from.place != null &&
@@ -410,7 +394,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
                 ),
               if (state.work != null)
                 _QuickChip(
-                  icon: Icons.work_rounded,
+                  icon: Symbols.work_rounded,
                   label: S.of('work'),
                   active:
                       _from.place != null &&
@@ -419,7 +403,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
                 ),
               for (var i = 0; i < state.recents.length && i < 4; i++)
                 _QuickChip(
-                  icon: Icons.history_rounded,
+                  icon: Symbols.history_rounded,
                   label: state.recents[i].name,
                   active:
                       _to.place != null &&
@@ -438,7 +422,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
           ),
           onPressed: _addStop,
-          icon: const Icon(Icons.add_road_rounded, size: 19),
+          icon: const Icon(Symbols.add_road_rounded, size: 19),
           label: Text(
             S.of('addStop'),
             style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
@@ -452,7 +436,7 @@ class _PlannerSheetState extends State<_PlannerSheet> {
         const SizedBox(height: 12),
         PrimaryButton(
           label: S.of('buildRoute'),
-          icon: Icons.navigation_rounded,
+          icon: Symbols.navigation_rounded,
           enabled: _to.place != null || _to.ctrl.text.trim().isNotEmpty,
           onTap: _build,
         ),
@@ -461,8 +445,6 @@ class _PlannerSheetState extends State<_PlannerSheet> {
   }
 }
 
-/// One endpoint field («Откуда» / «Куда») — a REAL text input: tap it, type,
-/// pick a suggestion. No nested search sheet needed.
 class _EndpointField extends StatelessWidget {
   const _EndpointField({
     required this.ctl,
@@ -568,7 +550,7 @@ class _EndpointField extends StatelessWidget {
                   ],
                 ),
               ),
-              Icon(Icons.search_rounded, size: 18, color: t.textMuted),
+              Icon(Symbols.search_rounded, size: 18, color: t.textMuted),
             ],
           ),
         ),
@@ -615,7 +597,7 @@ class _StopField extends StatelessWidget {
           ),
           child: Row(
             children: [
-              Icon(Icons.more_vert_rounded, size: 20, color: accent),
+              Icon(Symbols.more_vert_rounded, size: 20, color: accent),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
@@ -667,7 +649,7 @@ class _StopField extends StatelessWidget {
                 tooltip: S.of('remove'),
                 visualDensity: VisualDensity.compact,
                 onPressed: onRemove,
-                icon: Icon(Icons.close_rounded, size: 18, color: t.textMuted),
+                icon: Icon(Symbols.close_rounded, size: 18, color: t.textMuted),
               ),
             ],
           ),
@@ -706,7 +688,7 @@ class _Suggestions extends StatelessWidget {
               borderRadius: BorderRadius.circular(12),
             ),
             leading: Icon(
-              Icons.location_on_outlined,
+              Symbols.location_on_rounded,
               size: 19,
               color: t.primary,
             ),

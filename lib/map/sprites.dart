@@ -1,24 +1,13 @@
-/// Sprite pipeline: crisp vector glyphs drawn on a Flutter canvas at startup
-/// and registered with MapLibre via addImage(). No PNG assets.
-///
-/// v5.7 PREMIUM MARKERS (the user: «маркер маршрута детский и мелкий …
-/// лучше сделай только стрелку без круга … маркеры сделай без кругов и
-/// красивее и премиум … иконки дом или работа тоже крупнее!»):
-///   • the moving marker (puck) is now a LARGE standalone glyph — NO disc,
-///     NO circle: gradient body, thick white halo, soft drop shadow;
-///   • route start/finish pins are big premium teardrops (52 dp wide) with
-///     a soft shadow and a checkered-flag finish glyph;
-///   • Home / Work / Favorites left the small circular badges for the same
-///     teardrop pins with house / briefcase / star glyphs — much bigger.
 library;
 
-import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/app_state.dart';
+import '../core/place_icons.dart';
 
 /// v5.7: the moving marker canvas (glyph fills ~70% — the rest is halo +
 /// shadow). The pins are 72×92 teardrops (~52 dp head, tip on the point).
@@ -357,109 +346,130 @@ Path _gWork() => Path()
 
 // ── v5.7 premium teardrop pins ────────────────────────────────────────────
 
-/// Smooth teardrop pin: gradient body, white halo, soft floor shadow.
-/// The tip lands exactly on the geographic point (iconAnchor: bottom).
-void _pinBody(Canvas c, double w, double h, Color top, Color bottom) {
-  final r = 25.0;
+/// Round-headed marker: solid body, white rim, short tail whose tip lands
+/// on the point (iconAnchor: bottom), soft ground shadow.
+void _pinBody(Canvas c, double w, double h, Color base) {
   final cx = w / 2;
-  final cy = 30.0; // head circle center
-  final tipY = h - 8.0;
-  final body = Path()
-    ..moveTo(cx, tipY)
-    ..cubicTo(cx + 13, tipY - 15, cx + r, cy + 22, cx + r, cy)
-    ..arcTo(
-      Rect.fromCircle(center: Offset(cx, cy), radius: r),
-      0,
-      -math.pi,
-      false,
-    )
-    ..cubicTo(cx - r, cy + 22, cx - 13, tipY - 15, cx, tipY)
+  const cy = 34.0;
+  const r = 24.0;
+  final tipY = h - 10;
+  final head = Path()..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: r));
+  final tail = Path()
+    ..moveTo(cx - 11, cy + r - 6)
+    ..quadraticBezierTo(cx - 3, tipY - 6, cx, tipY)
+    ..quadraticBezierTo(cx + 3, tipY - 6, cx + 11, cy + r - 6)
     ..close();
-  // Floor shadow.
+  final body = Path.combine(PathOperation.union, head, tail);
   c.drawOval(
-    Rect.fromCenter(center: Offset(cx, tipY + 4.5), width: 24, height: 7),
+    Rect.fromCenter(center: Offset(cx, tipY + 2), width: 16, height: 6),
+    Paint()
+      ..color = Colors.black.withValues(alpha: 0.32)
+      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 2.5),
+  );
+  c.save();
+  c.translate(0, 2.5);
+  c.drawPath(
+    body,
     Paint()
       ..color = Colors.black.withValues(alpha: 0.30)
-      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 3),
-  );
-  // Body with vertical premium gradient.
-  c.drawPath(
-    body,
-    Paint()
-      ..shader = ui.Gradient.linear(Offset(cx, cy - r), Offset(cx, tipY), [
-        top,
-        bottom,
-      ]),
-  );
-  // White halo.
-  c.drawPath(
-    body,
-    Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 2.6
-      ..color = Colors.white,
-  );
-  // Glossy top highlight.
-  c.save();
-  c.clipPath(body);
-  c.drawCircle(
-    Offset(cx, cy - 14),
-    r - 4,
-    Paint()..color = Colors.white.withValues(alpha: 0.16),
+      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 4),
   );
   c.restore();
+  c.drawPath(body, Paint()..color = Colors.white);
+  final inner = Path()
+    ..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: r - 4));
+  c.drawPath(
+    inner,
+    Paint()
+      ..shader = ui.Gradient.linear(
+        Offset(cx, cy - r),
+        Offset(cx, cy + r),
+        [Color.lerp(base, Colors.white, 0.12)!, Color.lerp(base, Colors.black, 0.12)!],
+      ),
+  );
 }
 
-/// White glyph (24×24 design box) centered in the pin head.
-void _pinGlyph(Canvas c, double w, Path glyph) {
-  c.save();
-  c.translate(w / 2, 30);
-  final p = Paint()
-    ..color = Colors.white
-    ..style = PaintingStyle.fill;
-  c.translate(-12, -12);
-  c.drawPath(glyph, p);
-  c.restore();
+void _iconGlyph(Canvas c, Offset center, IconData icon, double size,
+    {Color color = Colors.white}) {
+  final tp = TextPainter(
+    text: TextSpan(
+      text: String.fromCharCode(icon.codePoint),
+      style: TextStyle(
+        fontFamily: icon.fontFamily,
+        package: icon.fontPackage,
+        fontSize: size,
+        color: color,
+        fontVariations: const [
+          ui.FontVariation('FILL', 1),
+          ui.FontVariation('wght', 500),
+        ],
+      ),
+    ),
+    textDirection: TextDirection.ltr,
+  )..layout();
+  tp.paint(c, center - Offset(tp.width / 2, tp.height / 2));
 }
 
-/// Checkered finish flag drawn inside the pin head.
-void _pinFlag(Canvas c, double w) {
-  final cx = w / 2;
-  final cy = 30.0;
-  final pole = Paint()
-    ..color = Colors.white
-    ..strokeWidth = 3
-    ..strokeCap = StrokeCap.round;
-  c.drawLine(Offset(cx - 7, cy - 12), Offset(cx - 7, cy + 12), pole);
-  final cell = 5.2;
-  for (var r = 0; r < 2; r++) {
-    for (var col = 0; col < 3; col++) {
-      if ((r + col) % 2 == 0) continue;
-      c.drawRect(
-        Rect.fromLTWH(cx - 4.8 + col * cell, cy - 12 + r * cell, cell, cell),
-        Paint()..color = Colors.white,
-      );
-    }
-  }
-}
-
-Future<Uint8List> _pinPng(Color base, {Path? glyph, bool flag = false}) =>
+Future<Uint8List> _pinPng(Color base, {IconData? icon}) =>
     _renderPng(kPinSpriteW, kPinSpriteH, (c, s) {
-      final top = Color.lerp(base, Colors.white, 0.22)!;
-      final bottom = Color.lerp(base, Colors.black, 0.22)!;
-      _pinBody(c, s.width, s.height, top, bottom);
-      if (flag) {
-        _pinFlag(c, s.width);
-      } else if (glyph != null) {
-        _pinGlyph(c, s.width, glyph);
+      _pinBody(c, s.width, s.height, base);
+      final head = Offset(s.width / 2, 34);
+      if (icon != null) {
+        _iconGlyph(c, head, icon, 27);
       } else {
-        // Neutral dot core (drop pin).
-        c.drawCircle(
-          Offset(s.width / 2, 30),
-          7.5,
-          Paint()..color = Colors.white,
-        );
+        c.drawCircle(head, 7, Paint()..color = Colors.white);
       }
+    });
+
+Future<Uint8List> favPinPng(LuxPlace p) => _pinPng(
+      kFavPinColors[p.colorIdx.clamp(0, kFavPinColors.length - 1)],
+      icon: placeIcon(p.icon),
+    );
+
+/// The name of a saved place, drawn under its pin.
+Future<Uint8List> favNamePng(String name, {required bool dark}) {
+  TextPainter paint(Paint? edge) => TextPainter(
+        textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
+        maxLines: 2,
+        ellipsis: '…',
+        text: TextSpan(
+          text: name,
+          style: TextStyle(
+            fontSize: 30,
+            height: 1.1,
+            fontWeight: FontWeight.w700,
+            foreground: edge ??
+                (Paint()
+                  ..color = dark ? Colors.white : const Color(0xFF1F2933)),
+          ),
+        ),
+      )..layout(maxWidth: 300);
+  final edge = paint(Paint()
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = 6
+    ..strokeJoin = StrokeJoin.round
+    ..color = dark ? const Color(0xFF14181E) : Colors.white);
+  final fill = paint(null);
+  return _renderPng(fill.width.ceil() + 10, fill.height.ceil() + 8, (c, _) {
+    edge.paint(c, const Offset(5, 3));
+    fill.paint(c, const Offset(5, 3));
+  });
+}
+
+/// Route origin: white disc with a coloured core, centred on the point.
+Future<Uint8List> _startPng(Color base) => _renderPng(56, 56, (c, s) {
+      final o = Offset(s.width / 2, s.height / 2);
+      c.drawCircle(
+        o.translate(0, 1.5),
+        19,
+        Paint()
+          ..color = Colors.black.withValues(alpha: 0.32)
+          ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 4),
+      );
+      c.drawCircle(o, 18, Paint()..color = Colors.white);
+      c.drawCircle(o, 12.5, Paint()..color = base);
+      c.drawCircle(o, 5, Paint()..color = Colors.white);
     });
 
 Future<Uint8List> _poiPng(Path glyph, Color ring, {int size = 34}) =>
@@ -499,6 +509,7 @@ Future<Uint8List> _camPng() => _renderPng(40, 40, (c, s) {
   c.drawCircle(center, 16, Paint()..color = Colors.white);
   c.drawCircle(center, 14, Paint()..color = body);
   // Camera body.
+  c.translate(center.dx, center.dy);
   final rrect = RRect.fromRectAndRadius(
     const Rect.fromLTWH(-9, -5.5, 18, 12),
     const Radius.circular(2.6),
@@ -513,8 +524,8 @@ Future<Uint8List> _camPng() => _renderPng(40, 40, (c, s) {
     Paint()..color = Colors.white,
   );
   // Lens.
-  c.drawCircle(center.translate(0.5, 0.5), 3.4, Paint()..color = body);
-  c.drawCircle(center.translate(0.5, 0.5), 1.7, Paint()..color = Colors.white);
+  c.drawCircle(const Offset(0, 0.5), 3.4, Paint()..color = body);
+  c.drawCircle(const Offset(0, 0.5), 1.7, Paint()..color = Colors.white);
 });
 
 /// Registers every sprite MapLibre needs. Returns the list of names for
@@ -530,90 +541,73 @@ Future<List<String>> registerSprites(
   Color accent,
 ) async {
   final added = <String>[];
-  Future<void> add(String name, Uint8List bytes) async {
+  final jobs = <Future<void>>[];
+  Future<void> put(String name, Future<Uint8List> png) async {
     try {
-      await addImage(name, bytes);
+      await addImage(name, await png);
       added.add(name);
     } catch (_) {
       // Already registered / transient — keep going.
     }
   }
 
-  Future<void> poi(String name, Path glyph, {Color? ring}) async {
-    await add(name, await _poiPng(glyph, ring ?? accent));
-  }
+  void add(String name, Future<Uint8List> png) => jobs.add(put(name, png));
 
-  await poi('lux-food', _gFood());
-  await poi('lux-cafe', _gCafe());
-  await poi('lux-shop', _gShop());
-  await poi('lux-market', _gMarket());
-  await poi('lux-fuel', _gFuel());
-  await poi('lux-ev', _gEv());
-  await poi('lux-parking', _gParking());
-  await poi('lux-bus', _gBus());
-  await poi('lux-health', _gHealth());
-  await poi('lux-hotel', _gHotel());
-  await poi('lux-money', _gMoney());
-  await poi('lux-attraction', _gStar());
+  void poi(String name, Path glyph) => add(name, _poiPng(glyph, accent));
+
+  poi('lux-food', _gFood());
+  poi('lux-cafe', _gCafe());
+  poi('lux-shop', _gShop());
+  poi('lux-market', _gMarket());
+  poi('lux-fuel', _gFuel());
+  poi('lux-ev', _gEv());
+  poi('lux-parking', _gParking());
+  poi('lux-bus', _gBus());
+  poi('lux-health', _gHealth());
+  poi('lux-hotel', _gHotel());
+  poi('lux-money', _gMoney());
+  poi('lux-attraction', _gStar());
 
   // v5.7: BIG premium teardrop pins for the route endpoints.
-  await add(
-    'lux-pin-start',
-    await _pinPng(const Color(0xFF22B573), glyph: _navArrowGlyph()),
-  );
-  await add(
+  add('lux-pin-start', _startPng(accent));
+  add(
     'lux-pin-finish',
-    await _pinPng(const Color(0xFFE2452F), flag: true),
+    _pinPng(const Color(0xFFE5484D), icon: Symbols.sports_score_rounded),
   );
-  await add('lux-pin-drop', await _pinPng(accent));
-  // v5.7: Home / Work / Favorites — same big teardrop pins with glyphs
-  // («иконки дом или работа тоже крупнее!!»). v5.8: favorites get the
-  // SIX-COLOR premium palette (kFavPinColors) — lux-fav-<i> — plus the
-  // legacy lux-fav (amber) for callers that do not pass a color.
-  await add(
+  add('lux-pin-drop', _pinPng(accent));
+  add(
     'lux-home',
-    await _pinPng(const Color(0xFF22A35F), glyph: _gHouse()),
+    _pinPng(const Color(0xFF2E9E62), icon: Symbols.home_rounded),
   );
-  await add(
+  add(
     'lux-work',
-    await _pinPng(const Color(0xFFE2452F), glyph: _gWork()),
+    _pinPng(const Color(0xFF8A5CF6), icon: Symbols.work_rounded),
   );
-  for (var i = 0; i < kFavPinColors.length; i++) {
-    await add('lux-fav-$i', await _pinPng(kFavPinColors[i], glyph: _gStar()));
-  }
-  await add('lux-fav', await _pinPng(kFavPinColors.first, glyph: _gStar()));
   // v5.8: fixed speed cameras from OSM — red badge with a camera glyph.
-  await add('lux-cam', await _camPng());
-  // v5.7: the MOVING marker set — LARGE standalone glyphs without any
-  // disc («сделай только стрелку без круга … крупнее»).
+  add('lux-cam', _camPng());
   for (final kind in const [
     PuckKind.arrow,
     PuckKind.car,
     PuckKind.bike,
     PuckKind.person,
   ]) {
-    await add('lux-puck-${kind.name}', await puckPng(kind, accent));
+    add('lux-puck-${kind.name}', puckPng(kind, accent));
+    add('nav-puck-${kind.name}', puckPng(kind, accent, scale: 1.7));
   }
+  await Future.wait(jobs);
   return added;
 }
-
-/// Small navigation arrow used as the start-pin glyph.
-Path _navArrowGlyph() => Path()
-  ..moveTo(12, 2)
-  ..lineTo(19, 20)
-  ..lineTo(12, 15.5)
-  ..lineTo(5, 20)
-  ..close();
-
-// ── v5.7: the moving marker (стрелка / машина / велосипед / человек) ──────
 
 /// 88 px canvas, glyph ~66 px, NO disc. Every marker is drawn with:
 ///   1. a soft black drop shadow (reads over any basemap),
 ///   2. a thick white halo stroke,
 ///   3. a premium gradient body.
 /// The glyph points NORTH (MapLibre rotates the icon by the course bearing).
-Future<Uint8List> puckPng(PuckKind kind, Color accent) =>
-    _renderPng(kPuckSpriteSize, kPuckSpriteSize, (c, s) {
+Future<Uint8List> puckPng(PuckKind kind, Color accent, {double scale = 1}) =>
+    _renderPng((kPuckSpriteSize * scale).round(),
+        (kPuckSpriteSize * scale).round(), (c, _) {
+      c.scale(scale);
+      final s = Size(kPuckSpriteSize.toDouble(), kPuckSpriteSize.toDouble());
       final center = Offset(s.width / 2, s.height / 2);
       c.translate(center.dx, center.dy);
 
@@ -672,125 +666,11 @@ Future<Uint8List> puckPng(PuckKind kind, Color accent) =>
             },
           );
         case PuckKind.car:
-          // Top-view premium car: gradient body, tinted glass, mirrors.
-          final body = RRect.fromRectAndRadius(
-            const Rect.fromLTWH(-15, -29, 30, 58),
-            const Radius.circular(11),
-          );
-          paintGlyph(
-            bodyRect: const Rect.fromLTWH(-15, -29, 30, 58),
-            draw: (p) {
-              if (p.style == PaintingStyle.stroke) {
-                c.drawRRect(body, p);
-              } else {
-                c.drawRRect(body, p);
-              }
-            },
-          );
-          // Windshield + rear window (dark glass).
-          final glass = Paint()..color = const Color(0x3D0A1622);
-          c.drawRRect(
-            RRect.fromRectAndRadius(
-              const Rect.fromLTWH(-11.5, -17, 23, 11),
-              const Radius.circular(4),
-            ),
-            glass,
-          );
-          c.drawRRect(
-            RRect.fromRectAndRadius(
-              const Rect.fromLTWH(-11.5, 14, 23, 8),
-              const Radius.circular(4),
-            ),
-            glass,
-          );
-          // Roof highlight.
-          c.drawRRect(
-            RRect.fromRectAndRadius(
-              const Rect.fromLTWH(-8, -5, 16, 17),
-              const Radius.circular(5),
-            ),
-            Paint()..color = Colors.white.withValues(alpha: 0.20),
-          );
-          // Mirrors.
-          final mirror = Paint()
-            ..color = Colors.white
-            ..strokeWidth = 5
-            ..strokeCap = StrokeCap.round;
-          c.drawLine(const Offset(-15, -9), const Offset(-21, -9), mirror);
-          c.drawLine(const Offset(15, -9), const Offset(21, -9), mirror);
-          final mirror2 = Paint()..color = dark;
-          c.drawLine(const Offset(-18, -9), const Offset(-21, -9), mirror2);
-          c.drawLine(const Offset(18, -9), const Offset(21, -9), mirror2);
+          _paintCar(c, accent);
         case PuckKind.bike:
-          // Top-view bicycle, pointing up.
-          void frame(double w, Color col) {
-            final p = Paint()
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = w
-              ..strokeCap = StrokeCap.round
-              ..color = col;
-            // Wheels
-            c.drawCircle(const Offset(0, -19), 8.5, p);
-            c.drawCircle(const Offset(0, 19), 8.5, p);
-            // Frame triangle + fork + seat post
-            final f = Path()
-              ..moveTo(0, -19)
-              ..lineTo(0, -4)
-              ..lineTo(-7, 10)
-              ..moveTo(0, -4)
-              ..lineTo(7, 10)
-              ..lineTo(0, 19)
-              ..moveTo(-7, 10)
-              ..lineTo(0, 19);
-            c.drawPath(f, p);
-            // Handlebar
-            c.drawLine(const Offset(-9, -22), const Offset(9, -22), p);
-            // Seat
-            c.drawLine(const Offset(-5, 6), const Offset(5, 6), p);
-          }
-
-          // Shadow pass.
-          c.save();
-          c.translate(0, 3);
-          frame(7.6, Colors.black.withValues(alpha: 0.28));
-          c.restore();
-          // White halo + gradient body strokes.
-          frame(7.4, Colors.white);
-          frame(3.2, accent);
+          _paintBeacon(c, const Color(0xFF12A05C));
         case PuckKind.person:
-          void walker(double w, Color col, {bool fill = false}) {
-            final p = Paint()
-              ..color = col
-              ..style = fill ? PaintingStyle.fill : PaintingStyle.stroke
-              ..strokeWidth = w
-              ..strokeCap = StrokeCap.round
-              ..strokeJoin = StrokeJoin.round;
-            // Head
-            c.drawCircle(const Offset(0, -16), 5.6, p);
-            // Torso
-            final torso = RRect.fromRectAndRadius(
-              const Rect.fromLTWH(-6.5, -8, 13, 19),
-              const Radius.circular(6.5),
-            );
-            c.drawRRect(torso, p);
-            // Arms
-            c.drawLine(const Offset(-6.5, -4), const Offset(-13, 6), p);
-            c.drawLine(const Offset(6.5, -4), const Offset(13, 6), p);
-            // Legs (mid-stride)
-            c.drawLine(const Offset(-3, 10), const Offset(-7, 21), p);
-            c.drawLine(const Offset(3, 10), const Offset(7, 21), p);
-          }
-
-          // Shadow pass.
-          c.save();
-          c.translate(0, 3);
-          walker(6.4, Colors.black.withValues(alpha: 0.28));
-          c.restore();
-          // White halo, then the filled body on top.
-          walker(6.2, Colors.white);
-          c.save();
-          walker(0, accent, fill: true);
-          c.restore();
+          _paintBeacon(c, accent);
         case PuckKind.dot:
           // Classic dot stays (user opt-in).
           c.save();
@@ -814,6 +694,182 @@ Future<Uint8List> puckPng(PuckKind kind, Color accent) =>
           );
       }
     });
+
+/// A car from above: bonnet, windows, lights.
+void _paintCar(Canvas c, Color accent) {
+  final body = Path()
+    ..moveTo(0, -35)
+    ..cubicTo(9, -35, 14.5, -32, 16, -25)
+    ..cubicTo(17, -19, 16.6, -12, 16.6, -6)
+    ..lineTo(16.6, 22)
+    ..cubicTo(16.6, 30, 13, 34, 7, 34.6)
+    ..lineTo(-7, 34.6)
+    ..cubicTo(-13, 34, -16.6, 30, -16.6, 22)
+    ..lineTo(-16.6, -6)
+    ..cubicTo(-16.6, -12, -17, -19, -16, -25)
+    ..cubicTo(-14.5, -32, -9, -35, 0, -35)
+    ..close();
+  Path mirror(double k) => Path()
+    ..moveTo(16 * k, -11)
+    ..cubicTo(20 * k, -12.5, 22.5 * k, -10.5, 22 * k, -7.5)
+    ..lineTo(16 * k, -6.5)
+    ..close();
+  final all = Path.combine(PathOperation.union, body,
+      Path.combine(PathOperation.union, mirror(1), mirror(-1)));
+  c.drawPath(
+    all.shift(const Offset(0, 3)),
+    Paint()
+      ..color = Colors.black.withValues(alpha: 0.38)
+      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 5),
+  );
+  c.drawPath(
+    all,
+    Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = 4.4,
+  );
+  // Rounded sides: dark edges, a light middle.
+  c.drawPath(
+    all,
+    Paint()
+      ..shader = ui.Gradient.linear(
+        const Offset(-17, 0),
+        const Offset(17, 0),
+        [
+          Color.lerp(accent, Colors.black, 0.32)!,
+          Color.lerp(accent, Colors.white, 0.16)!,
+          Color.lerp(accent, Colors.white, 0.16)!,
+          Color.lerp(accent, Colors.black, 0.32)!,
+        ],
+        const [0, 0.3, 0.7, 1],
+      ),
+  );
+  final crease = Paint()
+    ..color = Colors.black.withValues(alpha: 0.2)
+    ..style = PaintingStyle.stroke
+    ..strokeCap = StrokeCap.round
+    ..strokeWidth = 1.1;
+  c.drawLine(const Offset(-8.5, -31), const Offset(-10.5, -17), crease);
+  c.drawLine(const Offset(8.5, -31), const Offset(10.5, -17), crease);
+
+  final glass = Paint()
+    ..shader = ui.Gradient.linear(
+      const Offset(-8, -18),
+      const Offset(10, 26),
+      const [Color(0xFF3B4C61), Color(0xFF111A26)],
+    );
+  c.drawPath(
+    Path()
+      ..moveTo(-13.4, -12.5)
+      ..quadraticBezierTo(0, -20.5, 13.4, -12.5)
+      ..lineTo(10.8, -2.5)
+      ..quadraticBezierTo(0, -6, -10.8, -2.5)
+      ..close(),
+    glass,
+  );
+  c.drawPath(
+    Path()
+      ..moveTo(-10.8, 19)
+      ..quadraticBezierTo(0, 21.6, 10.8, 19)
+      ..lineTo(12.8, 26.5)
+      ..quadraticBezierTo(0, 30.6, -12.8, 26.5)
+      ..close(),
+    glass,
+  );
+  for (final k in const [-1.0, 1.0]) {
+    c.drawPath(
+      Path()
+        ..moveTo(14.6 * k, -9)
+        ..lineTo(12.2 * k, -0.5)
+        ..lineTo(12.2 * k, 17)
+        ..lineTo(14.6 * k, 23)
+        ..close(),
+      glass,
+    );
+    c.drawPath(
+      Path()
+        ..moveTo(9 * k, -33)
+        ..quadraticBezierTo(14 * k, -31.4, 14.8 * k, -25.6)
+        ..quadraticBezierTo(11 * k, -27.6, 9 * k, -33)
+        ..close(),
+      Paint()..color = const Color(0xFFFFF6D6),
+    );
+    c.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromCenter(center: Offset(11.4 * k, 32), width: 6.4, height: 2.6),
+        const Radius.circular(1.3),
+      ),
+      Paint()..color = const Color(0xFFFF4B3E),
+    );
+  }
+  // Light on the roof.
+  c.drawRRect(
+    RRect.fromRectAndRadius(
+      const Rect.fromLTWH(-9, -1.5, 18, 17.5),
+      const Radius.circular(5),
+    ),
+    Paint()
+      ..shader = ui.Gradient.linear(
+        const Offset(0, -2),
+        const Offset(0, 16),
+        [
+          Colors.white.withValues(alpha: 0.34),
+          Colors.white.withValues(alpha: 0.04),
+        ],
+      ),
+  );
+}
+
+/// The marker on foot and by bike: a round badge with an arrow, a beam ahead of it.
+void _paintBeacon(Canvas c, Color accent) {
+  const r = 20.0;
+  c.drawPath(
+    Path()
+      ..moveTo(0, 0)
+      ..lineTo(-25, -35)
+      ..quadraticBezierTo(0, -50, 25, -35)
+      ..close(),
+    Paint()
+      ..shader = ui.Gradient.radial(Offset.zero, 43, [
+        accent.withValues(alpha: 0.62),
+        accent.withValues(alpha: 0),
+      ], const [0.4, 1]),
+  );
+  c.drawCircle(
+    const Offset(0, 3),
+    r + 3,
+    Paint()
+      ..color = Colors.black.withValues(alpha: 0.32)
+      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 5),
+  );
+  c.drawCircle(Offset.zero, r + 3.6, Paint()..color = Colors.white);
+  c.drawCircle(
+    Offset.zero,
+    r,
+    Paint()
+      ..shader = ui.Gradient.linear(const Offset(0, -r), const Offset(0, r), [
+        Color.lerp(accent, Colors.white, 0.2)!,
+        Color.lerp(accent, Colors.black, 0.14)!,
+      ]),
+  );
+  final arrow = Path()
+    ..moveTo(0, -11.5)
+    ..lineTo(9, 9)
+    ..lineTo(0, 4.6)
+    ..lineTo(-9, 9)
+    ..close();
+  c.drawPath(
+    arrow,
+    Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = 2.6,
+  );
+  c.drawPath(arrow, Paint()..color = Colors.white);
+}
 
 // ── v6.5: public glyph access for poi_chips.dart (same 24×24 design box) ──
 Path poiGlyphFood() => _gFood();

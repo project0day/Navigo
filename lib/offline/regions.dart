@@ -1,13 +1,3 @@
-/// Offline catalog (v5.4, expanded in v6.2): countries and their regions
-/// with bounding boxes for the MapLibre offline pack downloader.
-///
-/// v6.2 («В оффлайн картах страны не все и расставь их по алфавиту а не
-/// россия наверху!»): +29 countries (56 total) and every country carries a
-/// stable [key] — the DISPLAY name is localized via strings (`c<key>`) and
-/// the sheet sorts alphabetically by the user's language.
-///
-/// Names are NOT stored here anymore — only keys. Region names stay plain
-/// strings (recognizable city/region names, mostly international form).
 library;
 
 class OfflineRegionInfo {

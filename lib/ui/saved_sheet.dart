@@ -1,14 +1,13 @@
-/// Saved places window (v5.3) — the «окно избранное» the user asked for.
-/// Lists Home, Work and every favorite with three actions per row:
-/// tap → show on the map, ➤ → build a route, 🗑 → REMOVE the point
-/// («поставленную избранную точку как убрать?»).
 library;
 
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/place_icons.dart';
 import '../core/strings.dart';
+import 'place_editor.dart';
 import 'widgets.dart';
 
 /// What the caller should do with the returned place.
@@ -52,7 +51,7 @@ class SavedSheet extends StatelessWidget {
                 color: t.primary.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(13),
               ),
-              child: Icon(Icons.star_rounded, color: t.primary),
+              child: Icon(Symbols.star_rounded, color: t.primary),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -67,7 +66,7 @@ class SavedSheet extends StatelessWidget {
             IconButton(
               tooltip: S.of('close'),
               onPressed: () => Navigator.of(context).pop(),
-              icon: const Icon(Icons.close_rounded),
+              icon: const Icon(Symbols.close_rounded),
             ),
           ],
         ),
@@ -77,7 +76,7 @@ class SavedSheet extends StatelessWidget {
             padding: const EdgeInsets.symmetric(vertical: 30),
             child: Column(
               children: [
-                Icon(Icons.star_border_rounded, size: 44, color: t.outline),
+                Icon(Symbols.star_border_rounded, size: 44, color: t.outline),
                 const SizedBox(height: 10),
                 Text(
                   S.of('emptyFavorites'),
@@ -152,11 +151,11 @@ class _SavedRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
     final (icon, accent) = switch (entry.kind) {
-      SavedKind.home => (Icons.home_rounded, const Color(0xFF2E9E62)),
-      SavedKind.work => (Icons.work_rounded, const Color(0xFFE2543E)),
+      SavedKind.home => (Symbols.home_rounded, const Color(0xFF2E9E62)),
+      SavedKind.work => (Symbols.work_rounded, const Color(0xFFE2543E)),
       // v5.8: the favorite keeps its chosen pin color.
       SavedKind.favorite => (
-          Icons.star_rounded,
+          placeIcon(entry.place.icon),
           kFavPinColors[entry.place.colorIdx.clamp(0, kFavPinColors.length - 1)],
         ),
     };
@@ -169,10 +168,10 @@ class _SavedRow extends StatelessWidget {
         width: 38,
         height: 38,
         decoration: BoxDecoration(
-          color: accent.withValues(alpha: 0.15),
-          borderRadius: BorderRadius.circular(11),
+          color: accent,
+          shape: BoxShape.circle,
         ),
-        child: Icon(icon, size: 20, color: accent),
+        child: Icon(icon, size: 21, color: Colors.white, fill: 1),
       ),
       title: Text(
         entry.place.name,
@@ -190,15 +189,22 @@ class _SavedRow extends StatelessWidget {
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (entry.kind == SavedKind.favorite)
+            IconButton(
+              tooltip: S.of('placeEdit'),
+              icon: const Icon(Symbols.edit_rounded, size: 20),
+              color: t.textMuted,
+              onPressed: () => editPlace(context, entry.place),
+            ),
           IconButton(
             tooltip: S.of('routeTo'),
-            icon: const Icon(Icons.navigation_rounded, size: 20),
+            icon: const Icon(Symbols.navigation_rounded, size: 20),
             color: t.primary,
             onPressed: onRoute,
           ),
           IconButton(
             tooltip: S.of('remove'),
-            icon: const Icon(Icons.delete_outline_rounded, size: 21),
+            icon: const Icon(Symbols.delete_outline_rounded, size: 21),
             color: t.textMuted,
             onPressed: onDelete,
           ),

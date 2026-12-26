@@ -1,22 +1,10 @@
-/// v5.7: PUBLIC TRANSPORT routing — the user in France asked «почему нету
-/// добраться по общественному транспорту? … по автобусе или поезде …
-/// сделай найди взломай реализуй так чтобы без апи или сам найди апи».
-///
-/// The answer: **Transitous** (https://api.transitous.org) — a FREE,
-/// keyless, community-operated MOTIS router that aggregates OFFICIAL GTFS
-/// feeds worldwide. France rides the real IDFM / RATP / SNCF feeds: metro
-/// lines with their official colors, RER, trams, buses, live delays.
-/// Verified live from this project:
-///   • geocode:  GET /api/v1/geocode?text=…                → stops/addresses
-///   • plan:     GET /api/v2/plan?fromPlace=lat,lng&toPlace=lat,lng
-///                          [&time=ISO8601][&minItineraries=N]
-///   • legGeometry.points = encoded polyline with `precision` (1e6 here).
 library;
 
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'route_track.dart';
 import 'transit_model.dart';
 
 class TransitService {
@@ -39,6 +27,7 @@ class TransitService {
     required double fromLon,
     required double toLat,
     required double toLon,
+    String toLabel = '',
     DateTime? when,
     int count = 6,
   }) async {
@@ -66,7 +55,7 @@ class TransitService {
     final out = <TransitItinerary>[];
     for (final it in raw) {
       try {
-        final parsed = _itinerary(it as Map<String, dynamic>);
+        final parsed = _itinerary(it as Map<String, dynamic>, toLabel);
         if (parsed != null) out.add(parsed);
       } catch (_) {
         // One malformed itinerary must not kill the whole list.
@@ -75,16 +64,15 @@ class TransitService {
     if (out.isEmpty) {
       throw Exception('no itineraries');
     }
-    // Sort: the fastest door-to-door ride first.
-    out.sort((a, b) => a.durationSec.compareTo(b.durationSec));
+    out.sort((a, b) => a.arrive.compareTo(b.arrive));
     return out.take(count).toList();
   }
 
-  TransitItinerary? _itinerary(Map<String, dynamic> it) {
+  TransitItinerary? _itinerary(Map<String, dynamic> it, String toLabel) {
     final legs = <TransitLeg>[];
     for (final l in (it['legs'] as List? ?? const [])) {
       try {
-        final leg = _leg(l as Map<String, dynamic>);
+        final leg = _leg(l as Map<String, dynamic>, toLabel);
         if (leg != null) legs.add(leg);
       } catch (_) {}
     }
@@ -100,7 +88,7 @@ class TransitService {
     );
   }
 
-  TransitLeg? _leg(Map<String, dynamic> j) {
+  TransitLeg? _leg(Map<String, dynamic> j, String toLabel) {
     final modeStr = (j['mode'] as String? ?? 'WALK').toUpperCase();
     final line = (j['routeShortName'] as String? ?? '').trim();
     final isRide = line.isNotEmpty || _isVehicleMode(modeStr);
@@ -134,16 +122,23 @@ class TransitService {
 
     final from = j['from'] as Map<String, dynamic>?;
     final to = j['to'] as Map<String, dynamic>?;
+    // The ends of the trip have no names of their own.
+    String name(Map<String, dynamic>? p) {
+      final n = (p?['name'] as String? ?? '').trim();
+      return n == 'END' ? toLabel : (n == 'START' ? '' : n);
+    }
+
     final depTime = DateTime.tryParse(j['startTime'] as String? ?? '')?.toUtc();
     final arrTime = DateTime.tryParse(j['endTime'] as String? ?? '')?.toUtc();
     for (final s in (j['intermediateStops'] as List? ?? const [])) {
-      addStop(s as Map<String, dynamic>, null);
+      final m = s as Map<String, dynamic>;
+      addStop(m, DateTime.tryParse(m['arrival'] as String? ?? '')?.toUtc());
     }
 
     return TransitLeg(
       mode: _modeOf(modeStr, isRide),
-      fromName: (from?['name'] as String? ?? '').trim(),
-      toName: (to?['name'] as String? ?? '').trim(),
+      fromName: name(from),
+      toName: name(to),
       fromLat: (from?['lat'] as num?)?.toDouble() ?? points.first[0],
       fromLon: (from?['lng'] as num?)?.toDouble() ??
           (from?['lon'] as num?)?.toDouble() ??
@@ -155,16 +150,26 @@ class TransitService {
       depart: depTime ?? DateTime.now().toUtc(),
       arrive: arrTime ?? DateTime.now().toUtc(),
       durationSec: (j['duration'] as num?)?.toInt() ?? 60,
-      distanceM: (j['distance'] as num?)?.toDouble() ?? 0,
+      distanceM: (j['distance'] as num?)?.toDouble() ??
+          RouteTrack(points).length,
       points: points,
       line: line,
       color: color,
       textColor: textRaw.isEmpty ? '#ffffff' : '#$textRaw',
-      headsign: (j['headsign'] as String? ?? '').trim(),
+      headsign: _headsign(j),
       agency: (j['agencyName'] as String? ?? '').trim(),
+      platform: ((from?['track'] ?? from?['scheduledTrack']) as String? ?? '')
+          .trim(),
       realTime: (j['realTime'] as bool?) ?? false,
       stops: stops,
     );
+  }
+
+  /// Some trains carry only a mission code; then the last stop says more.
+  static String _headsign(Map<String, dynamic> j) {
+    final h = (j['headsign'] as String? ?? '').trim();
+    final last = ((j['tripTo'] as Map?)?['name'] as String? ?? '').trim();
+    return last.isNotEmpty && RegExp(r'^[A-Z0-9]{0,5}$').hasMatch(h) ? last : h;
   }
 
   bool _isVehicleMode(String m) =>
@@ -178,14 +183,14 @@ class TransitService {
       'SUBWAY' || 'METRO' => TransitMode.subway,
       'TRAM' || 'CABLE_TRAM' || 'LIGHT_RAIL' || 'STREETCAR' => TransitMode.tram,
       'RAIL' ||
+      'SUBURBAN' ||
       'REGIONAL_RAIL' ||
       'HIGH_SPEED_RAIL' ||
       'LONG_DISTANCE' ||
-      'COACH' ||
       'AIR' =>
         TransitMode.rail,
       'FERRY' || 'GONDOLA' || 'FUNICULAR' => TransitMode.ferry,
-      'BUS' => TransitMode.bus,
+      'BUS' || 'COACH' => TransitMode.bus,
       _ => TransitMode.other,
     };
   }

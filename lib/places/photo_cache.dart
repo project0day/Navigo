@@ -1,21 +1,3 @@
-/// v6.1: THE PHOTO PIPELINE — the user got broken-image icons («многие
-/// фото не грузятся показывают битую иконку картинки») and slow cards
-/// («инфа грузится очень долго»).
-///
-/// Root causes of the broken icons, fixed HERE, once:
-///   • a URL can die between the API listing and the download (deleted
-///     Commons file, hotlink-blocked host, HTML error page);
-///   • some “images” are actually huge originals (a 50 MP panorama fails
-///     to decode on a phone);
-///   • no caching — every re-open of the card re-downloaded everything.
-///
-/// Contract:
-///   • download with the compliant Wikimedia User-Agent + 8 s timeout;
-///   • ACCEPT only bytes the platform really decoded (Image.provider
-///     listener) — a file that fails to decode is dropped, never shown;
-///   • memory cache for the session + disk cache (LRU, 48 MB) so re-taps
-///     are instant and re-openings cost zero traffic;
-///   • [prune] keeps the disk footprint bounded forever.
 library;
 
 import 'dart:async';
@@ -24,6 +6,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+
+import 'street_photos.dart';
 
 class PhotoCache {
   PhotoCache._();
@@ -73,9 +57,17 @@ class PhotoCache {
 
   /// The one entry point: bytes for [url] or null (→ the caller DROPS the
   /// photo; nothing broken is ever rendered).
-  Future<Uint8List?> get(String url) {
+  static bool _looksLikeImage(Uint8List b) {
+    if (b.length < 12) return false;
+    if (b[0] == 0xFF && b[1] == 0xD8) return true;
+    if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;
+    return b[0] == 0x52 && b[1] == 0x49 && b[8] == 0x57 && b[9] == 0x45;
+  }
+
+  Future<Uint8List?> get(String url, {bool fresh = false}) {
     final hit = _mem[url];
     if (hit != null) return Future<Uint8List?>.value(hit);
+    if (fresh) return _load(url);
     return _busy.putIfAbsent(url, () => _load(url)).whenComplete(() {
       _busy.remove(url);
     });
@@ -98,20 +90,35 @@ class PhotoCache {
       } catch (_) {}
     }
     // 2 ── network (8 s, image content only).
-    Uint8List? bytes;
+    Uint8List? bytes = StreetPhotos.isStreet(url)
+        ? await StreetPhotos.renderTiles(url)
+        : null;
+    if (bytes != null) {
+      _mem[url] = bytes;
+      if (path != null) {
+        try {
+          await File(path).writeAsBytes(bytes, flush: false);
+        } catch (_) {}
+      }
+      return bytes;
+    }
     try {
       final res = await http
-          .get(Uri.parse(url), headers: _ua)
+          .get(Uri.parse(StreetPhotos.fetchUrl(url)), headers: _ua)
           .timeout(const Duration(seconds: 8));
       final type = res.headers['content-type'] ?? '';
       if (res.statusCode == 200 &&
           res.bodyBytes.lengthInBytes > 512 &&
-          (type.isEmpty || type.startsWith('image/'))) {
+          (type.isEmpty ||
+              type.startsWith('image/') ||
+              _looksLikeImage(res.bodyBytes))) {
         bytes = res.bodyBytes;
       }
     } catch (_) {
       return null;
     }
+    if (bytes == null) return null;
+    bytes = await StreetPhotos.transform(url, bytes);
     if (bytes == null) return null;
     // 3 ── store.
     _mem[url] = bytes;

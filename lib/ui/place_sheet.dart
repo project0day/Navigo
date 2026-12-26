@@ -2,23 +2,30 @@
 /// actions, live photos (Wikimedia Commons) and internet details (OSM).
 library;
 
-import 'dart:typed_data';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/app_state.dart';
 import '../core/strings.dart';
+import '../core/lux_theme.dart';
+import '../places/address.dart';
+import '../places/opening_hours.dart';
 import '../places/photo_cache.dart';
+import '../places/pin_names.dart';
+import '../places/place_text.dart';
+import '../places/street_photos.dart';
 import '../places/place_media.dart';
 import '../places/wiki.dart';
 import '../route/nav_notifications.dart';
+import 'place_editor.dart';
+import 'street_view.dart';
 import 'widgets.dart';
 
-/// v5.9: what we know about a picked BUILDING («я сам выбрал на карте
-/// какие будут») — filled by the map-tap flow from the tile metadata +
-/// the real OSM tags.
 class BuildingInfo {
   const BuildingInfo({this.type, this.levels, this.heightM});
   final String? type; // OSM building=* tag (apartments, house, retail…)
@@ -45,132 +52,128 @@ Future<void> showPlaceSheet(
   );
 }
 
-/// v5.9: THE CATEGORY ICON — the user was right: a shop card must show a
-/// shop, a bar card must show a bar («если магазин то иконка магазина если
-/// бар то иконка бара и так далее чтобы всё соответствовало!»). Maps the
-/// OSM/tile class onto a concrete glyph.
 IconData placeCategoryIcon(String cls) {
   final c = cls.toLowerCase();
   bool has(List<String> keys) => keys.any(c.contains);
   if (has(['bar', 'pub', 'wine', 'biergarten'])) {
-    return Icons.local_bar_rounded;
+    return Symbols.local_bar_rounded;
   }
   if (has(['fast_food', 'burger', 'kebab', 'sandwich'])) {
-    return Icons.lunch_dining_rounded;
+    return Symbols.lunch_dining_rounded;
   }
   if (has(['restaurant', 'food_court', 'food'])) {
-    return Icons.restaurant_rounded;
+    return Symbols.restaurant_rounded;
   }
-  if (has(['ice_cream'])) return Icons.icecream_rounded;
+  if (has(['ice_cream'])) return Symbols.icecream_rounded;
   if (has(['bakery', 'pastry', 'confectionery'])) {
-    return Icons.bakery_dining_rounded;
+    return Symbols.bakery_dining_rounded;
   }
-  if (has(['cafe', 'coffee', 'tea'])) return Icons.local_cafe_rounded;
+  if (has(['cafe', 'coffee', 'tea'])) return Symbols.local_cafe_rounded;
   if (has([
     'supermarket', 'market', 'greengrocer', 'convenience',
     'department_store', 'mall', 'kiosk', 'newsstand', 'deli',
   ])) {
-    return Icons.storefront_rounded;
+    return Symbols.storefront_rounded;
   }
   if (has([
     'clothes', 'shoes', 'books', 'gift', 'jewelry', 'toys', 'florist',
     'hardware', 'optician', 'charity', 'boutique', 'stationery', 'shop',
   ])) {
-    return Icons.shopping_bag_rounded;
+    return Symbols.shopping_bag_rounded;
   }
-  if (has(['fuel', 'petrol', 'gas'])) return Icons.local_gas_station_rounded;
-  if (has(['charging'])) return Icons.ev_station_rounded;
-  if (has(['parking'])) return Icons.local_parking_rounded;
-  if (has(['airport', 'aerodrome'])) return Icons.flight_rounded;
-  if (has(['tram', 'light_rail'])) return Icons.tram_rounded;
+  if (has(['fuel', 'petrol', 'gas'])) return Symbols.local_gas_station_rounded;
+  if (has(['charging'])) return Symbols.ev_station_rounded;
+  if (has(['parking'])) return Symbols.local_parking_rounded;
+  if (has(['airport', 'aerodrome'])) return Symbols.flight_rounded;
+  if (has(['tram', 'light_rail'])) return Symbols.tram_rounded;
   if (has(['subway', 'underground', 'metro'])) {
-    return Icons.directions_subway_rounded;
+    return Symbols.directions_subway_rounded;
   }
-  if (has(['train', 'rail', 'station', 'halt'])) return Icons.train_rounded;
-  if (has(['bus'])) return Icons.directions_bus_rounded;
-  if (has(['ferry', 'dock'])) return Icons.directions_boat_rounded;
-  if (has(['pharmacy', 'chemist'])) return Icons.local_pharmacy_rounded;
-  if (has(['hospital', 'clinic'])) return Icons.local_hospital_rounded;
+  if (has(['train', 'rail', 'station', 'halt'])) return Symbols.train_rounded;
+  if (has(['bus'])) return Symbols.directions_bus_rounded;
+  if (has(['ferry', 'dock'])) return Symbols.directions_boat_rounded;
+  if (has(['pharmacy', 'chemist'])) return Symbols.local_pharmacy_rounded;
+  if (has(['hospital', 'clinic'])) return Symbols.local_hospital_rounded;
   if (has(['dentist', 'doctors', 'medical'])) {
-    return Icons.medical_services_rounded;
+    return Symbols.medical_services_rounded;
   }
-  if (has(['veterinary', 'pet'])) return Icons.pets_rounded;
+  if (has(['veterinary', 'pet'])) return Symbols.pets_rounded;
   if (has(['hotel', 'hostel', 'motel', 'guest_house', 'lodging'])) {
-    return Icons.hotel_rounded;
+    return Symbols.hotel_rounded;
   }
   if (has(['bank', 'atm', 'bureau_de_change', 'money'])) {
-    return Icons.account_balance_rounded;
+    return Symbols.account_balance_rounded;
   }
-  if (has(['post'])) return Icons.local_post_office_rounded;
-  if (has(['police'])) return Icons.local_police_rounded;
+  if (has(['post'])) return Symbols.local_post_office_rounded;
+  if (has(['police'])) return Symbols.local_police_rounded;
   if (has(['fire_station', 'ambulance', 'emergency'])) {
-    return Icons.local_fire_department_rounded;
+    return Symbols.local_fire_department_rounded;
   }
-  if (has(['museum', 'gallery', 'artwork', 'art_'])) return Icons.museum_rounded;
-  if (has(['castle', 'fort'])) return Icons.castle_rounded;
-  if (has(['theatre', 'theater'])) return Icons.theater_comedy_rounded;
-  if (has(['cinema', 'movie'])) return Icons.movie_rounded;
+  if (has(['museum', 'gallery', 'artwork', 'art_'])) return Symbols.museum_rounded;
+  if (has(['castle', 'fort'])) return Symbols.castle_rounded;
+  if (has(['theatre', 'theater'])) return Symbols.theater_comedy_rounded;
+  if (has(['cinema', 'movie'])) return Symbols.movie_rounded;
   if (has(['attraction', 'tourist', 'monument', 'memorial', 'viewpoint'])) {
-    return Icons.tour_rounded;
+    return Symbols.tour_rounded;
   }
-  if (has(['mosque'])) return Icons.mosque_rounded;
-  if (has(['synagogue'])) return Icons.synagogue_rounded;
+  if (has(['mosque'])) return Symbols.mosque_rounded;
+  if (has(['synagogue'])) return Symbols.synagogue_rounded;
   if (has(['church', 'place_of_worship', 'temple', 'chapel', 'religious'])) {
-    return Icons.church_rounded;
+    return Symbols.church_rounded;
   }
-  if (has(['library'])) return Icons.local_library_rounded;
+  if (has(['library'])) return Symbols.local_library_rounded;
   if (has(['school', 'university', 'college', 'kindergarten', 'education'])) {
-    return Icons.school_rounded;
+    return Symbols.school_rounded;
   }
-  if (has(['gym', 'fitness', 'sport'])) return Icons.fitness_center_rounded;
-  if (has(['hairdresser', 'beauty', 'salon'])) return Icons.content_cut_rounded;
+  if (has(['gym', 'fitness', 'sport'])) return Symbols.fitness_center_rounded;
+  if (has(['hairdresser', 'beauty', 'salon'])) return Symbols.content_cut_rounded;
   if (has(['car_repair', 'car_wash', 'garage', 'tyre'])) {
-    return Icons.car_repair_rounded;
+    return Symbols.car_repair_rounded;
   }
-  if (has(['bicycle'])) return Icons.pedal_bike_rounded;
+  if (has(['bicycle'])) return Symbols.pedal_bike_rounded;
   if (has(['park', 'garden', 'playground', 'nature', 'pitch', 'forest'])) {
-    return Icons.park_rounded;
+    return Symbols.park_rounded;
   }
   if (has(['drinking_water', 'fountain', 'water'])) {
-    return Icons.water_drop_rounded;
+    return Symbols.water_drop_rounded;
   }
   if (has(['government', 'courthouse', 'townhall', 'public_building'])) {
-    return Icons.account_balance_rounded;
+    return Symbols.account_balance_rounded;
   }
   if (has(['office', 'company', 'estate'])) {
-    return Icons.business_center_rounded;
+    return Symbols.business_center_rounded;
   }
-  return Icons.place_rounded;
+  return Symbols.place_rounded;
 }
 
 /// v5.9: icon for the OSM building=* type of a picked footprint.
 IconData buildingTypeIcon(String? type) {
   final t = (type ?? '').toLowerCase();
-  if (t.contains('apart')) return Icons.apartment_rounded;
+  if (t.contains('apart')) return Symbols.apartment_rounded;
   if (t.contains('church') || t.contains('chapel')) {
-    return Icons.church_rounded;
+    return Symbols.church_rounded;
   }
   if (t.contains('retail') || t.contains('commercial') || t.contains('kiosk')) {
-    return Icons.storefront_rounded;
+    return Symbols.storefront_rounded;
   }
-  if (t.contains('office')) return Icons.business_center_rounded;
+  if (t.contains('office')) return Symbols.business_center_rounded;
   if (t.contains('industrial') ||
       t.contains('factory') ||
       t.contains('warehouse')) {
-    return Icons.factory_rounded;
+    return Symbols.factory_rounded;
   }
-  if (t.contains('hotel')) return Icons.hotel_rounded;
+  if (t.contains('hotel')) return Symbols.hotel_rounded;
   if (t.contains('garage') || t.contains('carport')) {
-    return Icons.garage_rounded;
+    return Symbols.garage_rounded;
   }
   if (t.contains('school') ||
       t.contains('university') ||
       t.contains('college')) {
-    return Icons.school_rounded;
+    return Symbols.school_rounded;
   }
-  if (t.contains('hospital')) return Icons.local_hospital_rounded;
+  if (t.contains('hospital')) return Symbols.local_hospital_rounded;
   if (t.contains('government') || t.contains('public')) {
-    return Icons.account_balance_rounded;
+    return Symbols.account_balance_rounded;
   }
   if (t.contains('house') ||
       t.contains('detached') ||
@@ -179,9 +182,9 @@ IconData buildingTypeIcon(String? type) {
       t.contains('hut') ||
       t.contains('shed') ||
       t.contains('residential')) {
-    return Icons.cottage_rounded;
+    return Symbols.cottage_rounded;
   }
-  return Icons.location_city_rounded;
+  return Symbols.location_city_rounded;
 }
 
 class PlaceSheet extends StatefulWidget {
@@ -196,8 +199,6 @@ class PlaceSheet extends StatefulWidget {
   final LuxPlace place;
   final ValueChanged<LuxPlace> onRoute;
 
-  /// v5.3: opens the full «Откуда → Куда» planner with this place as the
-  /// destination (change the start, swap the endpoints).
   final ValueChanged<LuxPlace>? onPlan;
 
   /// v5.9: building specifics when the user picked a footprint on the map.
@@ -214,28 +215,12 @@ class _PlaceSheetState extends State<PlaceSheet> {
   /// v5.9: photo carousel position.
   int _photoPage = 0;
 
-  /// v6.1: the photos that are STILL ALIVE — a URL that fails to download
-  /// or decode is dropped from the carousel silently («многие фото не
-  /// грузятся показывают битую иконку» — больше НИКОГДА: битой иконке
-  /// здесь просто нечего показывать).
   List<String> _photos = const [];
 
-  /// v6.2: THE FLASH-FIX («википедия и фото всплывают в одно время…
-  /// сверху макет фото, потом он резко закрывается потому что нету фото»):
-  /// candidate URLs join [_photos] ONLY after PhotoCache downloaded AND
-  /// decoded the bytes. The section renders from [_photos] — an URL that
-  /// never lands simply never shows, so the carousel can no longer pop in
-  /// and collapse a second later.
   final Set<String> _queued = {};
 
-  /// v6.7: the RANKED order of every photo candidate. The carousel is
-  /// filled by this order — not by which download finished first, which
-  /// used to make the same place show a different «первое фото» on every
-  /// open («иногда не те фотографии»).
-  final List<String> _photoOrder = [];
+  final Map<String, int> _photoRank = {};
 
-  /// v6.2: the LIVE header — an instantly-opened card («Выбранная точка»,
-  /// «Здание») grows its real name + address when Nominatim answers.
   late String _name;
   late String _subtitle;
 
@@ -247,11 +232,8 @@ class _PlaceSheetState extends State<PlaceSheet> {
   /// enrichment after Nominatim reveals the name — the card updates in
   /// place when that second pass answers.
   PlaceWiki? _wiki;
+  PlaceDetails? _det;
 
-  /// v6.1: progressive load — details / wiki resolve independently, each
-  /// block of the card appears the moment ITS data is ready («инфа
-  /// грузится очень долго» — теперь адрес виден сразу, фото/вики
-  /// подтягиваются в фоне).
   late final Future<PlaceDetails> _detF;
   late final Future<PlaceWiki?> _wikiF;
 
@@ -259,24 +241,12 @@ class _PlaceSheetState extends State<PlaceSheet> {
   void initState() {
     super.initState();
     final st = context.read<AppState>();
-    for (final f in st.favorites) {
-      if (f.name == widget.place.name &&
-          (f.lat - widget.place.lat).abs() < 1e-6) {
-        _colorIdx = f.colorIdx;
-      }
-    }
-    _name = widget.place.name;
+    final saved = st.favoriteAt(widget.place);
+    _colorIdx = saved?.colorIdx ?? 0;
+    _name = saved?.name ?? widget.place.name;
     _subtitle = widget.place.subtitle;
     _bld = widget.building;
 
-    // v6.2: the tile name is authoritative only for POI taps. A bare pin
-    // or a building centroid must NOT trip the identity rule — «Здание»
-    // vs «12 rue Machin» is not a mismatch, it is the same object before
-    // and after enrichment (and the stripped result would kill the
-    // building's floors/height fetch entirely).
-    // v6.7: a SEARCH pick is authoritative too — its name came from the
-    // very object the user chose, so a reverse answer about a different
-    // object must not decorate it with someone else's phone / hours / wiki.
     final guarded =
         widget.place.kind == 'poi' || widget.place.kind == 'place';
     final tappedName = guarded ? widget.place.name : '';
@@ -286,9 +256,37 @@ class _PlaceSheetState extends State<PlaceSheet> {
         lat: widget.place.lat,
         lon: widget.place.lon,
         name: tappedName,
-        category: widget.place.kind == 'poi' ? widget.place.subtitle : null,
+        category: widget.place.kind == 'poi'
+            ? widget.place.subtitle
+            : widget.place.category,
         locale: st.locale.languageCode,
+        onPhotos: (urls, r) {
+          if (mounted) _queuePhotos(urls, rank: r);
+        },
+        onWiki: (w) {
+          if (mounted && _wiki == null) setState(() => _wiki = w);
+        },
       );
+      final cls = widget.place.subtitle.toLowerCase();
+      final cityTap = widget.place.kind != 'poi' &&
+          const ['city', 'town', 'village', 'suburb', 'quarter', 'country',
+                  'state', 'region']
+              .any(cls.contains);
+      if (!cityTap) {
+        final streetF = StreetPhotos.I.near(widget.place.lat, widget.place.lon);
+        Future.wait<Object?>([
+          streetF,
+          split.wiki
+              .timeout(const Duration(seconds: 7), onTimeout: () => null)
+              .catchError((_) => null),
+        ]).then((r) {
+          final u = r[0] as List<String>;
+          if (!mounted || u.isEmpty) return;
+          final own = _photoRank.keys.where((k) => !StreetPhotos.isStreet(k));
+          if (own.length >= 2) return;
+          _queuePhotos(u.take(own.isEmpty ? 3 : 2).toList(), rank: 4);
+        });
+      }
       _detF = split.details.timeout(
         const Duration(seconds: 10),
         onTimeout: () => const PlaceDetails(),
@@ -302,10 +300,15 @@ class _PlaceSheetState extends State<PlaceSheet> {
       _detF.then((det) {
         if (!mounted) return;
         setState(() {
+          _det = det;
           if (det.address.isNotEmpty) _subtitle = det.address;
           final n = det.name;
-          if (n != null && n.isNotEmpty && _isGenericName(_name)) {
-            _name = n;
+          if (_isGenericName(_name)) {
+            if (n != null && n.isNotEmpty && !det.street.contains(n)) {
+              _name = n;
+            } else if (det.street.isNotEmpty) {
+              _name = det.street;
+            }
           }
         });
         // Buildings additionally resolve the full OSM tags (type, floors,
@@ -342,7 +345,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
       // ignore: discarded_futures
       _wikiF.then((w) {
         if (!mounted) return;
-        setState(() => _wiki = w);
+        if (w != null || _wiki == null) setState(() => _wiki = w ?? _wiki);
         _queuePhotos(w?.photos ?? const <String>[]);
         _lateWikiIfNeeded();
       });
@@ -352,11 +355,6 @@ class _PlaceSheetState extends State<PlaceSheet> {
     }
   }
 
-  /// v6.2: a bare pin / building footprint starts WITHOUT a name — the
-  /// strict wiki match has nothing to hold on to. Once Nominatim reveals
-  /// the object's name, run the enrichment again with it: monuments tapped
-  /// as footprints keep their Wikipedia card (v6.0 «монументы пусть с
-  /// википедии грузится» survives the instant-card redesign).
   void _lateWikiIfNeeded() {
     if (_wiki != null || widget.place.kind == 'poi') return;
     // ignore: discarded_futures
@@ -382,15 +380,38 @@ class _PlaceSheetState extends State<PlaceSheet> {
     }).catchError((_) {});
   }
 
+  String _savedName(String kind) {
+    if (!_isGenericName(_name)) return _name;
+    final addr = _subtitle.trim();
+    final coords = RegExp(r'^-?[0-9.]+, ?-?[0-9.]+$').hasMatch(addr);
+    return addr.isNotEmpty && !coords ? addr.split(',').first : S.of(kind);
+  }
+
+  /// The tapped point under its address as soon as that is known.
+  LuxPlace get _place {
+    final p = widget.place;
+    if (!PinNames.isPin(p.name) || _isGenericName(_name)) return p;
+    return p.copyWith(
+      name: _name,
+      subtitle: [
+        if (_det?.address.isNotEmpty ?? false) _det!.address,
+        Address.point(p.lat, p.lon),
+      ].join(' · '),
+    );
+  }
+
   /// v6.2: names that a richer answer is allowed to replace.
   bool _isGenericName(String n) =>
       n.isEmpty || n == S.of('droppedPin') || n == S.of('building');
 
   /// v6.2: download every candidate; a URL joins [_photos] only when its
   /// bytes are in the cache — the section cannot flash and collapse.
-  void _queuePhotos(List<String> urls) {
+  int _rankOf(String u) => _photoRank[u] ?? 1 << 20;
+
+  void _queuePhotos(List<String> urls, {int rank = 3}) {
     for (final u in urls) {
-      if (!_photoOrder.contains(u)) _photoOrder.add(u);
+      final r = rank * 1000 + _photoRank.length;
+      if (!_photoRank.containsKey(u) || _photoRank[u]! > r) _photoRank[u] = r;
       if (_queued.contains(u)) continue;
       _queued.add(u);
       // ignore: discarded_futures
@@ -399,102 +420,24 @@ class _PlaceSheetState extends State<PlaceSheet> {
         if (b == null) return; // dead URL — it was never shown at all
         if (_photos.contains(u)) return;
         final ordered = [..._photos, u]..sort(
-          (x, y) =>
-              _photoOrder.indexOf(x).compareTo(_photoOrder.indexOf(y)),
+          (x, y) => _rankOf(x).compareTo(_rankOf(y)),
         );
         setState(() => _photos = ordered);
       });
     }
   }
 
-  String _categoryLabel(String cls) {
-    final c = cls.toLowerCase();
-    if (c.contains('bar') || c.contains('pub') || c.contains('wine')) {
-      return 'Бар';
-    }
-    if (c.contains('fast_food')) return 'Фастфуд';
-    if (c.contains('restaurant') || c.contains('food')) return 'Ресторан';
-    if (c.contains('cafe') || c.contains('coffee')) return 'Кафе';
-    if (c.contains('bakery') || c.contains('pastry')) return 'Пекарня';
-    if (c.contains('supermarket') ||
-        c.contains('market') ||
-        c.contains('greengrocer') ||
-        c.contains('deli')) {
-      return 'Магазин';
-    }
-    if (c.contains('fuel')) return 'АЗС';
-    if (c.contains('charging')) return 'Электрозаправка';
-    if (c.contains('parking')) return 'Парковка';
-    if (c.contains('bus')) return 'Остановка';
-    if (c.contains('tram')) return 'Трамвай';
-    if (c.contains('subway') || c.contains('metro')) return 'Метро';
-    if (c.contains('train') || c.contains('rail') || c.contains('station')) {
-      return 'Станция';
-    }
-    if (c.contains('airport')) return 'Аэропорт';
-    if (c.contains('pharmacy') || c.contains('chemist')) return 'Аптека';
-    if (c.contains('hospital') || c.contains('clinic')) return 'Больница';
-    if (c.contains('dentist') || c.contains('doctors') || c.contains('medical')) {
-      return 'Медицина';
-    }
-    if (c.contains('hotel') || c.contains('hostel') || c.contains('motel')) {
-      return 'Отель';
-    }
-    if (c.contains('bank') || c.contains('atm')) return 'Банк';
-    if (c.contains('post')) return 'Почта';
-    if (c.contains('police')) return 'Полиция';
-    if (c.contains('library')) return 'Библиотека';
-    if (c.contains('school') ||
-        c.contains('university') ||
-        c.contains('college')) {
-      return 'Образование';
-    }
-    if (c.contains('gym') || c.contains('fitness') || c.contains('sport')) {
-      return 'Спорт';
-    }
-    if (c.contains('hairdresser') || c.contains('beauty')) {
-      return 'Салон красоты';
-    }
-    if (c.contains('car_repair') || c.contains('car_wash')) {
-      return 'Автосервис';
-    }
-    if (c.contains('veterinary')) return 'Ветклиника';
-    if (c.contains('museum') || c.contains('gallery') || c.contains('artwork')) {
-      return 'Музей';
-    }
-    if (c.contains('castle') || c.contains('fort')) return 'Замок';
-    if (c.contains('theatre') || c.contains('theater')) return 'Театр';
-    if (c.contains('cinema')) return 'Кинотеатр';
-    if (c.contains('attraction') ||
-        c.contains('tourist') ||
-        c.contains('monument') ||
-        c.contains('memorial')) {
-      return 'Достопримечательность';
-    }
-    if (c.contains('mosque')) return 'Мечеть';
-    if (c.contains('synagogue')) return 'Синагога';
-    if (c.contains('church') ||
-        c.contains('place_of_worship') ||
-        c.contains('temple')) {
-      return 'Храм';
-    }
-    if (c.contains('park') ||
-        c.contains('garden') ||
-        c.contains('playground') ||
-        c.contains('nature')) {
-      return 'Парк';
-    }
-    if (c == 'shop' || c.contains('shop') || c.contains('clothes')) {
-      return 'Магазин';
-    }
-    return 'Место';
+  String _categoryLabel(String cls) => pt(categoryKey(cls));
+
+  String? get _searchCat {
+    final c = widget.place.category;
+    if (c == null || c == 'street') return null;
+    const cityLike = {'city', 'town', 'village', 'suburb', 'hamlet', 'locality'};
+    return cityLike.contains(c) ? null : c;
   }
 
   Future<void> _launch(String url) async {
     try {
-      // v6 BUGFIX: a «tel:» row used to open the BROWSER (the helper
-      // blindly prefixed https://) — «Телефон при тапе открывает сайт
-      // исправь!» Now tel:/mailto: go straight to the OS handler.
       final Uri u;
       if (url.startsWith('tel:') || url.startsWith('mailto:')) {
         u = Uri.parse(url);
@@ -513,227 +456,423 @@ class _PlaceSheetState extends State<PlaceSheet> {
     }
   }
 
+  String? _distanceText(AppState st) {
+    final g = st.lastGps;
+    if (g == null) return null;
+    final p = widget.place;
+    const r = 6371.0;
+    final dLat = (p.lat - g.lat) * math.pi / 180;
+    final dLon = (p.lon - g.lon) * math.pi / 180;
+    final a = math.pow(math.sin(dLat / 2), 2) +
+        math.cos(g.lat * math.pi / 180) *
+            math.cos(p.lat * math.pi / 180) *
+            math.pow(math.sin(dLon / 2), 2);
+    final km = 2 * r * math.asin(math.sqrt(a));
+    if (km < 0.01 || km > 20000) return null;
+    if (km < 1) {
+      final mins = (km * 1000 / 80).ceil();
+      return mins <= 20
+          ? pt('walk', {'n': '$mins'})
+          : '${(km * 1000).round()} ${S.of('m')}';
+    }
+    return '${km < 10 ? km.toStringAsFixed(1) : km.round()} ${S.of('km')}';
+  }
+
+  void _copy(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(pt('copied')),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 1),
+      ),
+    );
+  }
+
+  void _share() {
+    final p = widget.place;
+    NavNotifications.shareText(
+      _name,
+      '$_name\n'
+      'https://www.openstreetmap.org/?mlat=${p.lat}&mlon=${p.lon}#map=17/${p.lat}/${p.lon}',
+    );
+  }
+
+  String _fixUrl(PlaceDetails? det) {
+    final p = widget.place;
+    if (det?.osmType != null && det?.osmId != null) {
+      return 'https://www.openstreetmap.org/edit?${det!.osmType}=${det.osmId}';
+    }
+    return 'https://www.openstreetmap.org/note/new#map=19/${p.lat}/${p.lon}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
-    // watch (not read): the Home / Work chips must flip to their ✓ state
-    // the moment the user taps them.
     final state = context.watch<AppState>();
-    final place = widget.place;
+    final place = _place;
     final isFav = state.isFavorite(place);
     final isBuilding = widget.building != null || place.kind == 'building';
+    final det = _det;
+    final tags = det?.tags ?? const <String, String>{};
 
-    // The headline icon: category glyph (shop → shop, bar → bar…), building
-    // glyph for footprints; ONLY a bare dropped pin keeps the classic pin.
-    // v6.2: the building glyph refines itself when the OSM tags arrive.
     final IconData headIcon = isBuilding
         ? buildingTypeIcon(_bld?.type)
         : (place.kind == 'poi'
             ? placeCategoryIcon(place.subtitle)
-            : Icons.place_rounded);
+            : (_searchCat != null
+                ? placeCategoryIcon(_searchCat!)
+                : Symbols.location_on_rounded));
+
+    final hours = OpeningHours.parse(det?.openingHours);
+    final phone = det?.phone?.split(';').first.trim();
+    final site = det?.website;
+    final menu = tags['website:menu'] ?? tags['menu:url'] ?? tags['contact:menu'];
+    final email = tags['email'] ?? tags['contact:email'];
+    final insta = tags['contact:instagram'] ?? tags['instagram'];
+    final amenities = amenitiesOf(tags);
+    final dist = _distanceText(state);
+
+    final category = place.kind == 'poi'
+        ? _categoryLabel(place.subtitle)
+        : (isBuilding
+            ? S.of('buildingPickSub')
+            : (_searchCat != null && categoryKey(_searchCat!) != 'place'
+                ? _categoryLabel(_searchCat!)
+                : null));
+    final meta = [?category, ?dist].join(' · ');
+    final point = Address.point(place.lat, place.lon);
+    final address = ((det?.address.isNotEmpty ?? false)
+            ? det!.address
+            : (place.kind == 'poi' || isBuilding ? '' : _subtitle))
+        .replaceFirst(' · $point', '')
+        .replaceFirst(point, '');
+
+    final contacts = <Widget>[
+      if (address.isNotEmpty)
+        _DetailRow(
+          icon: Symbols.location_on_rounded,
+          label: pt('address'),
+          value: address,
+          trailing: Symbols.content_copy_rounded,
+          onTap: () => _copy(address),
+        ),
+      if (phone != null && phone.isNotEmpty)
+        _DetailRow(
+          icon: Symbols.call_rounded,
+          label: pt('phone'),
+          value: phone,
+          link: true,
+          onTap: () => _launch('tel:${phone.replaceAll(RegExp(r'[^+\d]'), '')}'),
+        ),
+      if (site != null)
+        _DetailRow(
+          icon: Symbols.language_rounded,
+          label: pt('site'),
+          value: Uri.tryParse(site.startsWith('http') ? site : 'https://$site')
+                  ?.host
+                  .replaceFirst('www.', '') ??
+              site,
+          link: true,
+          onTap: () => _launch(site),
+        ),
+      if (menu != null)
+        _DetailRow(
+          icon: Symbols.menu_book_rounded,
+          label: pt('menu'),
+          value: Uri.tryParse(menu)?.host ?? menu,
+          link: true,
+          onTap: () => _launch(menu),
+        ),
+      if (email != null)
+        _DetailRow(
+          icon: Symbols.mail_rounded,
+          label: pt('email'),
+          value: email,
+          link: true,
+          onTap: () => _launch('mailto:$email'),
+        ),
+      if (insta != null)
+        _DetailRow(
+          icon: Symbols.photo_camera_rounded,
+          label: 'Instagram',
+          value: insta.startsWith('http')
+              ? '@${Uri.tryParse(insta)?.pathSegments.firstOrNull ?? insta}'
+              : '@${insta.replaceAll('@', '')}',
+          link: true,
+          onTap: () => _launch(insta.startsWith('http')
+              ? insta
+              : 'https://instagram.com/${insta.replaceAll('@', '')}'),
+        ),
+      if (det?.cuisine != null)
+        _DetailRow(
+          icon: Symbols.restaurant_menu_rounded,
+          label: pt('cuisine'),
+          value: det!.cuisine!.replaceAll('_', ' '),
+        ),
+      _DetailRow(
+        icon: Symbols.my_location_rounded,
+        label: 'GPS',
+        value:
+            '${place.lat.toStringAsFixed(5)}, ${place.lon.toStringAsFixed(5)}',
+        trailing: Symbols.content_copy_rounded,
+        onTap: () => _copy(
+            '${place.lat.toStringAsFixed(6)}, ${place.lon.toStringAsFixed(6)}'),
+      ),
+    ];
+
+    final actions = <Widget>[
+      _ActionBtn(
+        icon: Symbols.directions_rounded,
+        label: pt('route'),
+        primary: true,
+        onTap: () {
+          Navigator.of(context).pop();
+          widget.onRoute(place);
+        },
+      ),
+      if (phone != null && phone.isNotEmpty)
+        _ActionBtn(
+          icon: Symbols.call_rounded,
+          label: pt('call'),
+          onTap: () =>
+              _launch('tel:${phone.replaceAll(RegExp(r'[^+\d]'), '')}'),
+        ),
+      if (site != null)
+        _ActionBtn(
+          icon: Symbols.language_rounded,
+          label: pt('site'),
+          onTap: () => _launch(site),
+        ),
+      _ActionBtn(
+        icon: Symbols.bookmark_rounded,
+        label: isFav ? pt('saved') : pt('save'),
+        active: isFav,
+        activeColor:
+            kFavPinColors[_colorIdx.clamp(0, kFavPinColors.length - 1)],
+        onTap: () async {
+          final saved = await editPlace(context, place);
+          if (mounted && saved != null) {
+            setState(() {
+              _name = saved.name;
+              _colorIdx = saved.colorIdx;
+            });
+          }
+        },
+      ),
+      _ActionBtn(
+        icon: Symbols.ios_share_rounded,
+        label: pt('share'),
+        onTap: _share,
+      ),
+    ];
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // ── v6.2 LIVE PHOTOS — pages join the carousel ONLY after their
-        // bytes are downloaded and decoded (see _queuePhotos). The section
-        // can neither flash-and-collapse nor show a broken icon; while the
-        // first photo travels the card simply has no photo section.
-        if (_photos.isNotEmpty) ...[
-          Container(
-            margin: const EdgeInsets.only(bottom: 14),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(18),
-              child: SizedBox(
-                height: 176,
-                child: Stack(
-                  children: [
-                    PageView.builder(
-                      itemCount: _photos.length,
-                      onPageChanged: (i) => setState(() {
-                        _photoPage = i.clamp(0, _photos.length - 1);
-                      }),
-                      itemBuilder: (context, i) {
-                        // Capture the URL at build time — the dead-callback
-                        // must remove THIS url, not whatever moved into i.
-                        final url = _photos[i];
-                        return _CachedPhoto(
-                          key: ValueKey(url),
-                          url: url,
-                          onDead: () {
-                            if (!mounted) return;
-                            setState(() {
-                              _photos = List.of(_photos)..remove(url);
-                              if (_photoPage >= _photos.length) {
-                                _photoPage =
-                                    (_photos.length - 1).clamp(0, 1 << 30);
-                              }
-                            });
-                          },
-                        );
-                      },
-                    ),
-                    // Page counter badge.
-                    Positioned(
-                      right: 10,
-                      bottom: 10,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '${_photoPage + 1}/${_photos.length}',
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
+        AnimatedSize(
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _photos.isEmpty
+              ? const SizedBox(width: double.infinity)
+              : _Reveal(
+                  child: Padding(
+                    padding: const EdgeInsets.only(bottom: 14),
+                    child: _hero(),
+                  ),
                 ),
-              ),
-            ),
-          ),
-        ],
-
+        ),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Container(
-              width: 46,
-              height: 46,
+              width: 48,
+              height: 48,
               decoration: BoxDecoration(
-                color: t.primary.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(14),
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    t.primary.withValues(alpha: 0.26),
+                    t.primary.withValues(alpha: 0.12),
+                  ],
+                ),
+                borderRadius: BorderRadius.circular(15),
               ),
-              child: Icon(headIcon, color: t.primary),
+              child: Icon(headIcon, color: t.primary, size: 26, fill: 1),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // v6.2: the LIVE name — generic titles grow into the real
-                  // OSM name the moment it arrives.
-                  Text(
-                    _name,
-                    style: const TextStyle(
-                      fontSize: 17,
-                      fontWeight: FontWeight.w800,
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 220),
+                    child: Text(
+                      _name,
+                      key: ValueKey(_name),
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 20,
+                        height: 1.2,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
+                      ),
                     ),
                   ),
-                  // v6.2: the LIVE subtitle — for a POI the category label,
-                  // otherwise the address that Nominatim fills in (a pin
-                  // starts with raw coordinates and upgrades itself).
-                  if (place.kind == 'poi'
-                      ? place.subtitle.isNotEmpty
-                      : (isBuilding && _subtitle.isEmpty
-                          ? true
-                          : _subtitle.isNotEmpty))
+                  if (meta.isNotEmpty)
                     Padding(
-                      padding: const EdgeInsets.only(top: 2),
+                      padding: const EdgeInsets.only(top: 3),
                       child: Text(
-                        place.kind == 'poi'
-                            ? _categoryLabel(place.subtitle)
-                            : (isBuilding && _subtitle.isEmpty
-                                ? S.of('buildingPickSub')
-                                : _subtitle),
+                        meta,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w500,
+                          color: t.textMuted,
+                        ),
+                      ),
+                    ),
+                  if (place.kind != 'poi' && !isBuilding && address.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Text(
+                        address,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, color: t.textMuted),
                       ),
                     ),
-                  Text(
-                    '${place.lat.toStringAsFixed(5)}, ${place.lon.toStringAsFixed(5)}',
-                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                  ),
+                  if (hours != null)
+                    _Reveal(
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: _StatusLine(hours: hours),
+                      ),
+                    ),
                 ],
-              ),
-            ),
-            IconButton(
-              tooltip: S.of('favorites'),
-              onPressed: () => state.toggleFavorite(
-                place,
-                colorIdx: _colorIdx,
-              ),
-              icon: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
-                child: Icon(
-                  isFav ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-                  key: ValueKey(isFav),
-                  color: isFav ? kFavPinColors[_colorIdx.clamp(0, kFavPinColors.length - 1)] : t.textMuted,
-                ),
               ),
             ),
           ],
         ),
-
-        // ── v6: THE WIKI BLOCK — description, story, flag, coat of arms,
-        // population («когда тапаю по городам можно и с википедии в
-        // карточки выводить инфу … флаг герб … максимально премиум!»).
-        // v6.2: from state — a nameless pin/building gets its wiki when
-        // the late enrichment pass answers (see _lateWikiIfNeeded).
+        const SizedBox(height: 16),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+          child: Row(
+            children: [
+              for (var i = 0; i < actions.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                Expanded(child: actions[i]),
+              ],
+            ],
+          ),
+        ),
         if (_wiki != null && _wiki!.hasAny)
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: _WikiCard(
-              wiki: _wiki!,
-              onOpen: _wiki!.pageUrl == null
-                  ? null
-                  : () => _launch(_wiki!.pageUrl!),
+          _Reveal(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: _WikiCard(
+                wiki: _wiki!,
+                onOpen: _wiki!.pageUrl == null
+                    ? null
+                    : () => _launch(_wiki!.pageUrl!),
+              ),
             ),
           ),
-
-        // ── v5.9: building stat chips (этажи · высота) — v6.2: from the
-        // LIVE _bld state (the tile height shows immediately, the real
-        // OSM floors/height land when Overpass answers).
         if (isBuilding &&
             ((_bld?.levels ?? 0) > 0 || (_bld?.heightM ?? 0) > 0)) ...[
-          const SizedBox(height: 10),
-          Row(
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               if ((_bld?.levels ?? 0) > 0)
                 _InfoChip(
-                  icon: Icons.layers_rounded,
+                  icon: Symbols.layers_rounded,
                   label: '${S.of('floors')}: ${_bld!.levels}',
                 ),
-              if ((_bld?.levels ?? 0) > 0 && (_bld?.heightM ?? 0) > 0)
-                const SizedBox(width: 8),
               if ((_bld?.heightM ?? 0) > 0)
                 _InfoChip(
-                  icon: Icons.height_rounded,
+                  icon: Symbols.height_rounded,
                   label:
                       '${S.of('heightM')}: ${_bld!.heightM!.round()} ${S.of('m')}',
                 ),
             ],
           ),
         ],
-
+        AnimatedSize(
+          duration: const Duration(milliseconds: 320),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (det?.openingHours != null)
+                _Reveal(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _HoursCard(
+                      hours: hours,
+                      raw: det!.openingHours!,
+                    ),
+                  ),
+                ),
+              if (amenities.isNotEmpty)
+                _Reveal(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _Group(
+                      title: pt('amenities'),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          for (final a in amenities) _AmenityChip(keyName: a),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              Padding(
+                padding: const EdgeInsets.only(top: 14),
+                child: _Group(
+                  child: Column(
+                    children: [
+                      for (var i = 0; i < contacts.length; i++) ...[
+                        if (i > 0)
+                          Divider(
+                            height: 1,
+                            indent: 44,
+                            color: t.outline.withValues(alpha: 0.35),
+                          ),
+                        contacts[i],
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
         const SizedBox(height: 14),
-        // v5: home / work can finally be SET from this card (the missing
-        // entry point — the user could never add the house / work icons).
         Row(
           children: [
             Expanded(
               child: _SaveChip(
-                icon: Icons.home_rounded,
+                icon: Symbols.home_rounded,
                 label: S.of('home'),
                 active: state.home != null &&
                     (state.home!.lat - place.lat).abs() < 1e-6 &&
                     (state.home!.lon - place.lon).abs() < 1e-6,
                 onTap: () {
-                  state.setHome(
-                    place.copyWith(name: place.name, kind: 'home'),
-                  );
+                  state.setHome(place.copyWith(
+                      name: _savedName('home'), subtitle: _subtitle, kind: 'home'));
                   ScaffoldMessenger.of(context).hideCurrentSnackBar();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
@@ -747,15 +886,14 @@ class _PlaceSheetState extends State<PlaceSheet> {
             const SizedBox(width: 10),
             Expanded(
               child: _SaveChip(
-                icon: Icons.work_rounded,
+                icon: Symbols.work_rounded,
                 label: S.of('work'),
                 active: state.work != null &&
                     (state.work!.lat - place.lat).abs() < 1e-6 &&
                     (state.work!.lon - place.lon).abs() < 1e-6,
                 onTap: () {
-                  state.setWork(
-                    place.copyWith(name: place.name, kind: 'work'),
-                  );
+                  state.setWork(place.copyWith(
+                      name: _savedName('work'), subtitle: _subtitle, kind: 'work'));
                   ScaffoldMessenger.of(context).hideCurrentSnackBar();
                   ScaffoldMessenger.of(context).showSnackBar(
                     SnackBar(
@@ -768,215 +906,223 @@ class _PlaceSheetState extends State<PlaceSheet> {
             ),
           ],
         ),
-
-        // ── v5.9: the pin COLOR picker — shown ONLY for favorites with an
-        // explicit caption. The user asked «что означают цвета на этом
-        // окне? там 7 разных цветов зачем они?» — now the row appears only
-        // when it actually does something (после сохранения в избранное).
-        if (isFav) ...[
-          const SizedBox(height: 10),
-          SizedBox(
-            height: 30,
-            child: Row(
-              children: [
-                Text(
-                  S.of('pinColor'),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w600,
-                    color: t.textMuted,
-                  ),
-                ),
-                const Spacer(),
-                for (var i = 0; i < kFavPinColors.length; i++)
-                  GestureDetector(
-                    onTap: () {
-                      final wasFav = state.isFavorite(place);
-                      final prev = _colorIdx;
-                      setState(() => _colorIdx = i);
-                      if (wasFav && prev != i) {
-                        // Re-color live: remove + re-add with the new color.
-                        state.toggleFavorite(place);
-                        state.toggleFavorite(place, colorIdx: i);
-                      }
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      margin: const EdgeInsets.only(left: 6),
-                      width: _colorIdx == i ? 28 : 24,
-                      height: 24,
-                      decoration: BoxDecoration(
-                        color: kFavPinColors[i],
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color: _colorIdx == i
-                              ? t.onBackground
-                              : Colors.white.withValues(alpha: 0.85),
-                          width: _colorIdx == i ? 2.4 : 2,
-                        ),
-                      ),
-                      child: _colorIdx == i
-                          ? const Icon(Icons.check_rounded,
-                              size: 14, color: Colors.white)
-                          : null,
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-
-        // ── v5.9: INTERNET DETAILS (hours · phone · website · address) ────
-        // v6.1: progressive — lands as soon as Nominatim answers, it no
-        // longer waits for photos / Wikipedia to finish.
-        FutureBuilder<PlaceDetails>(
-          future: _detF,
-          builder: (context, snap) {
-            final det = snap.data;
-            if (snap.connectionState != ConnectionState.done ||
-                det == null ||
-                !det.hasAny) {
-              return const SizedBox.shrink();
-            }
-            return Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: t.surfaceAlt,
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: t.outline.withValues(alpha: 0.5)),
-                ),
-                child: Column(
-                  children: [
-                    if (det.address.isNotEmpty)
-                      _InfoRow(
-                        icon: Icons.location_on_rounded,
-                        label: det.address,
-                      ),
-                    if (det.openingHours != null)
-                      _InfoRow(
-                        icon: Icons.schedule_rounded,
-                        label: '${S.of('openingHours')}: ${det.openingHours}',
-                      ),
-                    if (det.cuisine != null)
-                      _InfoRow(
-                        icon: Icons.restaurant_menu_rounded,
-                        label: det.cuisine!,
-                      ),
-                    if (det.phone != null)
-                      _InfoRow(
-                        icon: Icons.call_rounded,
-                        label: '${S.of('phone')}: ${det.phone}',
-                        value: det.phone,
-                        onTap: () => _launch(
-                          'tel:${det.phone!.replaceAll(RegExp(r'[^+\d]'), '')}',
-                        ),
-                      ),
-                    if (det.website != null)
-                      _InfoRow(
-                        icon: Icons.language_rounded,
-                        label:
-                            '${S.of('website')}: ${Uri.tryParse(det.website!)?.host ?? det.website}',
-                        value: det.website,
-                        onTap: () => _launch(det.website!),
-                      ),
-                  ],
-                ),
-              ),
-            );
-          },
-        ),
-
-        const SizedBox(height: 10),
-        PrimaryButton(
-          label: S.of('routeTo'),
-          icon: Icons.navigation_rounded,
-          onTap: () {
-            Navigator.of(context).pop();
-            widget.onRoute(place);
-          },
-        ),
         if (widget.onPlan != null) ...[
-          const SizedBox(height: 8),
+          const SizedBox(height: 12),
           SizedBox(
-            height: 44,
-            child: OutlinedButton(
+            height: 46,
+            child: OutlinedButton.icon(
               style: OutlinedButton.styleFrom(
-                side: BorderSide(color: t.outline),
+                foregroundColor: t.onBackground,
+                side: BorderSide(color: t.outline.withValues(alpha: 0.7)),
                 shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(16),
                 ),
               ),
               onPressed: () {
                 Navigator.of(context).pop();
                 widget.onPlan!(place);
               },
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.alt_route_rounded,
-                      size: 18, color: t.textMuted),
-                  const SizedBox(width: 8),
-                  Text(
-                    S.of('planRoute'),
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: t.onBackground,
-                    ),
-                  ),
-                ],
+              icon: Icon(Symbols.alt_route_rounded,
+                  size: 19, color: t.primary),
+              label: Text(
+                S.of('planRoute'),
+                style: const TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ),
         ],
-        const SizedBox(height: 8),
-        // v5.8: SHARE — the system sheet with the place name + geo link.
-        SizedBox(
-          height: 44,
-          child: OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              side: BorderSide(color: t.outline),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(14),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            Icon(Symbols.info_rounded, size: 14, color: t.textMuted),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                pt('sources'),
+                style: TextStyle(fontSize: 11.5, color: t.textMuted),
               ),
             ),
-            onPressed: () => NavNotifications.shareText(
-              place.name,
-              '${place.name}\n'
-              'https://www.openstreetmap.org/?mlat=${place.lat}&mlon=${place.lon}#map=17/${place.lat}/${place.lon}',
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(Icons.share_rounded, size: 18, color: t.textMuted),
-                const SizedBox(width: 8),
-                Text(
-                  S.of('share'),
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    color: t.onBackground,
-                  ),
+            TextButton(
+              onPressed: () => _launch(_fixUrl(det)),
+              style: TextButton.styleFrom(
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+              ),
+              child: Text(
+                pt('fix'),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: t.primary,
                 ),
-              ],
+              ),
             ),
-          ),
+          ],
         ),
       ],
     );
   }
+
+  void _openPhoto(String url) {
+    final ref = streetRef(url);
+    if (ref != null) {
+      openStreetView(
+        context,
+        collection: ref.collection,
+        id: ref.id,
+        host: ref.host,
+        targetLat: widget.place.lat,
+        targetLon: widget.place.lon,
+      );
+      return;
+    }
+    Navigator.of(context).push(
+      PageRouteBuilder(
+        pageBuilder: (_, _, _) => _PhotoViewer(
+          photos: _photos.where((u) => streetRef(u) == null).toList(),
+          start: url,
+        ),
+        transitionsBuilder: (_, a, _, c) => FadeTransition(opacity: a, child: c),
+      ),
+    );
+  }
+
+  Widget _hero() {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(20),
+      child: SizedBox(
+        height: 200,
+        child: Stack(
+          children: [
+            PageView.builder(
+              itemCount: _photos.length,
+              onPageChanged: (i) => setState(() {
+                _photoPage = i.clamp(0, _photos.length - 1);
+              }),
+              itemBuilder: (context, i) {
+                final url = _photos[i];
+                return GestureDetector(
+                  onTap: () => _openPhoto(url),
+                  child: _CachedPhoto(
+                  key: ValueKey(url),
+                  url: url,
+                  onDead: () {
+                    if (!mounted) return;
+                    setState(() {
+                      _photos = List.of(_photos)..remove(url);
+                      if (_photoPage >= _photos.length) {
+                        _photoPage = (_photos.length - 1).clamp(0, 1 << 30);
+                      }
+                    });
+                  },
+                ),
+                );
+              },
+            ),
+            const Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              height: 56,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x00000000), Color(0x66000000)],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (StreetPhotos.isStreet(_photos[_photoPage.clamp(0, _photos.length - 1)]))
+              Positioned(
+                left: 10,
+                top: 10,
+                child: IgnorePointer(
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Symbols.threesixty_rounded,
+                          size: 15,
+                          color: Colors.white,
+                          shadows: [Shadow(blurRadius: 4)]),
+                      const SizedBox(width: 4),
+                      Text(
+                        _photos[_photoPage.clamp(0, _photos.length - 1)]
+                                .contains('&s=mly')
+                            ? 'Mapillary'
+                            : 'Panoramax',
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white.withValues(alpha: 0.9),
+                          shadows: const [Shadow(blurRadius: 4)],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            if (_photos.length > 8)
+              Positioned(
+                right: 10,
+                bottom: 10,
+                child: IgnorePointer(
+                  child: Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.5),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      '${_photoPage + 1}/${_photos.length}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (_photos.length > 1 && _photos.length <= 8)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 10,
+                child: IgnorePointer(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (var i = 0; i < _photos.length && i < 8; i++)
+                        AnimatedContainer(
+                          duration: const Duration(milliseconds: 200),
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          width: i == _photoPage ? 16 : 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(
+                                alpha: i == _photoPage ? 0.95 : 0.55),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
-/// v6.1: ONE carousel page. Downloads through [PhotoCache] (disk +
-/// memory), shows the glowing shimmer while the real bytes are on their
-/// way («пока фото не появилось делай заглушку светящуюся»), and if the
-/// download/decode FAILS the page removes itself — the broken-image icon
-/// can no longer exist in this UI.
 class _CachedPhoto extends StatefulWidget {
   const _CachedPhoto({
     super.key,
@@ -1035,9 +1181,6 @@ class _CachedPhotoState extends State<_CachedPhoto> {
   }
 }
 
-/// v6: a GLOWING skeleton placeholder — the user: «пока фото не появилось
-/// делай заглушку светящуюся чтобы видно было что загрузка идет». A soft
-/// base + a light sweep that runs while the network works.
 class _ShimmerBox extends StatefulWidget {
   const _ShimmerBox({
     required this.height,
@@ -1162,7 +1305,7 @@ class _WikiCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(10),
             child: Row(
               children: [
-                Icon(Icons.menu_book_rounded, size: 16, color: t.primary),
+                Icon(Symbols.menu_book_rounded, size: 16, color: t.primary),
                 const SizedBox(width: 7),
                 Text(
                   S.of('fromWikipedia'),
@@ -1184,7 +1327,7 @@ class _WikiCard extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 2),
-                  Icon(Icons.chevron_right_rounded,
+                  Icon(Symbols.chevron_right_rounded,
                       size: 17, color: t.primary),
                 ],
               ],
@@ -1245,7 +1388,7 @@ class _WikiCard extends StatelessWidget {
                         const SizedBox(height: 2),
                         Row(
                           children: [
-                            Icon(Icons.groups_rounded,
+                            Icon(Symbols.groups_rounded,
                                 size: 13, color: t.textMuted),
                             const SizedBox(width: 4),
                             Flexible(
@@ -1289,60 +1432,6 @@ class _WikiCard extends StatelessWidget {
   }
 }
 
-/// v5.9: one tappable detail row inside the info card.
-class _InfoRow extends StatelessWidget {
-  const _InfoRow({
-    required this.icon,
-    required this.label,
-    this.value,
-    this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-
-  /// When set the whole row is a launch action (tel / website).
-  final String? value;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: [
-            Icon(
-              icon,
-              size: 16,
-              color: onTap != null ? t.primary : t.textMuted,
-            ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: onTap != null ? FontWeight.w600 : FontWeight.w500,
-                  color: onTap != null ? t.primary : t.onBackground,
-                ),
-              ),
-            ),
-            if (onTap != null)
-              Icon(Icons.open_in_new_rounded, size: 14, color: t.primary),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// v5.9: small stat chip (этажей / высота) on the building card.
 class _InfoChip extends StatelessWidget {
   const _InfoChip({required this.icon, required this.label});
   final IconData icon;
@@ -1395,7 +1484,7 @@ class _SaveChip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
-    final accent = icon == Icons.home_rounded
+    final accent = icon == Symbols.home_rounded
         ? const Color(0xFF2E9E62)
         : const Color(0xFFE2543E);
     return Material(
@@ -1433,6 +1522,485 @@ class _SaveChip extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _Reveal extends StatelessWidget {
+  const _Reveal({required this.child});
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 360),
+      curve: Curves.easeOutCubic,
+      builder: (_, v, c) => Opacity(
+        opacity: v,
+        child: Transform.translate(offset: Offset(0, 10 * (1 - v)), child: c),
+      ),
+      child: child,
+    );
+  }
+}
+
+const _kOpen = Color(0xFF2FB869);
+const _kClosed = Color(0xFFE5484D);
+
+bool _allDay(OpeningHours h) => h.week
+    .every((d) => d.length == 1 && d[0].$1 == 0 && d[0].$2 >= 1440);
+
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({required this.hours});
+  final OpeningHours hours;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final s = hours.statusAt(DateTime.now());
+    final today = DateTime.now().weekday - 1;
+    final String head;
+    String? tail;
+    if (_allDay(hours)) {
+      head = pt('open24');
+    } else if (s.open) {
+      head = pt('open');
+      if (s.changeAt != null) {
+        tail = pt('until', {'t': OpeningHours.hhmm(s.changeAt!)});
+      }
+    } else {
+      head = pt('closed');
+      if (s.changeAt != null) {
+        final tm = OpeningHours.hhmm(s.changeAt!);
+        tail = s.changeDay == today
+            ? pt('opensAt', {'t': tm})
+            : pt('opensDay', {
+                'd': pt('d${s.changeDay}').toLowerCase(),
+                't': tm,
+              });
+      }
+    }
+    final c = s.open ? _kOpen : _kClosed;
+    return Text.rich(
+      TextSpan(
+        children: [
+          TextSpan(
+            text: head,
+            style: TextStyle(color: c, fontWeight: FontWeight.w700),
+          ),
+          if (tail != null)
+            TextSpan(
+              text: ' · $tail',
+              style: TextStyle(color: t.textMuted),
+            ),
+        ],
+      ),
+      style: const TextStyle(fontSize: 13.5),
+    );
+  }
+}
+
+class _Group extends StatelessWidget {
+  const _Group({required this.child, this.title});
+  final Widget child;
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return Container(
+      padding: EdgeInsets.fromLTRB(14, title == null ? 4 : 12, 14, title == null ? 4 : 14),
+      decoration: BoxDecoration(
+        color: t.surfaceAlt,
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (title != null) ...[
+            Text(
+              title!,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: t.textMuted,
+              ),
+            ),
+            const SizedBox(height: 10),
+          ],
+          child,
+        ],
+      ),
+    );
+  }
+}
+
+class _HoursCard extends StatefulWidget {
+  const _HoursCard({required this.hours, required this.raw});
+  final OpeningHours? hours;
+  final String raw;
+
+  @override
+  State<_HoursCard> createState() => _HoursCardState();
+}
+
+class _HoursCardState extends State<_HoursCard> {
+  bool _open = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final h = widget.hours;
+    final today = DateTime.now().weekday - 1;
+    final summary = h == null
+        ? widget.raw
+        : (_allDay(h) ? pt('open24') : (h.dayText(today) ?? pt('dayOff')));
+    return _Group(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: h == null || _allDay(h)
+                ? null
+                : () => setState(() => _open = !_open),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Row(
+                children: [
+                  Icon(Symbols.schedule_rounded, size: 20, color: t.primary),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          pt('hours'),
+                          style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          summary,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (h != null && !_allDay(h))
+                    AnimatedRotation(
+                      turns: _open ? 0.5 : 0,
+                      duration: const Duration(milliseconds: 220),
+                      child: Icon(Symbols.expand_more_rounded,
+                          color: t.textMuted),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 260),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment.topCenter,
+            child: !_open || h == null
+                ? const SizedBox(width: double.infinity)
+                : Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Column(
+                      children: [
+                        for (var d = 0; d < 7; d++) _dayRow(t, h, d, today),
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _dayRow(LuxTheme t, OpeningHours h, int d, int today) {
+    final txt = h.dayText(d);
+    final isToday = d == today;
+    return Container(
+      margin: const EdgeInsets.only(top: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+      decoration: BoxDecoration(
+        color: isToday ? t.primary.withValues(alpha: 0.12) : null,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              pt('d$d'),
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
+                color: isToday ? t.primary : t.onBackground,
+              ),
+            ),
+          ),
+          Text(
+            txt ?? pt('dayOff'),
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
+              color: txt == null ? _kClosed : (isToday ? t.primary : t.onBackground),
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailRow extends StatelessWidget {
+  const _DetailRow({
+    required this.icon,
+    required this.label,
+    required this.value,
+    this.onTap,
+    this.trailing,
+    this.link = false,
+  });
+
+  final IconData icon;
+  final String label, value;
+  final VoidCallback? onTap;
+  final IconData? trailing;
+  final bool link;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 11),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: t.primary),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    value,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: link ? t.primary : t.onBackground,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (trailing != null)
+              Icon(trailing, size: 18, color: t.textMuted)
+            else if (link)
+              Icon(Symbols.chevron_right_rounded, size: 20, color: t.textMuted),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ActionBtn extends StatelessWidget {
+  const _ActionBtn({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.primary = false,
+    this.active = false,
+    this.activeColor,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+  final bool primary, active;
+  final Color? activeColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final fg = primary
+        ? t.onPrimary
+        : (active ? (activeColor ?? t.primary) : t.primary);
+    final bg = primary
+        ? t.primary
+        : (active
+            ? (activeColor ?? t.primary).withValues(alpha: 0.16)
+            : t.surfaceAlt);
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: SizedBox(
+          height: 62,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 23, color: fg, fill: primary || active ? 1 : 0),
+              const SizedBox(height: 4),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: fg,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _AmenityChip extends StatelessWidget {
+  const _AmenityChip({required this.keyName});
+  final String keyName;
+
+  static const _icons = <String, IconData>{
+    'terrace': Symbols.deck_rounded,
+    'wifi': Symbols.wifi_rounded,
+    'cards': Symbols.credit_card_rounded,
+    'wheelchair': Symbols.accessible_rounded,
+    'wheelchairPart': Symbols.accessible_rounded,
+    'dogs': Symbols.pets_rounded,
+    'takeaway': Symbols.takeout_dining_rounded,
+    'delivery': Symbols.delivery_dining_rounded,
+    'vegetarian': Symbols.eco_rounded,
+    'vegan': Symbols.eco_rounded,
+    'aircon': Symbols.ac_unit_rounded,
+    'nosmoking': Symbols.smoke_free_rounded,
+    'toilets': Symbols.wc_rounded,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: t.outline.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(_icons[keyName] ?? Symbols.check_circle_rounded,
+              size: 16, color: t.primary),
+          const SizedBox(width: 6),
+          Text(
+            pt(keyName),
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PhotoViewer extends StatefulWidget {
+  const _PhotoViewer({required this.photos, required this.start});
+  final List<String> photos;
+  final String start;
+
+  @override
+  State<_PhotoViewer> createState() => _PhotoViewerState();
+}
+
+class _PhotoViewerState extends State<_PhotoViewer> {
+  late final PageController _pc;
+  late int _i;
+
+  @override
+  void initState() {
+    super.initState();
+    _i = widget.photos.indexOf(widget.start).clamp(0, widget.photos.length);
+    _pc = PageController(initialPage: _i);
+  }
+
+  @override
+  void dispose() {
+    _pc.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final top = MediaQuery.paddingOf(context).top;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: Stack(
+        children: [
+          PageView.builder(
+            controller: _pc,
+            itemCount: widget.photos.length,
+            onPageChanged: (i) => setState(() => _i = i),
+            itemBuilder: (_, i) => InteractiveViewer(
+              maxScale: 4,
+              child: Center(
+                child: FutureBuilder<Uint8List?>(
+                  future: PhotoCache.I.get(widget.photos[i]),
+                  builder: (_, snap) => snap.data == null
+                      ? const CircularProgressIndicator(strokeWidth: 2)
+                      : Image.memory(snap.data!, fit: BoxFit.contain),
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            left: 12,
+            top: top + 8,
+            child: Material(
+              color: Colors.black.withValues(alpha: 0.5),
+              shape: const CircleBorder(),
+              child: IconButton(
+                onPressed: () => Navigator.of(context).pop(),
+                icon: const Icon(Symbols.close_rounded, color: Colors.white),
+              ),
+            ),
+          ),
+          if (widget.photos.length > 1)
+            Positioned(
+              right: 16,
+              top: top + 18,
+              child: Text(
+                '${_i + 1}/${widget.photos.length}',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -1,273 +1,358 @@
-/// v5.8: SPEED CAMERA warnings — the user: «предупреждения по камерам! ты
-/// должен это найти и внедрить правильно!».
+/// Speed and red-light cameras ahead on the route.
 ///
-/// Data: OpenStreetMap `node["highway"="speed_camera"]` via Overpass (the
-/// canonical keyless source — the same one OsmAnd uses). Cameras around the
-/// position / along the whole route are fetched once, cached as JSON in the
-/// app documents dir and re-fetched only when stale (> 14 days) or when the
-/// driver travels far outside the cached box.
-///
-/// Warning model (TomTom-style alerting, simplified to two stages):
-///   • stage 1 — the camera enters the approach window (speed-dependent,
-///     ≥ 450 m): TTS announcement + HUD chip, ONCE per camera;
-///   • stage 2 — 150 m: heavy haptic + the chip pulses red;
-///   • passed — the camera falls behind / is passed: it re-arms.
-///
-/// «Ahead» is decided by projecting the camera onto the remaining route
-/// (navigation) or by bearing match (free browsing).
+/// OpenStreetMap data, kept on the device in map cells so a known area works
+/// without a network.
 library;
 
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart';
-
+import '../core/dlog.dart';
 import '../core/geo_math.dart';
 import 'overpass.dart';
+import 'route_track.dart';
 import 'speed_limits.dart' show parseMaxspeed;
+
+enum CamKind { speed, redLight, average }
 
 class SpeedCam {
   const SpeedCam({
     required this.lat,
     required this.lon,
     this.maxspeed,
+    this.kind = CamKind.speed,
+    this.course,
+    this.axis,
   });
   final double lat, lon;
-
-  /// Posted limit of the camera itself, when OSM knows it (drives the
-  /// "camera 90" hint; null → unknown).
   final int? maxspeed;
+  final CamKind kind;
 
-  String get key => '${lat.toStringAsFixed(5)},${lon.toStringAsFixed(5)}';
+  /// Travel direction it watches, when mapped.
+  final double? course;
+
+  /// Where the lens points: along the road, either way.
+  final double? axis;
+
+  Map<String, dynamic> toJson() => {
+        'a': lat,
+        'o': lon,
+        if (maxspeed != null) 'm': maxspeed,
+        if (kind != CamKind.speed) 'k': kind.index,
+        if (course != null) 'c': course!.round(),
+        if (axis != null) 'x': axis!.round(),
+      };
+
+  factory SpeedCam.fromJson(Map<String, dynamic> j) => SpeedCam(
+        lat: (j['a'] as num).toDouble(),
+        lon: (j['o'] as num).toDouble(),
+        maxspeed: (j['m'] as num?)?.toInt(),
+        kind: CamKind.values[(j['k'] as num? ?? 0).toInt()],
+        course: (j['c'] as num?)?.toDouble(),
+        axis: (j['x'] as num?)?.toDouble(),
+      );
 }
 
-/// One camera's lifecycle for the current pass.
-enum CamPhase { idle, announced, close }
+/// A camera placed on the current route.
+class RouteCam {
+  RouteCam(this.cam, this.s);
+  final SpeedCam cam;
 
-class _CamState {
-  CamPhase phase = CamPhase.idle;
+  /// Metres from the start of the route.
+  final double s;
+  int stage = 0;
 }
 
-/// Result of a feed tick — what the HUD / TTS should show.
 class CamAlert {
   const CamAlert({
     required this.cam,
     required this.distanceM,
-    required this.justAnnounced,
-    required this.close,
+    required this.limit,
+    required this.leadM,
+    required this.speeding,
   });
   final SpeedCam cam;
   final double distanceM;
 
-  /// True on the exact tick the camera entered the approach window (speak
-  /// exactly once per camera).
-  final bool justAnnounced;
-  final bool close;
+  /// Limit to keep, from the camera itself or from the road.
+  final int? limit;
+
+  /// Distance at which the warning started, for the countdown.
+  final double leadM;
+  final bool speeding;
+
+  bool get close => distanceM <= 150;
 }
 
-class CameraService {
-  CameraService(this._op);
+enum CamEvent { none, ahead, slowDown }
 
-  final Overpass _op;
-  final List<SpeedCam> _cams = [];
-  final Map<String, _CamState> _states = {};
-  DateTime _fetchedAt = DateTime.fromMillisecondsSinceEpoch(0);
-
-  /// Bounding box already covered by [_cams].
-  double _minLat = 90, _maxLat = -90, _minLon = 180, _maxLon = -180;
-  bool _fetching = false;
-
-  /// Every cached camera — drawn as red map markers along the route.
-  List<SpeedCam> get cams => List.unmodifiable(_cams);
-  bool get hasData => _cams.isNotEmpty;
-
-  /// Loads the on-device cache. Returns true when something was loaded.
-  Future<bool> loadCache() async {
-    try {
-      final f = File(_cachePath());
-      if (!f.existsSync()) return false;
-      final j = jsonDecode(await f.readAsString()) as Map<String, dynamic>;
-      final list = j['cams'] as List? ?? const [];
-      _cams
-        ..clear()
-        ..addAll([
-          for (final e in list)
-            if (e is Map)
-              SpeedCam(
-                lat: (e['lat'] as num).toDouble(),
-                lon: (e['lon'] as num).toDouble(),
-                maxspeed: e['ms'] == null ? null : (e['ms'] as num).toInt(),
-              ),
-        ]);
-      _minLat = (j['minLat'] as num?)?.toDouble() ?? 90;
-      _maxLat = (j['maxLat'] as num?)?.toDouble() ?? -90;
-      _minLon = (j['minLon'] as num?)?.toDouble() ?? 180;
-      _maxLon = (j['maxLon'] as num?)?.toDouble() ?? -180;
-      _fetchedAt = DateTime.fromMillisecondsSinceEpoch(
-        (j['ts'] as int?) ?? 0,
-      );
-      return _cams.isNotEmpty;
-    } catch (_) {
-      return false;
+/// Cameras of [cams] that watch this route, in driving order.
+List<RouteCam> camsOnRoute(RouteTrack track, List<SpeedCam> cams) {
+  final hits = <RouteCam>[];
+  for (final c in cams) {
+    for (final m in track.passes(c.lat, c.lon, 32)) {
+      final brg = track.bearingAt(m.s, back: 25, ahead: 25);
+      if (c.course != null && bearingGap(c.course!, brg) > 75) continue;
+      if (c.axis != null) {
+        final gap = bearingGap(c.axis!, brg);
+        if (math.min(gap, 180 - gap) > 55) continue;
+      }
+      hits.add(RouteCam(c, m.s));
     }
   }
-
-  static String _cachePath() {
-    // The app layer injects its documents dir via [documentsDir]; the
-    // system-temp fallback only matters for pure-Dart tests.
-    final d = documentsDir;
-    if (d == null || d.isEmpty) {
-      return '${Directory.systemTemp.path}/navigo_speed_cams.json';
+  hits.sort((a, b) => a.s.compareTo(b.s));
+  final out = <RouteCam>[];
+  for (final h in hits) {
+    // One gantry is often mapped as several nodes.
+    if (out.isNotEmpty && h.s - out.last.s < 90) {
+      if (out.last.cam.maxspeed == null && h.cam.maxspeed != null) {
+        out.last = h;
+      }
+      continue;
     }
-    return '$d/navigo_speed_cams.json';
+    out.add(h);
   }
+  return out;
+}
 
-  /// The app layer passes its documents dir (path_provider).
-  static String? documentsDir;
+/// Watches the cameras of one route.
+class CamWatch {
+  CamWatch(this.cams);
+  final List<RouteCam> cams;
+  double _lead = 0;
 
-  /// Fetches cameras for [bbox] when the current cache does not cover it
-  /// (or is stale). [bbox] = (minLat, minLon, maxLat, maxLon).
-  Future<void> ensureArea(
-    double minLat,
-    double minLon,
-    double maxLat,
-    double maxLon,
-  ) async {
-    final now = DateTime.now();
-    final stale = now.difference(_fetchedAt).inDays >= 14;
-    final covered = _minLat <= minLat + 0.01 &&
-        _maxLat >= maxLat - 0.01 &&
-        _minLon <= minLon + 0.01 &&
-        _maxLon >= maxLon - 0.01;
-    if (_fetching || (covered && !stale)) return;
-    _fetching = true;
-    try {
-      final ql = '[out:json][timeout:25];'
-          'node["highway"="speed_camera"]($minLat,$minLon,$maxLat,$maxLon);'
-          'out body qt;';
-      final json = await _op.query(ql, minGap: const Duration(seconds: 2));
-      if (json == null) return;
-      final els = json['elements'] as List? ?? const [];
-      final fresh = <SpeedCam>[];
-      for (final e in els) {
-        if (e is! Map || e['type'] != 'node') continue;
-        final lat = e['lat'];
-        final lon = e['lon'];
-        if (lat is! num || lon is! num) continue;
-        final tags = e['tags'] as Map? ?? const {};
-        fresh.add(SpeedCam(
-          lat: lat.toDouble(),
-          lon: lon.toDouble(),
-          maxspeed: parseMaxspeed(tags),
-        ));
-      }
-      if (fresh.isNotEmpty || _cams.isEmpty) {
-        _cams
-          ..clear()
-          ..addAll(fresh);
-        _minLat = minLat;
-        _maxLat = maxLat;
-        _minLon = minLon;
-        _maxLon = maxLon;
-        _fetchedAt = now;
-        await _save();
-      } else {
-        // Data returned but empty — widen coverage anyway so we don't
-        // re-query the same box every minute (area simply has no cameras).
-        _fetchedAt = now;
-      }
-    } catch (_) {
-      // Offline / rate limited — cached data (if any) keeps working.
-    } finally {
-      _fetching = false;
-    }
-  }
+  /// Those worth an icon on the map right now.
+  List<RouteCam> near(double s) =>
+      [for (final c in cams) if (c.s > s - 40 && c.s < s + 1500) c];
 
-  Future<void> _save() async {
-    try {
-      final f = File(_cachePath());
-      await f.writeAsString(jsonEncode({
-        'ts': _fetchedAt.millisecondsSinceEpoch,
-        'minLat': _minLat,
-        'maxLat': _maxLat,
-        'minLon': _minLon,
-        'maxLon': _maxLon,
-        'cams': [
-          for (final c in _cams)
-            {'lat': c.lat, 'lon': c.lon, 'ms': c.maxspeed},
-        ],
-      }));
-    } catch (_) {}
-  }
-
-  /// Resets the per-camera lifecycle (new route / new pass).
-  void resetAlerts() {
-    _states.clear();
-  }
-
-  /// Finds the most relevant camera ahead and advances its FSM.
-  ///
-  /// [ahead] — remaining route polyline (navigation). [courseDeg] — the
-  /// movement bearing (free browsing). [speedMps] — current speed, scales
-  /// the approach window.
-  CamAlert? feed(
-    double lat,
-    double lon, {
-    List<List<double>>? ahead,
-    double? courseDeg,
-    double speedMps = 0,
-  }) {
-    if (_cams.isEmpty) return null;
-    SpeedCam? best;
-    var bestD = double.infinity;
-    for (final c in _cams) {
-      final d = distanceM(lat, lon, c.lat, c.lon);
-      if (d > 2500) continue; // never care beyond 2.5 km
-      bool isAhead;
-      if (ahead != null && ahead.length >= 2) {
-        // Navigation: the camera must sit ON the remaining road (lateral ≤
-        // 45 m of some segment ahead).
-        final proj = nearestOnPolyline(c.lat, c.lon, ahead);
-        isAhead = proj.distanceM < 45;
-      } else if (courseDeg != null) {
-        // Browsing: within a ±55° cone of the movement direction.
-        final brg = bearingDeg(lat, lon, c.lat, c.lon);
-        var diff = (brg - courseDeg).abs() % 360;
-        if (diff > 180) diff = 360 - diff;
-        isAhead = diff < 55;
-      } else {
-        isAhead = false;
-      }
-      if (!isAhead) continue;
-      if (d < bestD) {
-        bestD = d;
-        best = c;
+  (CamAlert?, CamEvent) feed(double s, double speed, {int? roadLimit}) {
+    RouteCam? next;
+    for (final c in cams) {
+      if (c.s > s - 5) {
+        next = c;
+        break;
       }
     }
-    if (best == null) return null;
-    final st = _states.putIfAbsent(best.key, _CamState.new);
-    // Re-arm a passed camera when we are far beyond it again (loop roads).
-    if (st.phase == CamPhase.close && bestD > 400) st.phase = CamPhase.idle;
-
-    final approach = math.max(450.0, speedMps * 28);
-    var justAnnounced = false;
-    if (st.phase == CamPhase.idle && bestD < approach && bestD > 140) {
-      st.phase = CamPhase.announced;
-      justAnnounced = true;
+    if (next == null) return (null, CamEvent.none);
+    final d = math.max(0.0, next.s - s);
+    final lead = (speed * 24).clamp(350.0, 1100.0);
+    if (next.stage == 0 && d > lead) return (null, CamEvent.none);
+    final limit = next.cam.maxspeed ?? roadLimit;
+    final speeding = limit != null &&
+        next.cam.kind != CamKind.redLight &&
+        speed * 3.6 > limit + 3;
+    var event = CamEvent.none;
+    if (next.stage == 0) {
+      next.stage = 1;
+      _lead = math.max(d, 1);
+      event = CamEvent.ahead;
+    } else if (next.stage == 1 && speeding && d < math.max(150, speed * 9)) {
+      next.stage = 2;
+      event = CamEvent.slowDown;
     }
-    final close = bestD <= 150;
-    if (close && st.phase != CamPhase.close) st.phase = CamPhase.close;
-    return CamAlert(
-      cam: best,
-      distanceM: bestD,
-      justAnnounced: justAnnounced,
-      close: close,
+    return (
+      CamAlert(
+        cam: next.cam,
+        distanceM: d,
+        limit: limit,
+        leadM: _lead,
+        speeding: speeding,
+      ),
+      event,
     );
   }
 }
 
-/// Debug-friendly dump for diagnostics.
-@visibleForTesting
-String camStats(CameraService s) =>
-    'cams=${s.cams.length} covered=${s.hasData}';
+class CameraStore {
+  CameraStore(this._op);
+
+  static const double _cell = 0.25;
+  static const int _maxCells = 160;
+  static const _fresh = Duration(days: 14);
+
+  /// Set by the app before [load].
+  static String? documentsDir;
+
+  final Overpass _op;
+  final Map<String, (DateTime, List<SpeedCam>)> _cells = {};
+
+  File get _file => File(
+      '${documentsDir ?? Directory.systemTemp.path}/navigo_cams2.json');
+
+  Future<void> load() async {
+    try {
+      if (!_file.existsSync()) return;
+      final j = jsonDecode(await _file.readAsString()) as Map<String, dynamic>;
+      for (final e in j.entries) {
+        final v = e.value as Map<String, dynamic>;
+        _cells[e.key] = (
+          DateTime.fromMillisecondsSinceEpoch(v['t'] as int),
+          [
+            for (final c in v['c'] as List)
+              SpeedCam.fromJson(c as Map<String, dynamic>),
+          ],
+        );
+      }
+    } catch (e) {
+      DLog.w('cams', 'cache unreadable $e');
+    }
+  }
+
+  static String _key(double lat, double lon) =>
+      '${(lat / _cell).floor()},${(lon / _cell).floor()}';
+
+  static Set<String> _keysOf(RouteTrack t) => {
+        for (var s = 0.0; s < t.length + 2000; s += 2000)
+          _key(t.pointAt(s)[0], t.pointAt(s)[1]),
+      };
+
+  /// Cameras known in the cells under the route.
+  List<SpeedCam> around(RouteTrack t) => [
+        for (final k in _keysOf(t)) ...?_cells[k]?.$2,
+      ];
+
+  /// Downloads missing or old cells. False when some could not be loaded.
+  Future<bool> ensure(RouteTrack t) async {
+    final now = DateTime.now();
+    final need = [
+      for (final k in _keysOf(t))
+        if (_cells[k] == null || now.difference(_cells[k]!.$1) > _fresh) k,
+    ];
+    if (need.isEmpty) return true;
+    for (var i = 0; i < need.length; i += 12) {
+      final part = need.sublist(i, math.min(i + 12, need.length));
+      final json = await _op.query(_query(part),
+          minGap: const Duration(seconds: 1));
+      if (json == null) return false;
+      final cams = parse(json as Map<String, dynamic>);
+      for (final k in part) {
+        _cells[k] = (
+          now,
+          [for (final c in cams) if (_key(c.lat, c.lon) == k) c],
+        );
+      }
+      DLog.w('cams', 'loaded ${part.length} cells, ${cams.length} cameras');
+    }
+    await _save();
+    return true;
+  }
+
+  static String _query(List<String> keys) {
+    final nodes = StringBuffer(), rels = StringBuffer();
+    for (final k in keys) {
+      final p = k.split(',').map((e) => int.parse(e) * _cell).toList();
+      final box = '(${p[0]},${p[1]},${p[0] + _cell},${p[1] + _cell})';
+      nodes.write('node["highway"="speed_camera"]$box;');
+      rels.write('relation["type"="enforcement"]$box;');
+    }
+    return '[out:json][timeout:25];($rels)->.r;($nodes node(r.r);)->.n;'
+        '.r out body;.n out body qt;';
+  }
+
+  static List<SpeedCam> parse(Map<String, dynamic> json) {
+    final nodes = <int, Map>{};
+    final rels = <Map>[];
+    for (final e in json['elements'] as List? ?? const []) {
+      if (e is! Map) continue;
+      if (e['type'] == 'node') nodes[(e['id'] as num).toInt()] = e;
+      if (e['type'] == 'relation') rels.add(e);
+    }
+    final out = <SpeedCam>[];
+    final covered = <int>{};
+    for (final r in rels) {
+      final tags = r['tags'] as Map? ?? const {};
+      final kind = switch (tags['enforcement']) {
+        'maxspeed' => CamKind.speed,
+        'average_speed' => CamKind.average,
+        'traffic_signals' => CamKind.redLight,
+        _ => null,
+      };
+      if (kind == null) continue;
+      Map? from, to;
+      final devices = <int>[];
+      for (final m in r['members'] as List? ?? const []) {
+        if (m is! Map || m['type'] != 'node') continue;
+        final id = (m['ref'] as num).toInt();
+        switch (m['role']) {
+          case 'device':
+            devices.add(id);
+          case 'from':
+            from = nodes[id];
+          case 'to':
+            to = nodes[id];
+        }
+      }
+      for (final id in devices) {
+        final d = nodes[id];
+        if (d == null) continue;
+        final dt = d['tags'] as Map? ?? const {};
+        final lat = (d['lat'] as num).toDouble();
+        final lon = (d['lon'] as num).toDouble();
+        final end = to ?? d;
+        double? course;
+        if (from != null &&
+            distanceM((from['lat'] as num).toDouble(),
+                    (from['lon'] as num).toDouble(), lat, lon) >
+                15) {
+          course = bearingDeg(
+            (from['lat'] as num).toDouble(),
+            (from['lon'] as num).toDouble(),
+            (end['lat'] as num).toDouble(),
+            (end['lon'] as num).toDouble(),
+          );
+        }
+        covered.add(id);
+        out.add(SpeedCam(
+          lat: lat,
+          lon: lon,
+          kind: kind,
+          maxspeed: parseMaxspeed(tags) ?? parseMaxspeed(dt),
+          course: course,
+        ));
+      }
+    }
+    nodes.forEach((id, n) {
+      final tags = n['tags'] as Map?;
+      if (tags?['highway'] != 'speed_camera' || covered.contains(id)) return;
+      final dir = tags!['camera:direction'] ?? tags['direction'];
+      out.add(SpeedCam(
+        lat: (n['lat'] as num).toDouble(),
+        lon: (n['lon'] as num).toDouble(),
+        maxspeed: parseMaxspeed(tags),
+        axis: dir is String ? _bearing(dir) : null,
+      ));
+    });
+    return out;
+  }
+
+  static double? _bearing(String v) {
+    final n = double.tryParse(v);
+    if (n != null) return n % 360;
+    const names = [
+      'N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', //
+      'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW',
+    ];
+    final i = names.indexOf(v.toUpperCase());
+    return i < 0 ? null : i * 22.5;
+  }
+
+  Future<void> _save() async {
+    if (_cells.length > _maxCells) {
+      final old = _cells.keys.toList()
+        ..sort((a, b) => _cells[a]!.$1.compareTo(_cells[b]!.$1));
+      old.take(_cells.length - _maxCells).forEach(_cells.remove);
+    }
+    try {
+      await _file.writeAsString(jsonEncode({
+        for (final e in _cells.entries)
+          e.key: {
+            't': e.value.$1.millisecondsSinceEpoch,
+            'c': [for (final c in e.value.$2) c.toJson()],
+          },
+      }));
+    } catch (e) {
+      DLog.w('cams', 'cache not saved $e');
+    }
+  }
+}

@@ -1,39 +1,32 @@
-/// Voice guidance (TTS) wrapper with graceful degradation.
+/// Spoken guidance: the system engine or a downloaded offline voice.
 ///
-/// v6.2 HARDENING («Голосовые подсказки не работают исправь както?»):
-///  • the engine is initialized STEP-BY-STEP — one failing setter no longer
-///    kills the whole voice («_ok=false» forever);
-///  • languages are tried as full BCP-47 codes first (ru-RU, fr-FR, es-ES,
-///    de-DE, en-US), then bare codes — several engines answer only to the
-///    full form;
-///  • the manifest now declares the TTS_SERVICE <queries> intent (the REAL
-///    root cause: on Android 11+ TextToSpeech could not even bind to the
-///    engine app because of package visibility — this wrapper never stood
-///    a chance);
-///  • an [enabled] gate wires the sound button + settings switch to the
-///    actual speaker (the toggle used to change a flag nobody read).
-///
-/// v6.8 OFFLINE VOICE («хочу чтобы для всех подошло», microG included): the
-/// system engine is now only one of two speakers. When the user has downloaded
-/// a Piper voice for the interface language it speaks, so a phone without
-/// Google speech services still hears the turns. [mode] rules: `auto` prefers
-/// the offline voice whenever one is installed, `system` / `offline` force it.
+/// Prompts wait for each other in a short queue, so a camera warning never
+/// cuts a turn in half; only a turn that is due right now may interrupt.
 library;
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 
+import '../core/dlog.dart';
 import '../core/strings.dart';
 import '../voice/piper_tts.dart';
 import '../voice/voice_packs.dart';
-import 'maneuver_text.dart';
-import 'nav_session.dart';
+
+/// Higher values go first; [now] also interrupts.
+enum VoiceLevel { info, camera, ahead, now }
+
+class _Line {
+  _Line(this.text, this.level, this.until);
+  final String text;
+  final VoiceLevel level;
+  final DateTime until;
+}
 
 class NavVoice {
   NavVoice();
 
-  /// v6.2: the live instance (created in the HomeScreen boot) — the
-  /// settings «Проверить голос» row speaks through it.
   static NavVoice? I;
 
   final FlutterTts _tts = FlutterTts();
@@ -98,10 +91,9 @@ class NavVoice {
       try {
         await _tts.setPitch(1.0);
       } catch (_) {}
-      // Fire-and-forget speaking (the default) — announcements must never
-      // block the navigation loop.
       try {
-        await _tts.awaitSpeakCompletion(false);
+        await _tts.awaitSpeakCompletion(true);
+        await _tts.setAudioAttributesForNavigation();
       } catch (_) {}
       _ok = true;
     } catch (_) {
@@ -169,9 +161,6 @@ class NavVoice {
     }
   }
 
-  /// v6.2: the test utterance ignores the mute gate on purpose — the user
-  /// pressed «Проверить голос» to hear something, and the switch being off
-  /// used to make the button silently do nothing.
   Future<void> test() async {
     final was = enabled;
     enabled = true;
@@ -182,35 +171,84 @@ class NavVoice {
     }
   }
 
-  Future<void> speak(String text) async {
-    if (!enabled || text.isEmpty) return;
-    if (_pack != null && !_offlineOk) {
-      // The first prompt after a cold start may catch the voice mid-load.
-      await _loading;
+  final List<_Line> _queue = [];
+  _Line? _current;
+  Completer<void>? _cut;
+
+  /// Queues a prompt. One that waits longer than [ttl] is dropped as stale.
+  Future<void> speak(
+    String text, {
+    VoiceLevel level = VoiceLevel.info,
+    Duration ttl = const Duration(seconds: 7),
+  }) async {
+    if (text.isEmpty) return;
+    if (!enabled) {
+      DLog.w('voice', 'muted ${level.name}');
+      return;
     }
+    if (_queue.any((l) => l.text == text) || _current?.text == text) return;
+    if (level == VoiceLevel.now) {
+      _queue.removeWhere((l) => l.level != VoiceLevel.camera);
+      if (_current != null && _current!.level != VoiceLevel.now) {
+        await _stopCurrent();
+      }
+    }
+    final at = _queue.indexWhere((l) => l.level.index < level.index);
+    _queue.insert(at < 0 ? _queue.length : at,
+        _Line(text, level, DateTime.now().add(ttl)));
+    if (_current == null) await _drain();
+  }
+
+  /// Silence now, and forget what was waiting.
+  Future<void> hush() async {
+    _queue.clear();
+    await _stopCurrent();
+  }
+
+  Future<void> _stopCurrent() async {
+    if (_current == null) return;
+    final cut = _cut;
+    if (cut != null && !cut.isCompleted) cut.complete();
+    try {
+      _offlineOk ? await PiperTts.I.stop() : await _tts.stop();
+    } catch (_) {}
+  }
+
+  Future<void> _drain() async {
+    while (_queue.isNotEmpty) {
+      final line = _queue.removeAt(0);
+      if (!enabled || DateTime.now().isAfter(line.until)) continue;
+      _current = line;
+      final cut = _cut = Completer<void>();
+      final t = Stopwatch()..start();
+      try {
+        await Future.any([
+          _say(line.text, cut),
+          cut.future,
+          Future<void>.delayed(const Duration(seconds: 25)),
+        ]);
+      } catch (e) {
+        DLog.w('voice', 'failed: $e');
+      } finally {
+        _current = null;
+      }
+      DLog.w('voice', '$engineLabel ${line.level.name} '
+          '${t.elapsedMilliseconds}ms${cut.isCompleted ? ' cut' : ''}');
+    }
+  }
+
+  Future<void> _say(String text, Completer<void> cut) async {
+    // The first prompt after a cold start may catch the voice mid-load.
+    if (_pack != null && !_offlineOk) await _loading;
+    if (cut.isCompleted) return;
     if (_offlineOk) {
-      await PiperTts.I.say(text);
+      await PiperTts.I.say(text, cancelled: () => cut.isCompleted);
       return;
     }
     if (!_ok) return;
     try {
-      await _tts.speak(text);
-      // No stop() before speak(): on several engines the stop() → speak()
-      // pair issued back-to-back swallows the utterance. flutter_tts
-      // interrupts the previous queue by itself when speak() is called.
+      await _tts.speak(text, focus: true);
     } catch (_) {}
-  }
-
-  /// Builds a localized sentence for an OSRM maneuver key. v5.9: the word
-  /// mapping itself lives in [maneuverTitle] — the HUD sheet speaks the
-  /// same language the TTS does.
-  String localize(String maneuverKey, String street) {
-    final core = maneuverTitle(maneuverKey);
-    return NavSession.sentence(
-      maneuverText: core,
-      street: street,
-      onWord: S.of('on'),
-    );
   }
 
   Future<void> shutdown() async {

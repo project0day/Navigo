@@ -18,6 +18,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 import 'package:path_provider/path_provider.dart';
 
+import '../core/dlog.dart';
 import 'voice_packs.dart';
 
 /// Sent to the worker: `load` builds the engine, `say` renders one sentence,
@@ -191,9 +192,25 @@ class PiperTts {
     return false;
   }
 
-  /// Renders [text] and plays it, interrupting whatever is still sounding —
-  /// the same cut-in behaviour the system engine gives navigation prompts.
-  Future<void> say(String text) async {
+  bool _ducks = false;
+
+  /// Music gets quieter while a prompt plays instead of stopping.
+  Future<void> _duckOthers() async {
+    if (_ducks) return;
+    _ducks = true;
+    try {
+      await _player.setAudioContext(AudioContext(
+        android: const AudioContextAndroid(
+          contentType: AndroidContentType.speech,
+          usageType: AndroidUsageType.assistanceNavigationGuidance,
+          audioFocus: AndroidAudioFocus.gainTransientMayDuck,
+        ),
+      ));
+    } catch (_) {}
+  }
+
+  /// Renders [text], plays it and returns when it has been heard.
+  Future<void> say(String text, {bool Function()? cancelled}) async {
     if (text.trim().isEmpty || _loaded == null) return;
     final dir = await _outDir();
     final path = '${dir.path}/s${++_slot}.wav';
@@ -204,21 +221,42 @@ class PiperTts {
     }, timeout: const Duration(seconds: 90));
     if (res['ok'] != true) {
       lastError = '${res['err']}';
+      DLog.w('voice', 'synthesis failed: $lastError');
       return;
     }
     lastError = '';
     final old = _wavPath;
+    final heard = Completer<void>();
+    StreamSubscription<void>? end;
+    void finish() {
+      if (!heard.isCompleted) heard.complete();
+    }
+
     try {
+      await _duckOthers();
       await _player.stop();
+      if (cancelled?.call() ?? false) {
+        await File(path).delete();
+        return;
+      }
+      end = _player.onPlayerComplete
+          .listen((_) => finish(), onError: (Object _) => finish());
       await _player.play(DeviceFileSource(path));
       _wavPath = path;
     } catch (e) {
       lastError = '$e';
+      DLog.w('voice', 'play failed: $e');
+      finish();
     }
     if (old != null && old != path) {
       final f = File(old);
-      if (await f.exists()) await f.delete();
+      try {
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
     }
+    await Future.any(
+        [heard.future, Future<void>.delayed(const Duration(seconds: 20))]);
+    await end?.cancel();
   }
 
   Future<void> stop() async {

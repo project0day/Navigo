@@ -1,18 +1,3 @@
-/// v6.8: free on-device voices («Добавь оффлайн озвучку … чтобы для всех
-/// подошло!»).
-///
-/// The phone's system TTS is missing on devices without Google speech services
-/// (microG) and answers with silence on others, so the app carries its own
-/// neural speech: sherpa-onnx runs a Piper VITS model entirely offline. Only
-/// the inference engine ships in the APK — each voice (~63 MB) is a download
-/// the user starts on purpose, one per language.
-///
-/// Where things live (all under the app's own support directory):
-///   navigo-tts/espeak-ng-data/**   phonemizer tables, unpacked from assets
-///   navigo-tts/espeak-ng-data/ru_dict  the per-language spelling rules,
-///                                      downloaded with the voice (shared dir,
-///                                      because espeak-ng looks there)
-///   navigo-tts/<pack id>/model.onnx + tokens.txt
 library;
 
 import 'dart:async';
@@ -380,7 +365,7 @@ class VoicePackStore extends ChangeNotifier {
         await sink.close();
       }
       if (f.bytes > 0 && await tmp.length() != f.bytes) {
-        throw HttpException('обрезан ${f.remote}');
+        throw HttpException('incomplete ${f.remote}');
       }
       if (await file.exists()) await file.delete();
       await tmp.rename(file.path);
@@ -413,7 +398,6 @@ class VoicePackStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Bytes the installed packs actually take (for the «занимает» line).
   Future<int> usedBytes() async {
     final root = await _rootDir();
     var sum = 0;

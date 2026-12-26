@@ -1,13 +1,3 @@
-/// Road incidents along the route (v5.5) — the user asked for «аварии,
-/// работы, закрытые дороги» on the route screen.
-///
-/// Honest data contract: there is NO free real-time accident feed. What
-/// OpenStreetMap DOES carry is mapped roadworks (`highway=construction`)
-/// and physical closures (`barrier=block`). This service asks the public
-/// Overpass API for those features inside the route's bbox and returns
-/// amber warning points drawn on the map; the preview card shows the count.
-/// The lookup is best-effort (9 s timeout) and NEVER blocks the route
-/// itself — a failure just means no badges.
 library;
 
 import 'dart:async';
@@ -53,10 +43,9 @@ class IncidentService {
     // Ways: mapped construction zones (center point). Nodes: physical
     // road blocks (bollards/blocks that close a road for cars).
     final query =
-        '[out:json][timeout:8];('
-        'way["highway"="construction"]($bbox);'
-        'node["barrier"="block"]($bbox);'
-        ');out center 60;';
+        '[out:json][timeout:8];'
+        'way["highway"="construction"]["construction"!~"footway|cycleway|path|steps|pedestrian|track|service"]($bbox);'
+        'out geom 200;';
 
     for (final ep in _endpoints) {
       try {
@@ -76,41 +65,37 @@ class IncidentService {
         final out = <RoadIncident>[];
         for (final e in els) {
           final el = e as Map<String, dynamic>;
-          final lat = (el['lat'] ?? (el['center'] ?? const {})['lat'])
-              as num?;
-          final lon = (el['lon'] ?? (el['center'] ?? const {})['lon'])
-              as num?;
-          if (lat == null || lon == null) continue;
+          final geom = (el['geometry'] as List? ?? const []);
           final tags = (el['tags'] ?? const {}) as Map<String, dynamic>;
-          final isConstruction = tags['highway'] == 'construction';
-          final name = (tags['name'] ?? tags['construction'] ?? '') as String;
-          out.add(
-            RoadIncident(
-              lat.toDouble(),
-              lon.toDouble(),
-              isConstruction
-                  ? (name.isEmpty
-                      ? 'Дорожные работы'
-                      : 'Дорожные работы · $name')
-                  : 'Перекрытие дороги',
-            ),
-          );
+          final name = (tags['name'] ?? '') as String;
+          var onRoute = 0;
+          (double, double)? hit;
+          for (final g in geom) {
+            final lat = (g['lat'] as num?)?.toDouble();
+            final lon = (g['lon'] as num?)?.toDouble();
+            if (lat == null || lon == null) continue;
+            if (nearestOnPolyline(lat, lon, line).distanceM < 18) {
+              onRoute++;
+              hit ??= (lat, lon);
+            }
+          }
+          if (hit == null || (geom.length > 2 && onRoute < 2)) continue;
+          out.add(RoadIncident(hit.$1, hit.$2, name));
         }
         return _dedup(out);
       } catch (_) {
-        continue; // next endpoint / silent give-up
+        continue;
       }
     }
     return const [];
   }
 
-  /// Points closer than 80 m are the same workzone.
   static List<RoadIncident> _dedup(List<RoadIncident> raw) {
     final out = <RoadIncident>[];
     for (final i in raw) {
       final dup = out.any((o) => distanceM(o.lat, o.lon, i.lat, i.lon) < 80);
       if (!dup) out.add(i);
     }
-    return out.take(40).toList();
+    return out.take(15).toList();
   }
 }

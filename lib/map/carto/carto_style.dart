@@ -1,0 +1,780 @@
+/// Navigo cartography: one clean vector style (OpenMapTiles schema, keyless
+/// OpenFreeMap tiles) built in code for the Onyx (dark) and Atlas (light)
+/// themes.
+///
+/// POIs come in class tiers: large venues at z14, everyday places at z15,
+/// food and money at z16, the rest at z17. Layer order sets priority.
+/// A POI is drawn as chip + label or not at all.
+library;
+
+import 'dart:convert';
+
+import 'carto_palette.dart';
+
+const String kCartoTiles = 'https://tiles.openfreemap.org/planet';
+const String kCartoGlyphs =
+    'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+const String kCartoAttribution =
+    '© OpenStreetMap contributors · © OpenFreeMap';
+
+/// GeoJSON source fed by the app with transliterated place names.
+const String kPlaceTrSource = 'carto-place-tr';
+
+/// Languages whose missing place names are transliterated on device.
+const Set<String> kTranslitLangs = {'ru'};
+
+/// Place classes covered by transliteration.
+const List<String> kTranslitClasses = [
+  'town', 'village', 'hamlet', 'suburb', 'quarter', 'neighbourhood',
+];
+
+/// Tap hit-test targets (top priority first).
+/// Chip bitmaps are drawn edge to edge (poi_chips.dart); this scale gives a
+/// ~21 dp disc on screen.
+const double kChipIconSize = 0.32;
+
+const List<String> kCartoPoiLayers = [
+  'poi-airport',
+  'poi-station',
+  'poi-subway',
+  'poi-landmark',
+  'poi-major',
+  'poi-regular',
+  'poi-minor',
+  'poi-stop',
+  'poi-tram',
+  'place-city',
+  'place-town',
+  'place-village',
+  'place-suburb',
+];
+
+/// POI classes never drawn.
+const List<String> _hiddenClasses = [
+  'entrance', 'aerialway', 'gate', 'lift_gate', 'bollard', 'cycle_barrier',
+  'bicycle_parking', 'motorcycle_parking', 'recycling', 'waste_basket',
+  'drinking_water', 'swimming_pool', 'sally_port', 'shelter', 'multi',
+  'basin', 'brownfield', 'atm', 'bench', 'vending_machine',
+];
+
+/// POI subclasses never drawn (clutter).
+const List<String> _hiddenSubclasses = [
+  'atm',
+  'post_box',
+  'parking_space',
+  'parking_entrance',
+  'swimming_pool',
+  'swimming_area',
+  'vending_machine',
+  'bench',
+  'waste_basket',
+  'bicycle_parking',
+];
+
+/// Tier 1 (z13): large venues by class or subclass.
+const List<String> _tier1 = [
+  'stadium', 'museum', 'attraction', 'castle', 'monument', 'zoo',
+  'hospital', 'university', 'mall', 'department_store', 'supermarket',
+  'marketplace', 'theatre', 'cinema', 'aquarium', 'theme_park', 'golf',
+  'golf_course', 'racetrack', 'college', 'sports_centre',
+];
+
+/// Tier 2 (z14.5): notable everyday places.
+const List<String> _tier2 = [
+  'lodging', 'hotel', 'library', 'town_hall', 'place_of_worship',
+  'park', 'garden', 'post', 'police', 'fire_station', 'arts_centre',
+  'art_gallery', 'fuel', 'parking', 'pharmacy', 'school', 'courthouse',
+  'embassy', 'swimming', 'camp_site',
+];
+
+/// Tier 3 (z16): food, drink and money.
+const List<String> _tier3 = [
+  'restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'pub', 'ice_cream',
+  'bakery', 'bank', 'doctors', 'dentist', 'clinic', 'cosmetics',
+  'electronics', 'books', 'convenience', 'grocery',
+];
+
+const List<String> _transitClasses = ['bus', 'tram', 'railway', 'ferry_terminal'];
+
+/// OpenMapTiles poi class -> chip image (registered by poi_chips.dart).
+const Map<String, List<String>> _chipClasses = {
+  'a-food': ['restaurant', 'fast_food', 'food_court', 'bakery'],
+  'a-cafe': ['cafe', 'ice_cream'],
+  'a-bar': ['bar', 'pub', 'beer', 'biergarten', 'nightclub'],
+  'a-shop': [
+    'grocery', 'supermarket', 'convenience', 'marketplace', 'mall',
+    'department_store', 'clothing_store', 'hairdresser', 'beauty', 'chemist',
+    'shop', 'shoes', 'shoe', 'jewelry', 'books', 'florist', 'laundry',
+    'optician', 'outdoor', 'toys', 'mobile_phone', 'computer', 'electronics',
+    'butcher', 'alcohol_shop', 'wine', 'kiosk', 'variety_store', 'pet',
+    'gift', 'furniture', 'hardware', 'music', 'art', 'stationery',
+  ],
+  'a-health': [
+    'pharmacy', 'hospital', 'clinic', 'doctors', 'dentist', 'veterinary',
+  ],
+  'a-bank': ['bank', 'bureau_de_change'],
+  'a-post': ['post', 'post_office'],
+  'a-civic': ['police', 'fire_station', 'town_hall', 'courthouse', 'embassy'],
+  'a-office': ['office'],
+  'a-school': ['school', 'college', 'university', 'kindergarten'],
+  'a-book': ['library'],
+  'a-star': [
+    'museum', 'theatre', 'cinema', 'arts_centre', 'art_gallery', 'gallery',
+    'monument', 'memorial', 'castle', 'attraction', 'viewpoint',
+    'theme_park', 'zoo', 'aquarium',
+  ],
+  'a-hotel': ['lodging', 'hotel', 'hostel', 'motel', 'guest_house'],
+  'a-parking': ['parking'],
+  'a-fuel': ['fuel', 'charging_station', 'car', 'car_repair', 'car_rental'],
+  'a-worship': ['place_of_worship'],
+  'a-sport': [
+    'stadium', 'sports', 'sports_centre', 'pitch', 'golf', 'ice_rink',
+    'fitness', 'swimming',
+  ],
+  'a-camp': ['campsite', 'picnic_site'],
+  'a-park': ['park', 'garden', 'playground', 'dog_park', 'nature_reserve'],
+  'a-info': ['information', 'toilets'],
+  'a-bus': ['bus', 'tram'],
+  'a-train': ['railway'],
+  'a-ferry': ['ferry_terminal', 'harbor'],
+};
+
+/// Esri World Imagery: the satellite base.
+const Map<String, dynamic> _esriSource = {
+  'type': 'raster',
+  'tiles': [
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  ],
+  'tileSize': 256,
+  'maxzoom': 19,
+  'attribution': 'Esri, Maxar, Earthstar Geographics',
+};
+
+/// Road lines kept (faint) over satellite imagery.
+const Set<String> _satRoads = {
+  'road-motorway', 'road-trunk', 'road-primary', 'road-secondary',
+  'boundary-country',
+};
+
+/// Builds the style document for [dark] / light in [lang] (ISO 639-1).
+/// [satellite] draws imagery with the dark label set on top.
+String buildCartoStyle({
+  required bool dark,
+  String lang = 'en',
+  bool satellite = false,
+}) {
+  if (satellite) dark = true;
+  final p = dark ? CartoPalette.night : CartoPalette.day;
+  final layers = <Map<String, dynamic>>[
+    if (satellite) ...[
+      {
+        'id': 'background',
+        'type': 'background',
+        'paint': {'background-color': '#0B0F14'},
+      },
+      {'id': 'satellite', 'type': 'raster', 'source': 'esri', 'paint': {}},
+    ],
+  ];
+
+  void add(
+    String id,
+    String type, {
+    String? sourceLayer,
+    String source = 'openmaptiles',
+    double? minzoom,
+    double? maxzoom,
+    List<dynamic>? filter,
+    Map<String, dynamic>? layout,
+    Map<String, dynamic> paint = const {},
+  }) {
+    if (satellite) {
+      if (type == 'fill' || type == 'fill-extrusion' || type == 'background') {
+        return;
+      }
+      if (type == 'line') {
+        if (!_satRoads.contains(id)) return;
+        paint = {...paint, 'line-opacity': 0.55};
+      }
+    }
+    layers.add({
+      'id': id,
+      'type': type,
+      if (type != 'background') 'source': source,
+      if (sourceLayer != null) 'source-layer': sourceLayer,
+      if (minzoom != null) 'minzoom': minzoom,
+      if (maxzoom != null) 'maxzoom': maxzoom,
+      if (filter != null) 'filter': filter,
+      if (layout != null) 'layout': layout,
+      'paint': paint,
+    });
+  }
+
+  List<dynamic> zoom(List<Object> stops) => [
+    'interpolate',
+    ['linear'],
+    ['zoom'],
+    ...stops,
+  ];
+  List<dynamic> expZoom(List<Object> stops) => [
+    'interpolate',
+    ['exponential', 1.5],
+    ['zoom'],
+    ...stops,
+  ];
+  List<dynamic> cls(List<String> v) => [
+    'in',
+    ['get', 'class'],
+    ['literal', v],
+  ];
+  List<dynamic> notIn(String key, List<String> v) => [
+    '!',
+    ['in', ['get', key], ['literal', v]],
+  ];
+  final name = [
+    'coalesce',
+    ['get', 'name:$lang'],
+    ['get', 'name:latin'],
+    ['get', 'name'],
+  ];
+  const regular = ['literal', ['Noto Sans Regular']];
+  const bold = ['literal', ['Noto Sans Bold']];
+
+  // ── Land ──────────────────────────────────────────────────────────────
+  add('background', 'background', paint: {'background-color': p.land});
+  add(
+    'landcover-wood',
+    'fill',
+    sourceLayer: 'landcover',
+    filter: cls(['wood', 'forest']),
+    paint: {'fill-color': p.wood, 'fill-antialias': false},
+  );
+  add(
+    'landcover-grass',
+    'fill',
+    sourceLayer: 'landcover',
+    minzoom: 8,
+    filter: cls(['grass', 'farmland', 'wetland']),
+    paint: {'fill-color': p.grass, 'fill-antialias': false},
+  );
+  add(
+    'landcover-sand-ice',
+    'fill',
+    sourceLayer: 'landcover',
+    filter: cls(['sand', 'ice']),
+    paint: {'fill-color': p.sand},
+  );
+  add(
+    'landuse',
+    'fill',
+    sourceLayer: 'landuse',
+    minzoom: 9,
+    filter: cls([
+      'residential', 'suburb', 'quarter', 'neighbourhood', 'commercial',
+      'retail', 'industrial', 'railway', 'hospital', 'school', 'college',
+      'university', 'cemetery', 'stadium', 'pitch', 'military',
+    ]),
+    paint: {
+      'fill-color': zoom([
+        12,
+        p.landuse(highZoom: false),
+        17,
+        p.landuse(highZoom: true),
+      ]),
+    },
+  );
+  add(
+    'park',
+    'fill',
+    sourceLayer: 'park',
+    filter: cls(['national_park', 'nature_reserve']),
+    paint: {'fill-color': p.park},
+  );
+  add(
+    'landuse-green',
+    'fill',
+    sourceLayer: 'landuse',
+    minzoom: 11,
+    filter: cls(['park', 'garden', 'playground', 'grass', 'recreation_ground']),
+    paint: {'fill-color': p.park},
+  );
+
+  // ── Water ─────────────────────────────────────────────────────────────
+  add(
+    'waterway',
+    'line',
+    sourceLayer: 'waterway',
+    minzoom: 8,
+    filter: notIn('brunnel', ['tunnel']),
+    layout: {'line-cap': 'round', 'line-join': 'round'},
+    paint: {
+      'line-color': p.water,
+      'line-width': expZoom([8, 0.6, 12, 1.4, 16, 3.5, 19, 8]),
+    },
+  );
+  add('water', 'fill', sourceLayer: 'water', paint: {'fill-color': p.water});
+
+  // ── Aeroways ──────────────────────────────────────────────────────────
+  add(
+    'aeroway-area',
+    'fill',
+    sourceLayer: 'aeroway',
+    minzoom: 11,
+    filter: [
+      '==',
+      ['geometry-type'],
+      'Polygon',
+    ],
+    paint: {'fill-color': p.aeroway},
+  );
+  add(
+    'aeroway-line',
+    'line',
+    sourceLayer: 'aeroway',
+    minzoom: 11,
+    filter: cls(['runway', 'taxiway']),
+    paint: {
+      'line-color': p.aeroway,
+      'line-width': expZoom([11, 2, 14, 8, 17, 30]),
+    },
+  );
+
+  // ── Buildings ─────────────────────────────────────────────────────────
+  add(
+    'building',
+    'fill',
+    sourceLayer: 'building',
+    minzoom: 14,
+    paint: {
+      'fill-color': p.building,
+      'fill-outline-color': p.buildingOutline,
+      'fill-opacity': zoom([14, 0, 14.6, 1]),
+    },
+  );
+  add(
+    'building-3d',
+    'fill-extrusion',
+    sourceLayer: 'building',
+    minzoom: 15,
+    layout: {'visibility': 'none'},
+    paint: {
+      'fill-extrusion-color': p.building3d,
+      'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+      'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+      'fill-extrusion-opacity': 0.9,
+    },
+  );
+
+  // ── Roads ─────────────────────────────────────────────────────────────
+  final notTunnel = notIn('brunnel', ['tunnel']);
+  final roads = <({
+    String id,
+    List<String> classes,
+    Object color,
+    List<double> widths,
+    double minzoom,
+    List<double>? dash,
+    String? casing,
+  })>[
+    (id: 'road-path', classes: ['path', 'track'], color: p.path,
+        widths: [14, 0.6, 18, 1.6], minzoom: 14, dash: [2, 2], casing: null),
+    (id: 'rail', classes: ['rail', 'transit'], color: p.rail,
+        widths: [10, 0.5, 14, 1, 18, 2], minzoom: 10, dash: null, casing: null),
+    (id: 'road-service', classes: ['service'], color: p.minor,
+        widths: [14, 0.6, 18, 4], minzoom: 14, dash: null, casing: p.casing),
+    (id: 'road-minor', classes: ['minor'], color: p.minor,
+        widths: [12, 0.4, 14, 1.2, 18, 8], minzoom: 12, dash: null,
+        casing: p.casing),
+    (id: 'road-tertiary', classes: ['tertiary'], color: p.minor,
+        widths: [10, 0.4, 14, 1.8, 18, 10], minzoom: 10, dash: null,
+        casing: p.casing),
+    (id: 'road-secondary', classes: ['secondary'], color: p.secondary,
+        widths: [8, 0.4, 12, 1, 14, 2.2, 18, 12], minzoom: 8, dash: null,
+        casing: p.casing),
+    (id: 'road-primary', classes: ['primary'], color: p.primary,
+        widths: [7, 0.4, 12, 1.4, 14, 2.6, 18, 14], minzoom: 7, dash: null,
+        casing: p.casing),
+    (id: 'road-trunk', classes: ['trunk'], color: p.trunk,
+        widths: [5, 0.4, 10, 1.2, 14, 3, 18, 16], minzoom: 5, dash: null,
+        casing: p.motorwayCasing),
+    (id: 'road-motorway', classes: ['motorway'], color: p.motorway,
+        widths: [4, 0.4, 8, 0.9, 12, 2, 14, 3.4, 18, 18], minzoom: 4,
+        dash: null, casing: p.motorwayCasing),
+  ];
+
+  void roadLayer(
+    String id,
+    List<String> classes,
+    Object color,
+    List<double> widths,
+    double minzoom,
+    List<double>? dash,
+  ) {
+    add(
+      id,
+      'line',
+      sourceLayer: 'transportation',
+      minzoom: minzoom,
+      filter: ['all', cls(classes), notTunnel],
+      layout: {
+        'line-cap': dash == null ? 'round' : 'butt',
+        'line-join': 'round',
+      },
+      paint: {
+        'line-color': color,
+        'line-width': expZoom(widths),
+        if (dash != null) 'line-dasharray': ['literal', dash],
+      },
+    );
+  }
+
+  for (final r in roads) {
+    final c = r.casing;
+    if (c == null) continue;
+    final w = [
+      for (var i = 0; i < r.widths.length; i++)
+        i.isEven ? r.widths[i] : r.widths[i] + (r.widths[i] < 1 ? 0.6 : 1.6),
+    ];
+    roadLayer('${r.id}-casing', r.classes, c, w, r.minzoom, null);
+  }
+  for (final r in roads) {
+    roadLayer(r.id, r.classes, r.color, r.widths, r.minzoom, r.dash);
+  }
+
+  // ── Boundaries ────────────────────────────────────────────────────────
+  add(
+    'boundary-country',
+    'line',
+    sourceLayer: 'boundary',
+    filter: [
+      'all',
+      ['==', ['get', 'admin_level'], 2],
+      ['!=', ['get', 'maritime'], 1],
+    ],
+    paint: {
+      'line-color': p.boundary,
+      'line-width': zoom([3, 0.6, 10, 1.6]),
+      'line-dasharray': ['literal', [3, 2]],
+    },
+  );
+
+  // ── Labels: streets ───────────────────────────────────────────────────
+  add(
+    'road-label',
+    'symbol',
+    sourceLayer: 'transportation_name',
+    minzoom: 15,
+    filter: cls(['primary', 'secondary', 'tertiary', 'minor', 'trunk']),
+    layout: {
+      'symbol-placement': 'line',
+      'text-field': name,
+      'text-font': regular,
+      'text-size': zoom([15, 10, 18, 12.5]),
+      'text-letter-spacing': 0.06,
+      if (dark) 'text-transform': 'uppercase',
+      'text-max-angle': 30,
+      'symbol-spacing': 320,
+    },
+    paint: {
+      'text-color': p.roadLabel,
+      'text-halo-color': p.halo,
+      'text-halo-width': 1.4,
+    },
+  );
+  add(
+    'road-shield',
+    'symbol',
+    sourceLayer: 'transportation_name',
+    minzoom: 8,
+    filter: [
+      'all',
+      cls(['motorway', 'trunk']),
+      ['has', 'ref'],
+      ['<=', ['length', ['coalesce', ['get', 'ref'], '']], 6],
+    ],
+    layout: {
+      'symbol-placement': 'line',
+      'symbol-spacing': 500,
+      'text-field': ['get', 'ref'],
+      'text-font': bold,
+      'text-size': 10,
+      'text-rotation-alignment': 'viewport',
+      'text-padding': 30,
+    },
+    paint: {
+      'text-color': p.shieldText,
+      'text-halo-color': ['match', ['get', 'network'], 'e-road', '#1E8A6E', p.shield],
+      'text-halo-width': 3,
+    },
+  );
+
+  // ── POIs ──────────────────────────────────────────────────────────────
+  final chipImage = <dynamic>['match', ['get', 'class']];
+  final chipText = <dynamic>['match', ['get', 'class']];
+  final seen = <String>{};
+  _chipClasses.forEach((chip, classes) {
+    final fresh = classes.where(seen.add).toList();
+    if (fresh.isEmpty) return;
+    chipImage..add(fresh)..add(chip);
+    chipText..add(fresh)..add(p.chipText(chip));
+  });
+  chipImage.add('a-poi');
+  chipText.add(p.chipText('a-poi'));
+
+  final visible = [
+    'all',
+    ['has', 'name'],
+    notIn('class', _hiddenClasses),
+    notIn('subclass', _hiddenSubclasses),
+  ];
+
+  void poi(String id, double minzoom, List<dynamic> filter, {
+    double padding = 6,
+  }) {
+    add(
+      id,
+      'symbol',
+      sourceLayer: 'poi',
+      minzoom: minzoom,
+      filter: [...visible, filter],
+      layout: {
+        'icon-image': chipImage,
+        'icon-size': kChipIconSize,
+        'icon-padding': padding,
+        'text-field': name,
+        'text-font': bold,
+        'text-size': 12,
+        'text-anchor': 'left',
+        'text-justify': 'left',
+        'text-offset': ['literal', [1.2, 0]],
+        'text-max-width': 8,
+        'text-line-height': 1.05,
+        'text-padding': 2,
+        'text-optional': false,
+      },
+      paint: {
+        'text-color': chipText,
+        'text-halo-color': p.halo,
+        'text-halo-width': 1.6,
+        'text-halo-blur': 0.3,
+      },
+    );
+  }
+
+  final notTransit = notIn('class', _transitClasses);
+  List<dynamic> tier(List<String> v) => [
+    'any',
+    ['in', ['get', 'class'], ['literal', v]],
+    ['in', ['get', 'subclass'], ['literal', v]],
+  ];
+  List<dynamic> notTier(List<String> v) => ['!', tier(v)];
+  poi('poi-stop', 16.5, cls(['bus']), padding: 4);
+  poi('poi-tram', 14, [
+    'any',
+    cls(['tram']),
+    ['==', ['get', 'subclass'], 'tram_stop'],
+  ], padding: 8);
+  poi('poi-minor', 17, [
+    'all',
+    notTransit,
+    notTier([..._tier1, ..._tier2, ..._tier3]),
+  ], padding: 2);
+  poi('poi-regular', 16, [
+    'all',
+    notTransit,
+    notTier([..._tier1, ..._tier2]),
+    tier(_tier3),
+  ], padding: 3);
+  poi('poi-major', 14.5, [
+    'all',
+    notTransit,
+    notTier(_tier1),
+    tier(_tier2),
+  ], padding: 6);
+  poi('poi-landmark', 13, [
+    'all',
+    notTransit,
+    tier(_tier1),
+  ], padding: 16);
+  poi('poi-subway', 14, [
+    'all',
+    ['==', ['get', 'class'], 'railway'],
+    ['in', ['get', 'subclass'], ['literal', ['subway', 'halt', 'light_rail']]],
+  ]);
+  poi('poi-station', 12.5, [
+    'all',
+    ['==', ['get', 'class'], 'railway'],
+    ['==', ['get', 'subclass'], 'station'],
+  ], padding: 12);
+  add(
+    'poi-airport',
+    'symbol',
+    sourceLayer: 'aerodrome_label',
+    minzoom: 9,
+    filter: cls(['international', 'public', 'regional']),
+    layout: {
+      'icon-image': 'a-plane',
+      'icon-size': kChipIconSize,
+      'text-field': name,
+      'text-font': bold,
+      'text-size': 12,
+      'text-anchor': 'left',
+      'text-offset': ['literal', [1.2, 0]],
+      'text-max-width': 9,
+      'text-optional': true,
+    },
+    paint: {
+      'text-color': p.chipText('a-plane'),
+      'text-halo-color': p.halo,
+      'text-halo-width': 1.6,
+    },
+  );
+
+  // ── Labels: places ────────────────────────────────────────────────────
+  final translit = kTranslitLangs.contains(lang);
+  void place(
+    String id,
+    List<String> classes,
+    List<Object> size, {
+    double minzoom = 0,
+    double? maxzoom,
+    bool isBold = true,
+    String? color,
+    bool upper = false,
+  }) {
+    final tr = translit && classes.any(kTranslitClasses.contains);
+    Map<String, dynamic> layout(Object field) => {
+      'text-field': field,
+      'text-font': isBold ? bold : regular,
+      'text-size': zoom(size),
+      'text-max-width': 8,
+      if (upper) 'text-transform': 'uppercase',
+      if (upper) 'text-letter-spacing': 0.12,
+    };
+    final paint = {
+      'text-color': color ?? p.label,
+      'text-halo-color': p.halo,
+      'text-halo-width': 1.6,
+    };
+    add(
+      id,
+      'symbol',
+      sourceLayer: 'place',
+      minzoom: minzoom,
+      maxzoom: maxzoom,
+      filter: tr ? ['all', cls(classes), ['has', 'name:$lang']] : cls(classes),
+      layout: layout(name),
+      paint: paint,
+    );
+    if (tr) {
+      add(
+        '$id-tr',
+        'symbol',
+        source: kPlaceTrSource,
+        minzoom: minzoom,
+        maxzoom: maxzoom,
+        filter: cls(classes),
+        layout: layout(['get', 't']),
+        paint: paint,
+      );
+    }
+  }
+
+  place('place-suburb', ['suburb', 'quarter', 'neighbourhood'],
+      [12, 10, 16, 12],
+      minzoom: 12.5, isBold: false, color: p.labelMuted, upper: true);
+  place('place-village', ['village'], [10, 10, 15, 13],
+      minzoom: 10, isBold: false, color: p.labelMuted);
+  place('place-hamlet', ['hamlet'], [14, 10, 16, 12],
+      minzoom: 14, isBold: false, color: p.labelMuted);
+  place('place-town', ['town'], [8, 10, 14, 15], minzoom: 8);
+  place('place-city', ['city'], [4, 11, 8, 14, 12, 22], minzoom: 4);
+  place('place-state', ['state'], [4, 10, 7, 12],
+      minzoom: 4.5, maxzoom: 8, isBold: false, color: p.labelMuted,
+      upper: true);
+  place('place-country', ['country'], [2, 10, 6, 15],
+      minzoom: 2, maxzoom: 8, color: p.countryLabel, upper: true);
+
+  List<dynamic> waterSize(double ocean, double sea, double other) => [
+    'match',
+    ['get', 'class'],
+    'ocean',
+    ocean,
+    'sea',
+    sea,
+    other,
+  ];
+
+  add(
+    'water-name',
+    'symbol',
+    sourceLayer: 'water_name',
+    filter: ['==', ['geometry-type'], 'Point'],
+    layout: {
+      'text-field': name,
+      'text-font': ['literal', ['Noto Sans Italic']],
+      'text-size': zoom([
+        1, waterSize(12, 10, 11),
+        5, waterSize(18, 13, 11),
+        8, waterSize(18, 15, 11),
+        14, waterSize(18, 15, 13),
+      ]),
+      'text-letter-spacing': 0.15,
+      'text-max-width': 6,
+    },
+    paint: {
+      'text-color': p.waterLabel,
+      'text-halo-color': p.water,
+      'text-halo-width': 1,
+    },
+  );
+
+  add(
+    'water-name-line',
+    'symbol',
+    sourceLayer: 'water_name',
+    filter: ['==', ['geometry-type'], 'LineString'],
+    layout: {
+      'symbol-placement': 'line',
+      'text-field': name,
+      'text-font': ['literal', ['Noto Sans Italic']],
+      'text-size': 12,
+      'text-letter-spacing': 0.1,
+    },
+    paint: {
+      'text-color': p.waterLabel,
+      'text-halo-color': p.water,
+      'text-halo-width': 1,
+    },
+  );
+
+  return jsonEncode({
+    'version': 8,
+    'name': satellite ? 'Navigo Satellite' : dark ? 'Navigo Dark' : 'Navigo Light',
+    'glyphs': kCartoGlyphs,
+    'sources': {
+      if (satellite) 'esri': _esriSource,
+      'openmaptiles': {
+        'type': 'vector',
+        'url': kCartoTiles,
+        'attribution': kCartoAttribution,
+      },
+      if (kTranslitLangs.contains(lang))
+        kPlaceTrSource: {
+          'type': 'geojson',
+          'data': {'type': 'FeatureCollection', 'features': <Object>[]},
+        },
+    },
+    'layers': layers,
+  });
+}
+
+final Map<String, String> _cache = {};
+
+/// Cached style document for [dark] / [satellite] and [lang].
+String cartoStyle({
+  required bool dark,
+  required String lang,
+  bool satellite = false,
+}) =>
+    _cache['$dark|$satellite|$lang'] ??=
+        buildCartoStyle(dark: dark, lang: lang, satellite: satellite);

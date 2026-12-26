@@ -1,10 +1,3 @@
-/// v5.7: transit (общественный транспорт) data model — pure data, no
-/// imports, so both the AppState and the Transitous service can use it.
-///
-/// Source: Transitous (api.transitous.org) — a FREE, keyless community
-/// router (MOTIS engine) aggregating official GTFS feeds worldwide; France
-/// is covered by the official IDFM / RATP / SNCF / Transdev feeds (real
-/// metro, RER, tram, bus line colors and delays included).
 library;
 
 /// Normalised GTFS mode.
@@ -51,6 +44,7 @@ class TransitLeg {
     this.textColor = '',
     this.headsign = '',
     this.agency = '',
+    this.platform = '',
     this.realTime = false,
     this.stops = const [],
   });
@@ -75,6 +69,9 @@ class TransitLeg {
   final String headsign;
   final String agency;
   final bool realTime;
+
+  /// Where to board, when the feed knows it.
+  final String platform;
 
   /// Board/intermediate/alight stops with times when available.
   final List<TransitStop> stops;

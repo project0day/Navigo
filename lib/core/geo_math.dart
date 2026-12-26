@@ -50,6 +50,25 @@ Projection nearestOnPolyline(
   return best;
 }
 
+/// Whether a point lies within [metres] of the polyline. Far segments are
+/// rejected by plain comparisons, so long routes stay cheap.
+bool isNearLine(
+    double lat, double lon, List<List<double>> line, double metres) {
+  final dLat = metres / 111000;
+  final dLon = dLat / math.max(0.05, math.cos(deg2rad(lat)));
+  for (var i = 0; i + 1 < line.length; i++) {
+    final a = line[i], b = line[i + 1];
+    if ((a[0] < lat - dLat && b[0] < lat - dLat) ||
+        (a[0] > lat + dLat && b[0] > lat + dLat) ||
+        (a[1] < lon - dLon && b[1] < lon - dLon) ||
+        (a[1] > lon + dLon && b[1] > lon + dLon)) {
+      continue;
+    }
+    if (_segmentDistance(lat, lon, a, b) <= metres) return true;
+  }
+  return false;
+}
+
 double _segmentDistance(
   double lat,
   double lon,

@@ -43,6 +43,7 @@ dependencies:
   intl: ^0.20.2
   flutter_compass: ^0.8.1
   url_launcher: ^6.3.3
+  material_symbols_icons: ^4.2960.0
 
 # Sandbox build constraint: path_provider_android >=2.3 pulls the `jni`
 # package which compiles native C++ via CMake/NDK; 2.2.x ships the same
@@ -58,6 +59,8 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  shaders:
+    - shaders/pano.frag
 
   # The espeak-ng phonemizer tables Piper voices need (~400 KB). Ships as one
   # zip because Flutter cannot declare a directory tree in one line; the app

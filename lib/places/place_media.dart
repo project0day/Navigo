@@ -1,21 +1,3 @@
-/// v5.9: интернет-обогащение карточки места — фотографии (Wikimedia
-/// Commons) и подробности (OpenStreetMap через Nominatim: часы работы,
-/// телефон, сайт, кухня…). Всё бесплатно и без ключей.
-///
-/// v6.1 CORRECTNESS («выбрал ресторан в Pessac Santocha, а в википедии
-/// выдает про центр коммунны!»): Nominatim reverse возвращает объект,
-/// БЛИЖАЙШИЙ к точке — это не всегда то место, по которому тапнули
-/// (улица, коммуна, соседнее здание). Если имя тапнутого места и имя
-/// объекта Nominatim РАСХОДЯТСЯ — все «личные» поля объекта (телефон,
-/// сайт, часы, wikidata, image/wikipedia-теги) выбрасываются: они
-/// принадлежат ДРУГОМУ объекту. Остаётся только позиционный адрес —
-/// он верен для точки всегда. Меньше данных — но НИКОГДА не чужих
-/// («главное чтобы правильно было»).
-///
-/// v6.1 SPEED: подробности и вики-обогащение отдаются как РАЗДЕЛЬНЫЕ
-/// future (карточка показывает адрес/телефон сразу, как только пришёл
-/// Nominatim, не дожидаясь фото и википедии) + кэш сессии: повторный
-/// тап по тому же месту открывается мгновенно.
 library;
 
 import 'dart:async';
@@ -24,12 +6,13 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../route/overpass.dart';
+import 'address.dart';
 import 'wiki.dart';
 
-/// Подробности места, вытащенные из открытых источников.
 class PlaceDetails {
   const PlaceDetails({
     this.address = '',
+    this.street = '',
     this.name,
     this.openingHours,
     this.phone,
@@ -44,39 +27,36 @@ class PlaceDetails {
     this.wikiTag,
     this.addrType,
     this.identityStripped = false,
+    this.tags = const {},
   });
+
+  /// Every OSM tag of the object (amenities, menu, e-mail…).
+  final Map<String, String> tags;
 
   final String address;
 
-  /// OSM-имя объекта (иногда точнее, чем заголовок тайла).
+  /// Street and house number.
+  final String street;
+
   final String? name;
   final String? openingHours;
   final String? phone;
   final String? website;
 
-  /// Кухня из тега cuisine (кафе/ресторан): «italian;pizza» → «italian».
   final String? cuisine;
   final String? wheelchair;
 
-  /// OSM-идентификация объекта (для подгрузки полных тегов здания).
   final String? osmType;
   final int? osmId;
 
-  // v6: точная идентификация места в Википедии/Викиданных.
-  /// Q-id объекта («Q1479» = Бордо) — даёт ФЛАГ, ГЕРБ, население,
-  /// точную статью википедии. Точный источник, проверка имени не нужна.
   final String? wikidata;
 
-  /// OSM-тег image (URL или File:…) — фотография ИМЕННО этого объекта.
   final String? imageTag;
 
-  /// OSM-тег wikimedia_commons (File:…) — файл Commons этого объекта.
   final String? commonsTag;
 
-  /// OSM-тег wikipedia («ru:Бордо») — точная статья.
   final String? wikiTag;
 
-  /// Nominatim addresstype (city / town / house…) — город ли это.
   final String? addrType;
 
   /// v6.1: true when the Nominatim object did NOT match the tapped name —
@@ -93,7 +73,6 @@ class PlaceDetails {
       wheelchair != null;
 }
 
-/// v6: единый бандл карточки — подробности OSM + вики-обогащение.
 class PlaceBundle {
   const PlaceBundle({required this.details, this.wiki});
   final PlaceDetails details;
@@ -133,15 +112,11 @@ class PlaceMedia {
   /// v6.1: session cache — re-tapping the same place costs ZERO network.
   static final Map<String, PlaceBundle> _cache = {};
 
-  // ── v6.2: THE NOMINATIM GATE ──────────────────────────────────────────
-  // Nominatim's usage policy is max 1 request per second. Ten fast taps
-  // used to fire ten reverse calls back-to-back → throttling → «инфа
-  // грузится очень долго» and the dead-tap minute. Every details() call
-  // goes through this serial gate: one request in flight, ≥1.05 s apart.
   static Future<void> _nomQueue = Future<void>.value();
   static DateTime _lastNom = DateTime.fromMillisecondsSinceEpoch(0);
 
-  static Future<T> _nominatimGate<T>(Future<T> Function() run) {
+  /// Nominatim allows one request a second.
+  static Future<T> politely<T>(Future<T> Function() run) {
     final task = _nomQueue.then((_) async {
       final wait =
           const Duration(milliseconds: 1050) - DateTime.now().difference(_lastNom);
@@ -156,15 +131,14 @@ class PlaceMedia {
     return task;
   }
 
-  /// v6.1: ONE entry point, split into two futures for progressive UI.
-  /// Every source degrades silently: сеть моргнула → карточка просто
-  /// без фото / без адреса.
   SplitBundle bundleSplit({
     required double lat,
     required double lon,
     required String name,
     String? category,
     String locale = 'ru',
+    void Function(List<String> urls, int rank)? onPhotos,
+    void Function(PlaceWiki w)? onWiki,
   }) {
     final key =
         '${lat.toStringAsFixed(5)}|${lon.toStringAsFixed(5)}|'
@@ -183,6 +157,22 @@ class PlaceMedia {
       'city', 'town', 'village', 'hamlet', 'borough', 'suburb',
       'quarter', 'neighbourhood', 'municipality', 'capital',
     ].any(tapCls.contains);
+    if (onWiki != null && name.trim().length >= 3) {
+      _wiki
+          .quickPage(
+            lat: lat,
+            lon: lon,
+            name: name,
+            category: category,
+            locale: locale,
+          )
+          .then((w) {
+        if (w != null) onWiki(w);
+      }).catchError((_) {});
+    }
+    final early = name.trim().length >= 4
+        ? _wiki.commonsNear(lat, lon, name.trim())
+        : null;
     final detF = details(
       lat,
       lon,
@@ -198,6 +188,8 @@ class PlaceMedia {
               category: category,
               det: det,
               locale: locale,
+              commonsEarly: early,
+              onPhotos: onPhotos,
             ))
         .catchError((_) => null);
     // Store for instant re-taps (bounded).
@@ -239,6 +231,8 @@ class PlaceMedia {
     required String? category,
     required PlaceDetails det,
     required String locale,
+    Future<List<String>>? commonsEarly,
+    void Function(List<String> urls, int rank)? onPhotos,
   }) async {
     final strip = det.identityStripped;
     // v6.1: the identity rule — see the file header. When Nominatim
@@ -261,20 +255,14 @@ class PlaceMedia {
         wikiTag: strip ? null : det.wikiTag,
         addrType: strip ? null : det.addrType,
         locale: locale,
+        commonsEarly: effName == tappedName ? commonsEarly : null,
+        onPhotos: onPhotos,
       );
     } catch (_) {
       return null;
     }
   }
 
-  /// Адрес + полезные теги места через Nominatim reverse.
-  ///
-  /// [tappedName] — имя места, по которому тапнул юзер (с тайлов); когда
-  /// оно задано и НЕ совпадает с именем найденного объекта, личные поля
-  /// объекта выбрасываются (чужой телефон/сайт/вики — хуже, чем никаких).
-  /// [tappedCityLike] — тапнули по подписи НАСЕЛЁННОГО ПУНКТА (класс тайла
-  /// city/town/…): тогда перевод имени («Бордо» vs «Bordeaux») не считается
-  /// рассогласованием.
   Future<PlaceDetails> details(
     double lat,
     double lon, {
@@ -284,7 +272,7 @@ class PlaceMedia {
   }) {
     // v6.2: behind the 1 req/s gate — rapid multi-tap can no longer trip
     // Nominatim throttling.
-    return _nominatimGate<PlaceDetails>(
+    return politely<PlaceDetails>(
       () => _detailsUncached(lat, lon,
           tappedName: tappedName,
           tappedCityLike: tappedCityLike,
@@ -312,20 +300,9 @@ class PlaceMedia {
       if (res.statusCode != 200) return const PlaceDetails();
       final j = jsonDecode(res.body) as Map<String, dynamic>;
       final addr = (j['address'] as Map?)?.cast<String, dynamic>() ?? const {};
-      String two(String? a, String? b) =>
-          [a, b].whereType<String>().where((s) => s.isNotEmpty).join(' ');
-      final street =
-          two(addr['road'] as String?, addr['house_number'] as String?);
-      final city = (addr['city'] ?? addr['town'] ?? addr['village'] ??
-              addr['municipality'])
-          as String?;
-      final postcode = addr['postcode'] as String?;
-      final address = [
-        if (street.isNotEmpty) street,
-        if (postcode != null && city != null && city.isNotEmpty)
-          '$postcode $city'
-        else if (city != null && city.isNotEmpty) city,
-      ].join(', ');
+      final where = Address.osm(addr);
+      final address =
+          [where.street, where.town].where((e) => e.isNotEmpty).join(', ');
 
       final extra =
           (j['extratags'] as Map?)?.cast<String, dynamic>() ?? const {};
@@ -337,13 +314,6 @@ class PlaceMedia {
       final osmName = (j['name'] as String?)?.trim();
       final tap = tappedName?.trim() ?? '';
 
-      // ── v6.1 IDENTITY RULE ────────────────────────────────────────────
-      // The tile gave us a name; Nominatim answered with a DIFFERENT one
-      // (a street, the commune, a neighbour). Everything personal belongs
-      // to that other object — keep the positional address only.
-      // A city-like answer for a city-like tap is fine (the names may be
-      // translations of each other — «Бордо» vs «Bordeaux»), a city for a
-      // restaurant tap is NOT.
       final addrType = (j['addresstype'] as String?)?.trim() ?? '';
       final cityLike = const [
         'city', 'town', 'village', 'municipality', 'borough', 'suburb',
@@ -355,16 +325,12 @@ class PlaceMedia {
           !WikiService.nameMatches(tap, osmName) &&
           !(cityLike && tappedCityLike);
       if (mismatch) {
-        // v6.7: the file header promises «остаётся только позиционный
-        // адрес» — the old `const PlaceDetails()` threw the address away
-        // too, so a mismatched tap showed an empty card instead of the
-        // one fact that is always true for the tapped point.
-        return PlaceDetails(address: address, identityStripped: true);
+        return PlaceDetails(address: address, street: where.street, identityStripped: true);
       }
 
       final cuisineRaw = pick('cuisine', 'cuisine:*');
       return PlaceDetails(
-        address: address,
+        address: address, street: where.street,
         name: osmName,
         openingHours: pick('opening_hours', 'opening_hours:url'),
         phone: pick('phone', 'contact:phone'),
@@ -380,14 +346,16 @@ class PlaceMedia {
         commonsTag: pick('wikimedia_commons', 'wikimedia_commons'),
         wikiTag: pick('wikipedia', 'wikipedia'),
         addrType: addrType,
+        tags: {
+          for (final e in extra.entries)
+            if (e.value is String) e.key: e.value as String,
+        },
       );
     } catch (_) {
       return const PlaceDetails();
     }
   }
 
-  /// Полные теги объекта OSM (здания: тип, этажи, высота). null → Overpass
-  /// недоступен, карточка покажет то, что дали тайлы.
   Future<Map<String, dynamic>?> osmTags(String osmType, int osmId) async {
     final prefix = switch (osmType) {
       'relation' => 'r',

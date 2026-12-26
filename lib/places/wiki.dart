@@ -1,32 +1,3 @@
-/// v6: internet enrichment of place cards from FREE, KEYLESS sources —
-/// «пусть черпает везде где можно, главное чтобы правильно было!»:
-///
-///   • Wikipedia REST summary — short description + extract + lead image;
-///   • Wikipedia geosearch / search — the page that IS the tapped place
-///     (monuments, town halls, churches…);
-///   • Wikidata — the EXACT entity of the place (Nominatim hands us the
-///     Q-id): P18 photo, P154/P94 coat of arms, P163 flag, P1082
-///     population + sitelinks (exact wiki page per language);
-///   • Wikimedia Commons — resolves File: titles (OSM tags, P18, flag,
-///     emblem) to thumbnail URLs.
-///
-/// STRICTNESS CONTRACT (the user: «если нету фотографии места по которому
-/// тапнул пусть не грузит фотографии места который рядом!»):
-///   • OSM tags / Wikidata / the matched wiki page are EXACT sources —
-///     no name check needed;
-///   • Commons geosearch hits are accepted ONLY when the file title shares
-///     significant name tokens with the place («Café de la Paix» never
-///     pulls «Place de la Paix»);
-///   • an unnamed place gets no geosearch photos at all;
-///   • v6.1: maps / plans / flags / coats of arms / logos found by
-///     geosearch are NEVER card photos («википедиа… выдает про центр
-///     коммунны» — the same correctness-first principle for media).
-///
-/// v6.1 SPEED («инфа грузится очень долго»): the 5 sequential Wikidata
-/// round-trips (P18, P163, P154, P94, P1082 + sitelinks) became ONE
-/// wbgetentities call (+ one optional chase call when a flag/coat of arms
-/// is a link to another item), and the Wikidata / Commons / page-summary
-/// branches now run in PARALLEL instead of a chain.
 library;
 
 import 'dart:async';
@@ -47,7 +18,6 @@ class PlaceWiki {
     this.photos = const <String>[],
   });
 
-  /// One-liner: «коммуна во Франции».
   final String? description;
 
   /// 2–4 sentences of real content.
@@ -194,10 +164,10 @@ class WikiService {
     // 404s (= the broken-image icon the user reported). A small original
     // is used as-is; a big one gets a proper 900 px thumb.
     String? image;
-    if (origW > 0 && origW <= 900 && origSrc != null) {
+    if (origW > 0 && origW <= 960 && origSrc != null) {
       image = origSrc;
     } else if (thumb != null) {
-      image = thumb.replaceFirst(RegExp(r'/(\d+)px-'), '/900px-');
+      image = thumb.replaceFirst(RegExp(r'/(\d+)px-'), '/960px-');
     }
     return _Sum(
       title: title,
@@ -285,9 +255,6 @@ class WikiService {
     return best['mainsnak']?['datavalue']?['value'];
   }
 
-  /// A media property holds either a Commons file name (string) or a LINK
-  /// to another item («флаг Бордо» is an item whose P18 carries the
-  /// image). Returns (fileName | linkedQid | null).
   static (String?, String?) _mediaValue(dynamic v) {
     if (v is String && v.isNotEmpty) return (v, null);
     if (v is Map && '${v['id']}'.startsWith('Q')) {
@@ -360,19 +327,19 @@ class WikiService {
     return out;
   }
 
-  /// v6.1: files that are NOT place photos — a map/plan/flag/logo in the
-  /// carousel is exactly the «википедиа выдает про центр коммунны» class
-  /// of wrongness. Flags & coats of arms reach the card through dedicated
-  /// slots (flagUrl / emblemUrl), so they are skipped here for everyone.
   static final RegExp _junkFile = RegExp(
     r'(flag|blason|coat[\s_-]?of[\s_-]?arms|logo|logotype|locator|'
-    r'\bmap\b|\bplan\b|\bplans\b|situation|blank|armorial|'
-    r'карта|план|герб|флаг)',
+    r'(?<![a-z])(map|plans?|coupe|section|elevation|élévation|grundriss|'
+    r'floor|diagram|schema|schéma|rdc|drawing|dessin)(?![a-z])|'
+    r'situation|blank|armorial|карта|план|герб|флаг|схема|чертёж)',
     caseSensitive: false,
   );
 
   /// Commons files geolocated around the point — accepted ONLY when the
   /// title passes [nameMatches].
+  Future<List<String>> commonsNear(double lat, double lon, String name) =>
+      _commonsAround(lat, lon, name).catchError((_) => const <String>[]);
+
   Future<List<String>> _commonsAround(
     double lat,
     double lon,
@@ -384,7 +351,7 @@ class WikiService {
       '?action=query&format=json&origin=*'
       '&generator=geosearch&ggscoord=$lat%7C$lon'
       '&ggsradius=${radiusM.clamp(10, 10000)}&ggslimit=30&ggsnamespace=6'
-      '&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=900',
+      '&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=960',
       timeout: const Duration(seconds: 7),
     );
     final pages = (j?['query']?['pages'] as Map?)?.values;
@@ -436,6 +403,8 @@ class WikiService {
     String? wikiTag,
     String? addrType,
     String locale = 'ru',
+    Future<List<String>>? commonsEarly,
+    void Function(List<String> urls, int rank)? onPhotos,
   }) async {
     final placeName = (name ?? '').trim();
     final cls = (category ?? '').toLowerCase();
@@ -460,10 +429,13 @@ class WikiService {
 
     // 0 ── kick off the two independent branches NOW.
     // (a) Strict Commons geosearch — extra angles of THIS place.
-    final commonsF = placeName.isNotEmpty &&
+    final commonsF = commonsEarly ?? (placeName.isNotEmpty &&
             (isCityLike || isLandmark || placeName.length >= 4)
         ? _commonsAround(lat, lon, placeName)
-        : Future<List<String>>.value(const []);
+        : Future<List<String>>.value(const []));
+    commonsF.then((l) {
+      if (l.isNotEmpty) onPhotos?.call(l, 2);
+    }).catchError((_) {});
     // (b) The Wikidata entity — claims + sitelinks in one shot.
     final qid = wikidata?.trim() ?? '';
     final entF = qid.isNotEmpty
@@ -522,6 +494,17 @@ class WikiService {
       }
     }
 
+    if (imageUrl != null) onPhotos?.call([imageUrl], 0);
+    if (imageFile != null) files.add(imageFile);
+    final thumbsF = _fileThumbs(files, 960);
+    final exactKey = imageFile == null
+        ? null
+        : (imageFile.startsWith('File:') ? imageFile : 'File:$imageFile');
+    thumbsF.then((m) {
+      final u = exactKey == null ? null : m[exactKey];
+      if (u != null) onPhotos?.call([u], 0);
+    }).catchError((_) {});
+
     // 2 ── The wiki PAGE: sitelinks (exact) → geosearch (strict) → search.
     if (ent != null) {
       for (final l in langOrder) {
@@ -553,14 +536,16 @@ class WikiService {
 
     // The page lead image is exact (the page IS the place).
     final pageImage = sum?.image;
+    if (pageImage != null &&
+        !_junkFile.hasMatch(Uri.tryParse(pageImage)?.path ?? pageImage)) {
+      onPhotos?.call([pageImage], 1);
+    }
 
     // 3 ── collect the strict geosearch photos (already running).
     photos.addAll(await commonsF);
 
     // 4 ── Resolve File: titles → thumb URLs (ONE batched call) and the
     // flag/emblem thumbs — both branches were independent, now parallel.
-    if (imageFile != null) files.add(imageFile);
-    final thumbsF = _fileThumbs(files, 900);
     final flagThumbFile = flagFile == null
         ? null
         : (flagFile.startsWith('File:') ? flagFile : 'File:$flagFile');
@@ -573,18 +558,13 @@ class WikiService {
     };
     final smallF = smallFiles.isEmpty
         ? Future<Map<String, String>>.value(const {})
-        : _fileThumbs(smallFiles, 320, allowSvg: true);
+        : _fileThumbs(smallFiles, 330, allowSvg: true);
     final thumbs = await thumbsF;
     if (imageFile != null) {
       final t = thumbs[imageFile.startsWith('File:') ? imageFile : 'File:$imageFile'];
       if (t != null) photos.insert(0, t);
     }
     if (imageUrl != null) photos.insert(0, imageUrl);
-    // v6.7: the article image goes through the SAME junk filter the
-    // geosearch photos do. Cities and companies lead with a locator map, a
-    // coat of arms or a LOGO — and the user already banned exactly that
-    // class («википедиа выдает про центр коммунны»). Flags and emblems have
-    // their own slots, so nothing is lost here.
     if (pageImage != null && !_junkFile.hasMatch(Uri.tryParse(pageImage)?.path ?? pageImage)) {
       photos.removeWhere((p) => p == pageImage);
       photos.insert(imageUrl != null || imageFile != null ? 1 : 0, pageImage);
@@ -617,7 +597,66 @@ class WikiService {
   /// art event) must never beat «Arc de triomphe de l'Étoile»: comma
   /// titles look like qualifiers for a DIFFERENT subject, and fewer
   /// extra words means a closer subject.
+  final Map<String, Future<_Sum?>> _pageMemo = {};
+
+  /// Starts the article lookup at tap time; the later [enrich] call reuses it.
+  Future<PlaceWiki?> quickPage({
+    required double lat,
+    required double lon,
+    required String name,
+    String? category,
+    String locale = 'ru',
+  }) async {
+    final cls = (category ?? '').toLowerCase();
+    final s = await _pageByPlace(
+      lat: lat,
+      lon: lon,
+      name: name.trim(),
+      langOrder: <String>[locale, 'ru', 'fr', 'en'].toSet().toList(),
+      isCityLike: _cityWords.any(cls.contains),
+      isLandmark: _landmarkWords.any(cls.contains),
+    );
+    if (s == null) return null;
+    final w = PlaceWiki(
+      description: s.description,
+      extract: s.extract,
+      pageUrl: s.pageUrl,
+    );
+    return w.hasAny ? w : null;
+  }
+
+  static const _cityWords = [
+    'city', 'town', 'village', 'municipality', 'borough', 'suburb',
+    'quarter', 'hamlet',
+  ];
+  static const _landmarkWords = [
+    'monument', 'memorial', 'attraction', 'castle', 'fort', 'museum',
+    'historic', 'church', 'cathedral', 'tower', 'palace', 'artwork',
+    'ruins', 'archaeological',
+  ];
+
   Future<_Sum?> _pageByPlace({
+    required double lat,
+    required double lon,
+    required String name,
+    required List<String> langOrder,
+    required bool isCityLike,
+    required bool isLandmark,
+  }) {
+    final key = '${lat.toStringAsFixed(4)}|${lon.toStringAsFixed(4)}|'
+        '${name.toLowerCase()}|${langOrder.join(',')}|$isCityLike|$isLandmark';
+    if (_pageMemo.length > 64) _pageMemo.clear();
+    return _pageMemo[key] ??= _pageByPlaceRaw(
+      lat: lat,
+      lon: lon,
+      name: name,
+      langOrder: langOrder,
+      isCityLike: isCityLike,
+      isLandmark: isLandmark,
+    ).catchError((_) => null);
+  }
+
+  Future<_Sum?> _pageByPlaceRaw({
     required double lat,
     required double lon,
     required String name,
@@ -631,8 +670,13 @@ class WikiService {
         : isLandmark
             ? 600
             : 350;
-    for (final lang in langOrder) {
-      final titles = await _geoTitles(lang, lat, lon, radius);
+    final geo = await Future.wait([
+      for (final l in langOrder)
+        _geoTitles(l, lat, lon, radius)
+            .catchError((_) => const <String>[]),
+    ]);
+    for (final (li, lang) in langOrder.indexed) {
+      final titles = geo[li];
       final cands = [
         for (final t in titles)
           if (nameMatches(name, t)) t,
@@ -644,15 +688,13 @@ class WikiService {
         if (s != null) return s;
       }
     }
-    // v6.7 GEO PROOF for name-only candidates. A full-text search has NO
-    // geo bound: «Auchan» answers with the retail COMPANY article (HQ in
-    // Roubaix) and its photo landed on a Bordeaux hypermarket card — the
-    // «иногда не та информация и не те фотографии» report. A page reached
-    // this way is accepted ONLY when the article's own coordinates are
-    // actually at the tapped place; no coordinates → not the same place.
     final proofM = isCityLike ? 15000.0 : isLandmark ? 3000.0 : 1500.0;
-    for (final lang in langOrder) {
-      final titles = await _searchTitles(lang, name);
+    final found = await Future.wait([
+      for (final l in langOrder)
+        _searchTitles(l, name).catchError((_) => const <String>[]),
+    ]);
+    for (final (li, lang) in langOrder.indexed) {
+      final titles = found[li];
       final cands = [
         for (final t in titles)
           if (nameMatches(name, t)) t,

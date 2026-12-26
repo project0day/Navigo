@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -66,6 +67,7 @@ class NavigoApp extends StatelessWidget {
       scaffoldBackgroundColor: t.background,
       splashFactory: InkSparkle.splashFactory,
       fontFamily: 'Roboto',
+      iconTheme: const IconThemeData(weight: 500, opticalSize: 24),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: ZoomPageTransitionsBuilder(),
@@ -88,7 +90,7 @@ class _BootSplash extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(Icons.near_me_rounded, size: 44, color: Color(0xFF4FD8C4)),
+            Icon(Symbols.near_me_rounded, size: 44, color: Color(0xFF3D8BFF)),
             SizedBox(height: 14),
             SizedBox(
               width: 24,

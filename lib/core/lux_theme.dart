@@ -151,11 +151,9 @@ LuxMapColors _m({
       poi: poi,
     );
 
-const Color _cDayAccent = Color(0xFF1E7A6F);
-const Color _cNightAccent = Color(0xFF4FD8C4);
+const Color _cDayAccent = Color(0xFF2B6FEA);
+const Color _cNightAccent = Color(0xFF3D8BFF);
 
-/// v5.1: EXACTLY TWO app looks (user: «темы самого приложения две — светлая
-/// и тёмная — и всё»).
 final List<LuxTheme> kLuxThemes = [
   // ── Light ────────────────────────────────────────────────────────────────
   LuxTheme(
@@ -165,12 +163,12 @@ final List<LuxTheme> kLuxThemes = [
     primary: _cDayAccent,
     onPrimary: Color(0xFFFFFFFF),
     secondary: Color(0xFFB76B3A),
-    background: Color(0xFFF6F5F0),
+    background: Color(0xFFF4F5F7),
     surface: Color(0xFFFFFFFF),
-    surfaceAlt: Color(0xFFEFEEE8),
-    outline: Color(0xFFDBD9D0),
-    onBackground: Color(0xFF23262A),
-    textMuted: Color(0xFF6C7370),
+    surfaceAlt: Color(0xFFEDEFF3),
+    outline: Color(0xFFD9DDE3),
+    onBackground: Color(0xFF1D2129),
+    textMuted: Color(0xFF6B7280),
     map: _m(
       background: 'f4f2ec',
       landcover: 'e3ead9',
@@ -206,7 +204,7 @@ final List<LuxTheme> kLuxThemes = [
     title: 'Тёмная',
     isDark: true,
     primary: _cNightAccent,
-    onPrimary: Color(0xFF00261F),
+    onPrimary: Color(0xFFFFFFFF),
     secondary: Color(0xFFFFB054),
     background: Color(0xFF101317),
     surface: Color(0xFF171B21),

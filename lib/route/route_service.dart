@@ -1,16 +1,7 @@
-/// Real routing for car, bike and foot — v5.5 (alternatives + options).
+/// Road routing for car, bike and foot on two engines.
 ///
-/// v5.4 lesson: RACING every endpoint in parallel gives a route in 2–4 s.
-/// v5.5 adds what the user asked («быстрее маршрут, короче, платные /
-/// бесплатные дороги и т.д.»):
-///   • ALTERNATIVES — OSRM `alternatives=3` + Valhalla `alternates`;
-///   • AVOID OPTIONS — FOSSGIS OSRM rejects `exclude=toll` (InvalidValue,
-///     verified live), so avoid-flags are implemented on VALHALLA costing
-///     options (use_tolls / use_highways / use_ferries), which are fully
-///     supported. When any avoid-flag is set the service asks Valhalla
-///     FIRST and only falls back to OSRM if Valhalla fails;
-///   • each Valhalla summary reports has_toll / has_highway / has_ferry,
-///     surfaced as badges in the route preview.
+/// OSRM answers first and brings lanes. Valhalla is the backup, and the only
+/// engine that can avoid tolls, motorways and ferries.
 library;
 
 import 'dart:async';
@@ -20,6 +11,16 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 import '../core/app_state.dart';
+import 'offline_router.dart';
+
+/// One lane before a maneuver.
+class Lane {
+  const Lane(this.dirs, this.valid);
+
+  /// OSRM indications: left, slight right, straight...
+  final List<String> dirs;
+  final bool valid;
+}
 
 class RouteStep {
   const RouteStep({
@@ -29,15 +30,30 @@ class RouteStep {
     required this.seconds,
     required this.lat,
     required this.lon,
-    this.bearingAfter = 0,
+    this.ref = '',
+    this.toward = '',
+    this.exit = '',
+    this.lanes = const [],
   });
   final String name;
-  final String maneuver; // e.g. turn|left
+
+  /// `type|modifier`, with `|n` added for the n-th roundabout exit.
+  final String maneuver;
   final double meters, seconds;
   final double lat, lon;
-  final double bearingAfter;
 
-  String get key => '$maneuver';
+  /// Road number, signposted direction and motorway exit number.
+  final String ref, toward, exit;
+  final List<Lane> lanes;
+
+  String get key => maneuver;
+
+  /// What to call the road ahead.
+  String get road {
+    if (toward.isNotEmpty) return toward;
+    if (name.isNotEmpty) return name;
+    return ref;
+  }
 }
 
 class LuxRoute {
@@ -49,16 +65,24 @@ class LuxRoute {
     this.hasToll = false,
     this.hasHighway = false,
     this.hasFerry = false,
+    this.missedAvoid = false,
+    this.offline = false,
   });
   final List<List<double>> line; // [lat, lon]
   final double meters, seconds;
   final List<RouteStep> steps;
 
-  /// v5.5: badges from the Valhalla summary (only Valhalla fills these).
+  /// Filled by Valhalla only.
   final bool hasToll, hasHighway, hasFerry;
+
+  /// The avoid settings could not be honoured.
+  final bool missedAvoid;
+
+  /// Computed on the device: no street names, no lanes.
+  final bool offline;
 }
 
-/// v5.5: user's avoid preferences (car profile; bike/foot ignore them).
+/// Roads to stay away from, car only.
 class RouteOptions {
   const RouteOptions({
     this.avoidTolls = false,
@@ -72,49 +96,31 @@ class RouteOptions {
   bool get any => avoidTolls || avoidMotorways || avoidFerries;
 }
 
-/// Per-mode OSRM base list (FOSSGIS hosts one server per profile). The demo
-/// server (router.project-osrm.org) serves car only.
 List<String> _osrmBases(TravelMode mode) => switch (mode) {
-      TravelMode.car => [
+      TravelMode.car => const [
           'https://routing.openstreetmap.de/routed-car',
           'https://router.project-osrm.org',
-          'https://routing.openstreetmap.de/routed-car',
         ],
-      TravelMode.bike => [
-          'https://routing.openstreetmap.de/routed-bike',
-          'https://routing.openstreetmap.de/routed-bike',
-        ],
-      TravelMode.foot => [
-          'https://routing.openstreetmap.de/routed-foot',
-          'https://routing.openstreetmap.de/routed-foot',
-        ],
-      // Never used (transit rides Transitous); a safe fallback.
-      TravelMode.transit => [
-          'https://routing.openstreetmap.de/routed-foot',
-        ],
-      };
+      TravelMode.bike => const ['https://routing.openstreetmap.de/routed-bike'],
+      _ => const ['https://routing.openstreetmap.de/routed-foot'],
+    };
 
-/// Valhalla costing per mode (an entirely different routing engine —
-/// different code, different data snapshot, different operator).
 const String kValhallaUrl = 'https://valhalla1.openstreetmap.de/route';
 
 String _valhallaCosting(TravelMode mode) => switch (mode) {
       TravelMode.car => 'auto',
       TravelMode.bike => 'bicycle',
-      TravelMode.foot => 'pedestrian',
-      TravelMode.transit => 'pedestrian', // never used — transit rides Transitous
+      _ => 'pedestrian',
     };
 
 class RouteService {
   RouteService({http.Client? client}) : _client = client ?? http.Client();
   final http.Client _client;
+  final OfflineRouter _device = OfflineRouter();
 
-  /// ALL route variants for the request (fastest first). RACES OSRM +
-  /// Valhalla when no avoid-flag is set; asks Valhalla FIRST when the user
-  /// excluded tolls / motorways / ferries (only Valhalla honours them).
-  ///
-  /// v5.8: [via] — intermediate stops (A → B → C → D). OSRM takes them as
-  /// extra coordinates, Valhalla as 'through' locations.
+  /// All variants, fastest first. [heading] is the way the car is moving, so
+  /// the new route does not begin with a U-turn. Without internet the route
+  /// comes from the downloaded roads.
   Future<List<LuxRoute>> fetchRoutes({
     required TravelMode mode,
     required double fromLat,
@@ -124,13 +130,9 @@ class RouteService {
     List<LuxPlace> via = const [],
     RouteOptions options = const RouteOptions(),
     bool alternatives = true,
+    double? heading,
   }) async {
-    final List<Future<List<LuxRoute>>> attempts;
-    if (mode == TravelMode.car && options.any) {
-      // Avoid-flags: Valhalla is the ONLY backend that honours them —
-      // try it first, OSRM (unfiltered) is the fallback.
-      attempts = [
-        _fetchValhalla(
+    Future<List<LuxRoute>> online() => _fetchOnline(
           mode: mode,
           fromLat: fromLat,
           fromLon: fromLon,
@@ -139,49 +141,114 @@ class RouteService {
           via: via,
           options: options,
           alternatives: alternatives,
-        ),
-        _raceOsrm(
-          mode: mode,
-          fromLat: fromLat,
-          fromLon: fromLon,
-          toLat: toLat,
-          toLon: toLon,
-          via: via,
-          alternatives: alternatives,
-        ),
-      ];
-    } else {
-      attempts = [
-        _raceOsrm(
-          mode: mode,
-          fromLat: fromLat,
-          fromLon: fromLon,
-          toLat: toLat,
-          toLon: toLon,
-          via: via,
-          alternatives: alternatives,
-        ),
-        _fetchValhalla(
-          mode: mode,
-          fromLat: fromLat,
-          fromLon: fromLon,
-          toLat: toLat,
-          toLon: toLon,
-          via: via,
-          options: options,
-          alternatives: alternatives,
-        ),
-      ];
-    }
-    try {
-      final all = await _firstValid(attempts);
-      return _sortAndDedup(all);
-    } catch (e) {
-      throw Exception('routing failed on every backend: $e');
-    }
+          heading: heading,
+        );
+    final points = [
+      (fromLat, fromLon),
+      for (final p in via) (p.lat, p.lon),
+      (toLat, toLon),
+    ];
+    if (!await _device.covers(points)) return online();
+    return _withBackup(
+      online,
+      () async => [
+        await _device.route(
+            mode: mode, points: points, options: options, heading: heading),
+      ],
+      const Duration(seconds: 7),
+    );
   }
 
-  /// The single best route (reroute / guidance start).
+  Future<List<LuxRoute>> _fetchOnline({
+    required TravelMode mode,
+    required double fromLat,
+    required double fromLon,
+    required double toLat,
+    required double toLon,
+    required List<LuxPlace> via,
+    required RouteOptions options,
+    required bool alternatives,
+    double? heading,
+  }) async {
+    Future<List<LuxRoute>> osrm(double? h) => _raceOsrm(
+          mode: mode,
+          fromLat: fromLat,
+          fromLon: fromLon,
+          toLat: toLat,
+          toLon: toLon,
+          via: via,
+          alternatives: alternatives,
+          heading: h,
+        );
+    Future<List<LuxRoute>> valhalla(double? h) => _fetchValhalla(
+          mode: mode,
+          fromLat: fromLat,
+          fromLon: fromLon,
+          toLat: toLat,
+          toLon: toLon,
+          via: via,
+          options: options,
+          alternatives: alternatives,
+          heading: h,
+        );
+
+    if (mode == TravelMode.car && options.any) {
+      try {
+        return _sortAndDedup(await valhalla(heading));
+      } catch (_) {
+        return [
+          for (final r in _sortAndDedup(await osrm(null)))
+            LuxRoute(
+              line: r.line,
+              meters: r.meters,
+              seconds: r.seconds,
+              steps: r.steps,
+              missedAvoid: true,
+            ),
+        ];
+      }
+    }
+    return _sortAndDedup(await _withBackup(
+      () => osrm(heading),
+      () => valhalla(null),
+      const Duration(milliseconds: 3500),
+    ));
+  }
+
+  /// Runs [backup] when [first] fails or is slow; the first answer wins.
+  static Future<T> _withBackup<T>(
+    Future<T> Function() first,
+    Future<T> Function() backup,
+    Duration patience,
+  ) {
+    final done = Completer<T>();
+    var started = false, failed = 0;
+    late final Timer timer;
+    void fail(Object e) {
+      if (++failed == 2 && !done.isCompleted) done.completeError(e);
+    }
+
+    void ok(T v) {
+      timer.cancel();
+      if (!done.isCompleted) done.complete(v);
+    }
+
+    void second() {
+      if (started || done.isCompleted) return;
+      started = true;
+      backup().then(ok, onError: fail);
+    }
+
+    timer = Timer(patience, second);
+    first().then(ok, onError: (Object e) {
+      timer.cancel();
+      fail(e);
+      second();
+    });
+    return done.future;
+  }
+
+  /// The single best route.
   Future<LuxRoute> fetchRoute({
     required TravelMode mode,
     required double fromLat,
@@ -190,6 +257,7 @@ class RouteService {
     required double toLon,
     List<LuxPlace> via = const [],
     RouteOptions options = const RouteOptions(),
+    double? heading,
   }) async {
     final all = await fetchRoutes(
       mode: mode,
@@ -200,6 +268,7 @@ class RouteService {
       via: via,
       options: options,
       alternatives: false,
+      heading: heading,
     );
     return all.first;
   }
@@ -247,6 +316,7 @@ class RouteService {
     required double toLon,
     required List<LuxPlace> via,
     required bool alternatives,
+    double? heading,
   }) {
     final attempts = <Future<List<LuxRoute>>>[
       for (final base in _osrmBases(mode))
@@ -259,6 +329,7 @@ class RouteService {
           toLon: toLon,
           via: via,
           alternatives: alternatives,
+          heading: heading,
         ),
     ];
     return _firstValid(attempts);
@@ -273,26 +344,42 @@ class RouteService {
     required double toLon,
     required List<LuxPlace> via,
     required bool alternatives,
+    double? heading,
   }) async {
-    // v5.8: A → via1 → via2 … → B. OSRM wants [lon,lat] pairs joined with
-    // ';'. With more than two points alternatives are ignored by OSRM —
-    // harmless (the response just has none).
     final coords = [
       '$fromLon,$fromLat',
       for (final p in via) '${p.lon},${p.lat}',
       '$toLon,$toLat',
     ].join(';');
-    final url = '$base/route/v1/$mode/'
-        '$coords'
-        '?overview=full&geometries=geojson&steps=true'
+    final bearings = heading == null
+        ? ''
+        : '&bearings=${heading.round() % 360},60${';' * (via.length + 1)}';
+    final url = '$base/route/v1/driving/$coords'
+        '?overview=full&geometries=geojson&steps=true$bearings'
         '${alternatives && via.isEmpty ? '&alternatives=3' : ''}';
     final res = await _client
         .get(Uri.parse(url), headers: {'User-Agent': 'Navigo/3.0 (Android)'})
         .timeout(const Duration(seconds: 9));
     if (res.statusCode != 200) {
+      // No road in that direction: ask again without it.
+      if (heading != null && res.statusCode == 400) {
+        return _fetchOsrm(
+          base: base,
+          mode: mode,
+          fromLat: fromLat,
+          fromLon: fromLon,
+          toLat: toLat,
+          toLon: toLon,
+          via: via,
+          alternatives: alternatives,
+        );
+      }
       throw Exception('OSRM HTTP ${res.statusCode}');
     }
-    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return parseOsrm(jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>);
+  }
+
+  static List<LuxRoute> parseOsrm(Map<String, dynamic> body) {
     final code = body['code'] as String?;
     if (code != 'Ok') {
       throw Exception('OSRM code $code');
@@ -320,13 +407,15 @@ class RouteService {
           steps.add(
             RouteStep(
               name: (step['name'] ?? '') as String,
-              maneuver:
-                  '${man['type'] ?? 'continue'}|${man['modifier'] ?? ''}',
+              ref: _first(step['ref']),
+              toward: _sign(step['destinations']),
+              exit: _first(step['exits']),
+              lanes: _lanes(step['intersections']),
+              maneuver: _osrmKey(man),
               meters: (step['distance'] as num).toDouble(),
               seconds: (step['duration'] as num).toDouble(),
               lat: (loc[1] as num).toDouble(),
               lon: (loc[0] as num).toDouble(),
-              bearingAfter: (man['bearing_after'] as num? ?? 0).toDouble(),
             ),
           );
         }
@@ -344,9 +433,41 @@ class RouteService {
     return out;
   }
 
-  /// Valhalla backend: POST JSON, polyline6 shape, numeric maneuver types.
-  /// Honours the avoid-options through costing parameters (verified live:
-  /// use_tolls=0 returns a 200 and the summary reports has_toll).
+  static String _osrmKey(Map<String, dynamic> man) {
+    final type = '${man['type'] ?? 'continue'}';
+    final mod = '${man['modifier'] ?? ''}';
+    final exit = man['exit'];
+    if ((type == 'roundabout' || type == 'rotary') && exit is num) {
+      return '$type|$mod|${exit.toInt()}';
+    }
+    return '$type|$mod';
+  }
+
+  static String _first(Object? v) =>
+      v is String ? v.split(RegExp('[;,]')).first.trim() : '';
+
+  /// `A 630: Paris, Bordeaux` becomes `A 630, Paris`.
+  static String _sign(Object? v) {
+    if (v is! String || v.isEmpty) return '';
+    final p = v.split(':');
+    if (p.length < 2) return v.split(',').take(2).map((e) => e.trim()).join(', ');
+    return '${p[0].split(',').first.trim()}, ${p[1].split(',').first.trim()}';
+  }
+
+  static List<Lane> _lanes(Object? intersections) {
+    if (intersections is! List || intersections.isEmpty) return const [];
+    final raw = (intersections.first as Map)['lanes'];
+    if (raw is! List) return const [];
+    return [
+      for (final l in raw)
+        if (l is Map)
+          Lane(
+            [for (final d in (l['indications'] as List? ?? const [])) '$d'],
+            l['valid'] == true,
+          ),
+    ];
+  }
+
   Future<List<LuxRoute>> _fetchValhalla({
     required TravelMode mode,
     required double fromLat,
@@ -356,6 +477,7 @@ class RouteService {
     required List<LuxPlace> via,
     required RouteOptions options,
     required bool alternatives,
+    double? heading,
   }) async {
     final costingOptions = <String, dynamic>{};
     if (mode == TravelMode.car) {
@@ -367,9 +489,14 @@ class RouteService {
     }
     final payload = jsonEncode({
       'locations': [
-        {'lat': fromLat, 'lon': fromLon, 'type': 'break'},
+        {
+          'lat': fromLat,
+          'lon': fromLon,
+          'type': 'break',
+          if (heading != null) 'heading': heading.round() % 360,
+        },
         for (final p in via)
-          {'lat': p.lat, 'lon': p.lon, 'type': 'through'},
+          {'lat': p.lat, 'lon': p.lon, 'type': 'break'},
         {'lat': toLat, 'lon': toLon, 'type': 'break'},
       ],
       'costing': _valhallaCosting(mode),
@@ -390,16 +517,18 @@ class RouteService {
     if (res.statusCode != 200) {
       throw Exception('Valhalla HTTP ${res.statusCode}');
     }
-    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    return parseValhalla(jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>);
+  }
+
+  static List<LuxRoute> parseValhalla(Map<String, dynamic> body) {
     if (body['trip'] == null) {
       throw Exception('Valhalla error ${body['error_code'] ?? ''}');
     }
     final trips = <Map<String, dynamic>>[
       body['trip'] as Map<String, dynamic>,
-      if (alternatives)
-        for (final aRaw in (body['alternates'] as List? ?? const []))
-          if ((aRaw as Map<String, dynamic>)['trip'] is Map<String, dynamic>)
-            (aRaw['trip'] as Map<String, dynamic>),
+      for (final aRaw in (body['alternates'] as List? ?? const []))
+        if ((aRaw as Map<String, dynamic>)['trip'] is Map<String, dynamic>)
+          (aRaw['trip'] as Map<String, dynamic>),
     ];
     final out = <LuxRoute>[];
     for (final trip in trips) {
@@ -410,7 +539,7 @@ class RouteService {
     return out;
   }
 
-  LuxRoute? _parseValhallaTrip(Map<String, dynamic> trip) {
+  static LuxRoute? _parseValhallaTrip(Map<String, dynamic> trip) {
     final legs = trip['legs'] as List?;
     if (legs == null || legs.isEmpty) return null;
 
@@ -438,7 +567,9 @@ class RouteService {
         steps.add(
           RouteStep(
             name: names.isNotEmpty ? names.first : '',
-            maneuver: _valhallaManeuverKey((m['type'] as num?)?.toInt() ?? 9),
+            maneuver: _valhallaKey(m),
+            toward: _valhallaSign(m, 'exit_toward_elements'),
+            exit: _valhallaSign(m, 'exit_number_elements'),
             meters: ((m['length'] as num?)?.toDouble() ?? 0) * 1000,
             seconds: ((m['time'] as num?)?.toDouble() ?? 0),
             lat: lat,
@@ -486,48 +617,47 @@ class RouteService {
     );
   }
 
-  /// Valhalla maneuver type (integer) → the app's «type|modifier» key.
-  static String _valhallaManeuverKey(int t) => switch (t) {
-        1 || 2 => 'depart|straight', // start / destination
-        3 => 'turn|left',
-        4 => 'turn|right',
-        5 => 'turn|sharp left',
-        6 => 'turn|sharp right',
-        7 => 'turn|slight left',
-        8 => 'turn|slight right',
-        9 => 'continue|straight',
-        10 => 'roundabout|straight',
-        11 => 'exit roundabout|right',
-        12 => 'uturn|straight',
-        13 => 'merge|straight',
-        14 => 'fork|left',
-        15 => 'fork|right',
-        16 => 'fork|straight',
-        17 => 'exit|left',
-        18 => 'exit|right',
-        19 => 'exit|straight',
-        _ => 'continue|straight',
-      };
+  static String _valhallaSign(Map<String, dynamic> m, String key) {
+    final list = (m['sign'] as Map?)?[key];
+    if (list is! List || list.isEmpty) return '';
+    return list.take(2).map((e) => '${(e as Map)['text']}').join(', ');
+  }
 
-  /// Re-route from a mid-route position (off-route recovery).
-  Future<LuxRoute> reroute({
-    required TravelMode mode,
-    required double lat,
-    required double lon,
-    required double toLat,
-    required double toLon,
-  }) =>
-      fetchRoute(
-        mode: mode,
-        fromLat: lat,
-        fromLon: lon,
-        toLat: toLat,
-        toLon: toLon,
-      );
+  static String _valhallaKey(Map<String, dynamic> m) {
+    final t = (m['type'] as num?)?.toInt() ?? 8;
+    if (t == 26) {
+      final n = (m['roundabout_exit_count'] as num?)?.toInt();
+      return n == null ? 'roundabout|right' : 'roundabout|right|$n';
+    }
+    return switch (t) {
+      1 || 2 || 3 => 'depart|',
+      4 || 5 || 6 => 'arrive|',
+      9 => 'turn|slight right',
+      10 => 'turn|right',
+      11 => 'turn|sharp right',
+      12 || 13 => 'turn|uturn',
+      14 => 'turn|sharp left',
+      15 => 'turn|left',
+      16 => 'turn|slight left',
+      17 => 'on ramp|straight',
+      18 => 'on ramp|right',
+      19 => 'on ramp|left',
+      20 => 'off ramp|right',
+      21 => 'off ramp|left',
+      22 => 'continue|straight',
+      23 => 'fork|slight right',
+      24 => 'fork|slight left',
+      25 || 37 || 38 => 'merge|',
+      27 => 'exit roundabout|',
+      28 => 'ferry|',
+      _ => 'continue|straight',
+    };
+  }
+
 }
 
 /// Decodes an encoded polyline (precision 6, the Valhalla format) into
-/// [lat, lon] pairs. Standard Google/Mapbox algorithm with 1e6 scale.
+/// [lat, lon] pairs.
 List<List<double>> decodePolyline6(String encoded) {
   final out = <List<double>>[];
   var index = 0, lat = 0, lng = 0;

@@ -48,7 +48,9 @@ class Overpass {
     final running = _inflight[ql];
     if (running != null) return running;
     final fut = _query(ql, minGap);
-    final wrapped = fut.whenComplete(() => _inflight.remove(ql));
+    final wrapped = fut.whenComplete(() {
+      _inflight.remove(ql);
+    });
     _inflight[ql] = wrapped;
     return wrapped;
   }

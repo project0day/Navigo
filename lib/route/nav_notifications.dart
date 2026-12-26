@@ -1,73 +1,138 @@
-/// v5.7: PREMIUM TURN-BY-TURN NOTIFICATIONS + the location foreground
-/// service.
-///
-/// The user: «самое главное нет ПУШ уведомлений как без них? нужен … пуш
-/// уведомления красивые чтобы знать куда ехать пуш на заблокированном
-/// тоже красиво и удобно было бы чтобы навигация работала».
-///
-/// Implementation (no new packages — build-safe in this sandbox):
-///   • NavService.kt — a native FOREGROUND SERVICE (type=location) that
-///     keeps the navigation alive while the screen is off / the app is in
-///     the background;
-///   • the SAME service owns the ongoing «Навигация» notification:
-///     IMPORTANCE_HIGH (heads-up), CATEGORY_NAVIGATION, VISIBILITY_PUBLIC
-///     (full content on the lock screen), BigText style, green accent;
-///   • every maneuver / progress tick re-posts the notification through
-///     the [MethodChannel];
-///   • [keepScreenOn] pins FLAG_KEEP_SCREEN_ON while the HUD is up.
+/// Dart end of `navigo/nav`: the guidance notification and the app window.
 library;
 
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+/// What the guidance notification shows.
+class NavNote {
+  const NavNote({
+    required this.title,
+    required this.text,
+    required this.progress,
+    required this.eta,
+    required this.etaLabel,
+    required this.done,
+    required this.left,
+    required this.sound,
+    required this.soundOn,
+    required this.stop,
+    required this.icon,
+  });
+
+  final String title, text, eta, etaLabel, done, left, sound, stop;
+
+  /// Part of the trip behind, 0–1.
+  final double progress;
+  final bool soundOn;
+  final IconData icon;
+
+  String get sig => [
+        title, text, eta, done, left, soundOn, (progress * 200).round(),
+      ].join('|');
+}
 
 class NavNotifications {
   NavNotifications._();
 
   static const MethodChannel _ch = MethodChannel('navigo/nav');
 
-  /// POST_NOTIFICATIONS (Android 13+) + ACCESS_BACKGROUND_LOCATION
-  /// (Android 10+) so locked-screen navigation keeps tracking.
-  static Future<void> requestPermissions() async {
+  /// [action]: a notification button, "sound" or "stop".
+  /// [pip]: the app went into or out of the small window.
+  /// [window]: guidance outlived its window and has got a new one.
+  static void listen({
+    required void Function(String) action,
+    required void Function(bool) pip,
+    required void Function() window,
+  }) {
+    _ch.setMethodCallHandler((c) async {
+      switch (c.method) {
+        case 'action':
+          action(c.arguments as String);
+        case 'pip':
+          pip(c.arguments == true);
+        case 'window':
+          window();
+      }
+    });
+  }
+
+  static Future<void> _call(String method, [Object? args]) async {
     try {
-      await _ch.invokeMethod('requestPermissions');
+      await _ch.invokeMethod<void>(method, args);
     } catch (_) {}
   }
 
-  /// Starts (or updates) the navigation notification. [title] — the next
-  /// maneuver, [text] — street + ETA. The first call starts the FGS.
-  static Future<void> show({
-    required String title,
-    required String text,
-  }) async {
-    try {
-      await _ch.invokeMethod('show', {'title': title, 'text': text});
-    } catch (_) {}
+  /// Notifications and background location, so that guidance goes on with
+  /// the screen locked.
+  static Future<void> requestPermissions() => _call('requestPermissions');
+
+  /// A plain notification. The first call starts the foreground service.
+  static Future<void> update({required String title, required String text}) =>
+      _call('show', {'title': title, 'text': text});
+
+  static IconData? _iconSent;
+
+  static Future<void> guide(NavNote n) async {
+    Uint8List? icon;
+    if (_iconSent != n.icon) {
+      icon = await _png(n.icon);
+      _iconSent = n.icon;
+    }
+    await _call('show', {
+      'title': n.title,
+      'text': n.text,
+      'progress': n.progress,
+      'eta': n.eta,
+      'etaLabel': n.etaLabel,
+      'done': n.done,
+      'left': n.left,
+      'sound': n.sound,
+      'soundOn': n.soundOn,
+      'stop': n.stop,
+      'icon': ?icon,
+    });
   }
 
-  /// Convenience alias — every progress tick calls [update].
-  static Future<void> update({
-    required String title,
-    required String text,
-  }) =>
-      show(title: title, text: text);
-
-  /// Removes the notification and stops the foreground service.
-  static Future<void> stop() async {
-    try {
-      await _ch.invokeMethod('stop');
-    } catch (_) {}
+  static Future<Uint8List?> _png(IconData icon) async {
+    const size = 120.0;
+    final rec = ui.PictureRecorder();
+    final p = TextPainter(
+      textDirection: TextDirection.ltr,
+      text: TextSpan(
+        text: String.fromCharCode(icon.codePoint),
+        style: TextStyle(
+          fontSize: size,
+          height: 1,
+          fontFamily: icon.fontFamily,
+          package: icon.fontPackage,
+          color: Colors.white,
+          fontVariations: const [ui.FontVariation('wght', 600)],
+        ),
+      ),
+    )..layout();
+    p.paint(Canvas(rec), Offset((size - p.width) / 2, (size - p.height) / 2));
+    final pic = rec.endRecording();
+    final img = await pic.toImage(size.toInt(), size.toInt());
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    pic.dispose();
+    img.dispose();
+    p.dispose();
+    return data?.buffer.asUint8List();
   }
 
-  /// Keeps the screen awake while the navigation HUD is on screen.
-  static Future<void> keepScreenOn(bool on) async {
-    try {
-      await _ch.invokeMethod('keepScreenOn', {'on': on});
-    } catch (_) {}
-  }
+  static Future<void> stop() => _call('stop');
 
-  /// v5.8: hands a place / ETA to the Android share sheet (ACTION_SEND).
-  static Future<void> shareText(String title, String text) async {
-    try {
-      await _ch.invokeMethod('share', {'title': title, 'text': text});
-    } catch (_) {}
-  }
+  static Future<void> keepScreenOn(bool on) => _call('keepScreenOn', {'on': on});
+
+  /// Whether leaving the app shrinks it to a small window.
+  static Future<void> allowPip(bool on) => _call('pip', on);
+
+  /// Steps aside without closing.
+  static Future<void> leaveApp() => _call('leave');
+
+  static Future<void> shareText(String title, String text) =>
+      _call('share', {'title': title, 'text': text});
 }

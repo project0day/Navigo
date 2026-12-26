@@ -1,25 +1,17 @@
-/// v6.5 APPLE-STYLE POI CHIPS («отрисовка poi — совершенно другой стиль»).
-///
-/// The Apple-Maps-like cartographies (Atlas / Onyx, see apple_docs.dart)
-/// render every point of interest as a COLORED CHIP — a soft circular
-/// badge with a category glyph — exactly like Apple Maps does:
-///   • light theme:  white/cream chip + saturated colored glyph;
-///   • dark theme:   charcoal chip + muted colored glyph.
-///
-/// The chips are drawn on a Flutter canvas at style-load time and
-/// registered with MapLibre via addImage() (no PNG assets, no sprite
-/// sheet, no network). The style documents reference them through the
-/// `icon-image` match expressions baked into apple_docs.dart
-/// (names: a-food, a-cafe, a-bar, a-shop, a-health, …).
+/// POI chips: category-colored gradient discs drawn on a Flutter canvas at
+/// style-load time and registered via addImage(). Names (a-food, a-shop, …)
+/// match the icon-image expressions of the styles; colors come from
+/// carto/carto_palette.dart so chips and their labels share one tone.
 library;
 
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
 import 'sprites.dart';
-import 'style_pack.dart';
+import 'carto/carto_palette.dart';
 
 /// Bitmap size of one chip.
 ///
@@ -32,20 +24,7 @@ import 'style_pack.dart';
 /// is relative to this constant, so it changes resolution, never layout.
 const double kChipSrc = 192;
 
-Clr _clrOf(Color c) {
-  final v = c.toARGB32();
-  return Clr(
-    (v >> 16) & 0xFF,
-    (v >> 8) & 0xFF,
-    v & 0xFF,
-    ((v >> 24) & 0xFF) / 255,
-  );
-}
-
-Color _colorOf(Clr c) =>
-    Color.fromARGB(((c.a * 255).round()).clamp(0, 255), c.r, c.g, c.b);
-
-// ── Category palette (Apple-like) ─────────────────────────────────────────
+// ── Category palette ──────────────────────────────────────────
 const Color _kOrange = Color(0xFFF28322);
 const Color _kPink = Color(0xFFE0517E);
 const Color _kRed = Color(0xFFE2484F);
@@ -356,56 +335,65 @@ Path _gPoi() =>
 
 final Map<String, Uint8List> _chipCache = {};
 
-/// Draws one Apple-style chip and returns PNG bytes for addImage().
-/// With a [deco] the chip is painted in the ACTIVE basemap palette (Atlas
-/// family); without it the neutral white/charcoal Apple defaults are kept.
-Future<Uint8List> _renderChip(
-  _ChipSpec spec,
-  bool dark,
-  AtlasDeco? deco,
-) async {
+/// Bump when the chip artwork changes.
+const _kChipRev = 4;
+
+Future<Uint8List> _diskChip(_ChipSpec spec, bool dark) async {
+  File? f;
+  try {
+    final dir = Directory('${Directory.systemTemp.path}/chips$_kChipRev');
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    f = File('${dir.path}/${spec.name.replaceAll(RegExp(r'[^a-z0-9-]'), '_')}_$dark.png');
+    if (f.existsSync()) {
+      final b = await f.readAsBytes();
+      if (b.length > 64) return b;
+    }
+  } catch (_) {}
+  final b = await _renderChip(spec, dark);
+  try {
+    await f?.writeAsBytes(b, flush: false);
+  } catch (_) {}
+  return b;
+}
+
+/// Draws one chip and returns PNG bytes for addImage(): a category-colored
+/// gradient disc with a dark glyph on dark maps and a white glyph on light
+/// ones.
+Future<Uint8List> _renderChip(_ChipSpec spec, bool dark) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   final s = kChipSrc;
   final center = Offset(s / 2, s / 2);
-  final r = s * 0.325; // disc radius, % of canvas
+  final r = s * 0.44;
 
-  final body = deco == null
-      ? (dark ? const Color(0xFF23262C) : Colors.white)
-      : _colorOf(deco.chipBody);
-  final ring = deco == null
-      ? (dark
-            ? Colors.white.withValues(alpha: 0.10)
-            : Colors.black.withValues(alpha: 0.10))
-      : _colorOf(deco.chipRing);
-  final baseGlyph = dark ? spec.dark : spec.light;
-  final glyphColor = deco == null
-      ? baseGlyph
-      : _colorOf(deco.glyphFor(_clrOf(baseGlyph)));
+  final color = chipColor(spec.name, dark: dark);
+  final ring = dark ? const Color(0xFF1B2230) : Colors.white;
+  final glyphColor = dark
+      ? Color.lerp(color, Colors.black, 0.78)!
+      : Colors.white;
 
-  // Soft drop shadow (the Apple chip "floats" above the map).
   canvas.drawCircle(
     center + Offset(0, s * 0.017),
     r,
     Paint()
-      ..color = Colors.black.withValues(alpha: 0.22)
-      ..maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, s * 0.0333),
+      ..color = Colors.black.withValues(alpha: dark ? 0.40 : 0.22)
+      ..maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, s * 0.02),
   );
-
-  // Chip body.
-  canvas.drawCircle(center, r, Paint()..color = body);
+  canvas.drawCircle(center, r, Paint()..color = ring);
+  final bodyR = r - s * 0.026;
+  final body = Rect.fromCircle(center: center, radius: bodyR);
   canvas.drawCircle(
     center,
-    r,
+    bodyR,
     Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = s * 0.034
-      ..color = ring,
+      ..shader = ui.Gradient.linear(body.topCenter, body.bottomCenter, [
+        Color.lerp(color, Colors.white, dark ? 0.16 : 0.12)!,
+        Color.lerp(color, Colors.black, dark ? 0.14 : 0.10)!,
+      ]),
   );
 
-  // Category glyph: the 24×24 design box scaled to ~60% of the chip.
   final glyph = spec.glyph();
-  final box = s * 0.50; // glyph design box, % of canvas
+  final box = s * 0.52;
   final scale = box / 24;
   canvas.save();
   canvas.translate(center.dx - box / 2, center.dy - box / 2);
@@ -414,9 +402,7 @@ Future<Uint8List> _renderChip(
     glyph,
     Paint()
       ..color = glyphColor
-      ..style = PaintingStyle.fill
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round,
+      ..style = PaintingStyle.fill,
   );
   canvas.restore();
 
@@ -426,39 +412,31 @@ Future<Uint8List> _renderChip(
   return data!.buffer.asUint8List();
 }
 
-/// Three representative chip hues for the Settings theme previews. With a
-/// [deco] they are harmonised exactly like the real chips of that basemap.
-List<Color> poiChipSwatches({required bool dark, AtlasDeco? deco}) {
-  final specs = [_kChips[0], _kChips[3], _kChips[5]];
-  return [
-    for (final s in specs)
-      deco == null
-          ? (dark ? s.dark : s.light)
-          : _colorOf(deco.glyphFor(_clrOf(dark ? s.dark : s.light))),
-  ];
+/// Badge color of a chip.
+Color chipColor(String chip, {required bool dark}) {
+  final t = chipTone(chip);
+  return Color(int.parse('FF${dark ? t.badgeNight : t.badgeDay}', radix: 16));
 }
 
-/// Registers all 25 chips for the active Apple-style theme. Called from
-/// [MapEngine.onStyleLoaded] right after the regular app sprites — every
-/// addImage is isolated (one failure must not break the rest).
-///
-/// [deco] paints the chips in the palette of the theme the Atlas engine is
-/// currently drawing; [cacheId] keys the bitmap cache per palette so
-/// switching themes reuses the already-rendered chips (no re-paint stall).
-/// [tag] is the basemap's own image-id namespace (see [chipTagFor]) — the
-/// document registers its `icon-image` references under the same suffixed
-/// names, so no theme can ever inherit another one's bitmaps.
+/// Three representative chip hues for the Settings theme previews.
+List<Color> poiChipSwatches({required bool dark}) => [
+  for (final s in [_kChips[0], _kChips[3], _kChips[5]])
+    chipColor(s.name, dark: dark),
+];
+
+/// Registers all chips for the active basemap; every addImage is isolated.
+/// [cacheId] keys the bitmap cache per basemap; [tag] is the basemap's own
+/// image-id namespace (see chipTagFor).
 Future<void> registerPoiChips(
   Future<void> Function(String name, Uint8List bytes) addImage,
   bool dark, {
-  AtlasDeco? deco,
   String cacheId = '',
   String tag = '',
 }) async {
   for (final spec in _kChips) {
     final key = '${spec.name}|$dark|$cacheId';
     try {
-      final bytes = _chipCache[key] ??= await _renderChip(spec, dark, deco);
+      final bytes = _chipCache[key] ??= await _diskChip(spec, dark);
       await addImage('${spec.name}$tag', bytes);
     } catch (_) {
       // A missing chip degrades to a label-only POI — never fatal.

@@ -1,8 +1,3 @@
-/// v5.8: sunrise / sunset — the engine behind «Ночная карта по закату».
-/// Classic NOAA solar-position algorithm (the "Sunrise equation" from the
-/// General Solar Position Calculations), no API, no package: date + lat/lon
-/// in, UTC instants out. ±2 min accuracy is far beyond what an auto theme
-/// switch needs.
 library;
 
 import 'dart:math' as math;

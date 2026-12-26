@@ -4,9 +4,11 @@ import 'package:provider/provider.dart';
 
 import 'app_shell.dart';
 import 'core/app_state.dart';
+import 'core/dlog.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  DLog.init();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   SystemChrome.setSystemUIOverlayStyle(
     const SystemUiOverlayStyle(

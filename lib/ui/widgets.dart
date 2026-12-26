@@ -2,8 +2,10 @@
 library;
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
@@ -57,7 +59,7 @@ class RoundFab extends StatelessWidget {
     this.tooltip,
     this.active = false,
     this.busy = false,
-    this.size = 48,
+    this.size = 50,
     this.child,
   });
 
@@ -65,53 +67,151 @@ class RoundFab extends StatelessWidget {
   final VoidCallback onTap;
   final String? tooltip;
   final bool active;
-
-  /// v6.4: true while the underlying operation «ищет» — the button SPINS
-  /// (a slim ring replaces the icon) instead of sitting still.
   final bool busy;
   final double size;
-
-  /// Optional icon override (e.g. the rotating compass needle).
   final Widget? child;
 
   @override
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
+    final fg = active ? t.onPrimary : t.onBackground;
     return Tooltip(
       message: tooltip ?? '',
-      child: Material(
-        color: active
-            ? t.primary
-            : t.isDark
-            ? t.surface.withValues(alpha: 0.96)
-            : t.surface,
-        borderRadius: BorderRadius.circular(size / 2),
-        child: InkWell(
-          customBorder: CircleBorder(),
-          onTap: onTap,
-          child: SizedBox(
-            width: size,
-            height: size,
-            child: busy
-                ? Padding(
-                    padding: const EdgeInsets.all(13),
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2.2,
-                      strokeCap: StrokeCap.round,
-                      color: active ? t.onPrimary : t.primary,
-                    ),
-                  )
-                : child ??
-                      Icon(
-                        icon,
-                        size: 22,
-                        color: active ? t.onPrimary : t.onBackground,
+      child: LiquidGlass(
+        tint: active ? t.primary : null,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: SizedBox(
+              width: size,
+              height: size,
+              child: busy
+                  ? Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        strokeCap: StrokeCap.round,
+                        color: active ? t.onPrimary : t.primary,
                       ),
+                    )
+                  : child ??
+                        Icon(icon, size: 23, color: fg, fill: active ? 1 : 0),
+            ),
           ),
         ),
       ),
     );
   }
+}
+
+/// Frosted, translucent surface with a lit rim, used for every control that
+/// floats over the map.
+class LiquidGlass extends StatelessWidget {
+  const LiquidGlass({
+    super.key,
+    required this.child,
+    this.radius = 999,
+    this.tint,
+  });
+
+  final Widget child;
+  final double radius;
+  final Color? tint;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final br = BorderRadius.circular(radius);
+    final fill = tint != null
+        ? [tint!.withValues(alpha: 0.94), tint!.withValues(alpha: 0.82)]
+        : t.isDark
+            ? const [Color(0x9E2B3344), Color(0x80151A24)]
+            : const [Color(0xC7FFFFFF), Color(0x99FFFFFF)];
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: br,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: t.isDark ? 0.30 : 0.13),
+            blurRadius: 22,
+            offset: const Offset(0, 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: br,
+        child: BackdropFilter.grouped(
+          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          child: CustomPaint(
+            foregroundPainter: _GlassRim(radius, t.isDark, tint != null),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: br,
+                gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: fill,
+                ),
+              ),
+              child: child,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _GlassRim extends CustomPainter {
+  const _GlassRim(this.radius, this.dark, this.tinted);
+  final double radius;
+  final bool dark, tinted;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = math.min(radius, size.shortestSide / 2);
+    final rect = Offset.zero & size;
+    final rr = RRect.fromRectAndRadius(rect.deflate(0.6), Radius.circular(r));
+    final hi = dark || tinted ? 0.42 : 0.95;
+    canvas.drawRRect(
+      rr,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..shader = ui.Gradient.linear(
+          rect.topLeft,
+          rect.bottomRight,
+          [
+            Colors.white.withValues(alpha: hi),
+            Colors.white.withValues(alpha: dark ? 0.04 : 0.25),
+            Colors.white.withValues(alpha: dark ? 0.16 : 0.6),
+          ],
+          const [0, 0.55, 1],
+        ),
+    );
+    final sheen = Rect.fromLTWH(0, 0, size.width, size.height * 0.5);
+    canvas.save();
+    canvas.clipRRect(RRect.fromRectAndRadius(rect, Radius.circular(r)));
+    canvas.drawRect(
+      sheen,
+      Paint()
+        ..shader = ui.Gradient.linear(
+          sheen.topCenter,
+          sheen.bottomCenter,
+          [
+            Colors.white.withValues(alpha: dark ? 0.08 : 0.22),
+            Colors.white.withValues(alpha: 0),
+          ],
+        ),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_GlassRim old) =>
+      old.radius != radius || old.dark != dark || old.tinted != tinted;
 }
 
 class PrimaryButton extends StatelessWidget {
@@ -168,35 +268,12 @@ class PrimaryButton extends StatelessWidget {
   }
 }
 
-/// Sheet open-bookkeeping (v5.6).
-///
-/// v5.5 shipped a single boolean guard («ONE sheet at a time») to kill the
-/// user's duplicate-window bug. It OVERSHOT: the guard silently swallowed
-/// every NESTED open — Настройки → Темы карты / Оффлайн-карты did NOTHING
-/// (the settings sheet was already open), the planner's endpoint fields
-/// felt dead (their search sheet never came up), and «Построить маршрут…»
-/// on a place card was a no-op. The user: «в настройках темы и оффлайн не
-/// открываются! … в окне маршрут нельзя ничего сделать».
-///
-/// v5.6 model: sheets are identified by a TAG. The SAME tag can never be
-/// opened twice (the duplicate-window guard lives on), but a DIFFERENT
-/// sheet is allowed to stack ON TOP of an open one — exactly like modal
-/// routes: Настройки → Темы → pick → back to Настройки.
 final Set<String> _openSheetTags = <String>{};
 
 /// True while ANY lux sheet is on screen. The map-tap handler uses this to
 /// ignore taps under a modal barrier.
 bool get luxSheetOpen => _openSheetTags.isNotEmpty;
 
-/// v5.5 CLASSIC BOTTOM SHEET (the user: «sheets меню — это выезжающие снизу
-/// окна, а ты херово сделал»):
-///   • full-width, attached to the very bottom edge (no floating margins) —
-///     a real Google-Maps-style sheet, rounded TOP corners only;
-///   • a drag handle (tap it or drag the sheet down to close);
-///   • keyboard-aware WITHOUT touching the map: the Home scaffold now runs
-///     with resizeToAvoidBottomInset:false, and the sheet lifts itself via
-///     viewInsets padding — the map NEVER moves underneath;
-///   • clears the nav bar via viewPadding, so nothing hides behind it.
 Future<T?> showLuxSheet<T>({
   required BuildContext context,
   required WidgetBuilder builder,
@@ -384,7 +461,7 @@ class LuxSheetHeader extends StatelessWidget {
           IconButton(
             tooltip: S.of('close'),
             onPressed: onClose ?? () => Navigator.of(context).maybePop(),
-            icon: Icon(Icons.close_rounded, size: 21, color: t.textMuted),
+            icon: Icon(Symbols.close_rounded, size: 21, color: t.textMuted),
           ),
         ],
       ),
@@ -482,9 +559,6 @@ class LuxGroupCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: t.surface,
         borderRadius: BorderRadius.circular(18),
-        // v6.7: the rim used to be a 0.55 hairline on a sheet of the very
-        // same colour — «бортики макетов не видны». A full-strength stroke
-        // plus a soft lift makes each group read as its own card.
         border: Border.all(
           color: t.outline.withValues(alpha: t.isDark ? 0.9 : 0.75),
         ),
@@ -634,11 +708,6 @@ class LuxSwitch extends StatelessWidget {
   }
 }
 
-/// A full-width choice pill.
-///
-/// Hand-rolled instead of [SegmentedButton]: Material draws a vertical tick
-/// between every pair of segments («линии вертикальные» in the user's
-/// screenshot), and those ticks cannot be turned off.
 class LuxSegment<T> extends StatelessWidget {
   const LuxSegment({
     super.key,
@@ -745,6 +814,142 @@ class _LuxSegmentPill<T> extends StatelessWidget {
                 if (segment.label != null) segment.label!,
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Segmented picker with a sliding thumb.
+class LuxSeg<T> extends StatelessWidget {
+  const LuxSeg({
+    super.key,
+    required this.value,
+    required this.options,
+    required this.onChanged,
+  });
+
+  final T value;
+  final List<(T, String, IconData?)> options;
+  final ValueChanged<T> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final n = options.length;
+    final idx = options.indexWhere((o) => o.$1 == value).clamp(0, n - 1);
+    final withIcons = options.any((o) => o.$3 != null);
+    final h = withIcons && n > 2 ? 58.0 : 38.0;
+    final thumb = t.isDark
+        ? Color.lerp(t.surface, Colors.white, 0.13)!
+        : Colors.white;
+    return Container(
+      height: h,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: t.isDark
+            ? Colors.black.withValues(alpha: 0.28)
+            : t.onBackground.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Stack(
+        children: [
+          AnimatedAlign(
+            duration: const Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            alignment: Alignment(n == 1 ? 0 : -1 + 2 * idx / (n - 1), 0),
+            child: FractionallySizedBox(
+              widthFactor: 1 / n,
+              heightFactor: 1,
+              child: Container(
+                decoration: BoxDecoration(
+                  color: thumb,
+                  borderRadius: BorderRadius.circular(9),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Color(0x26000000),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Positioned.fill(
+            child: Row(
+            children: [
+              for (final (i, o) in options.indexed)
+                Expanded(
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => onChanged(o.$1),
+                    child: _segLabel(t, o, i == idx, h > 40),
+                  ),
+                ),
+            ],
+          ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _segLabel(LuxTheme t, (T, String, IconData?) o, bool on, bool tall) {
+    final c = on ? t.onBackground : t.textMuted;
+    final text = Text(
+      o.$2,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: tall ? 12 : 13.5,
+        fontWeight: on ? FontWeight.w700 : FontWeight.w500,
+        color: c,
+      ),
+    );
+    if (o.$3 == null) return Center(child: text);
+    final icon = Icon(o.$3, size: tall ? 20 : 17, color: on ? t.primary : c, fill: on ? 1 : 0);
+    return tall
+        ? Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [icon, const SizedBox(height: 3), text],
+          )
+        : Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [icon, const SizedBox(width: 6), Flexible(child: text)],
+          );
+  }
+}
+
+/// 44px round surface button.
+class LuxRoundButton extends StatelessWidget {
+  const LuxRoundButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: t.surface,
+        shape: const CircleBorder(),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Icon(icon, size: 22, color: t.onBackground),
           ),
         ),
       ),
