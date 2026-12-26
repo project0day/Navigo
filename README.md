@@ -120,6 +120,7 @@ incomplete. The signs on the road always come first.
 
 ## License
 
-The source in this repository is not licensed for reuse yet — all rights are
-reserved by the author. Third-party code, styles and data above keep their own
-licenses.
+Navigo is free software under the [GNU General Public License v3.0](LICENSE).
+You may use, study, change and share it; a changed version you distribute must
+stay open under the same licence. Third-party code, map styles, voices and data
+listed above keep their own licences.

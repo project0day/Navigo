@@ -109,7 +109,7 @@ const Map<String, List<String>> _t = {
   'abData': ['Источники данных', 'Data sources', 'Sources des données', 'Fuentes de datos', 'Datenquellen'],
   'abDataSub': ['Карта, снимки, маршруты, места', 'Map, imagery, routes, places', 'Carte, images, itinéraires, lieux', 'Mapa, imágenes, rutas, lugares', 'Karte, Bilder, Routen, Orte'],
   'abLicenses': ['Лицензии', 'Licences', 'Licences', 'Licencias', 'Lizenzen'],
-  'abLicensesSub': ['Библиотеки внутри приложения', 'Libraries inside the app', 'Bibliothèques utilisées', 'Bibliotecas incluidas', 'Enthaltene Bibliotheken'],
+  'abLicensesSub': ['Navigo: GPL-3.0. Библиотеки: свои лицензии', 'Navigo: GPL-3.0. Libraries: their own', 'Navigo : GPL-3.0. Bibliothèques : les leurs', 'Navigo: GPL-3.0. Bibliotecas: las suyas', 'Navigo: GPL-3.0. Bibliotheken: eigene'],
   'abSafety': ['Данные карты могут быть неполными. Знаки и обстановка на дороге всегда важнее подсказок.', 'Map data can be incomplete. Signs and the real road always come first.', 'Les données peuvent être incomplètes. La signalisation et la route réelle priment toujours.', 'Los datos pueden estar incompletos. Las señales y la vía real siempre mandan.', 'Kartendaten können unvollständig sein. Schilder und Verkehrslage gehen immer vor.'],
   'dataLead': ['Приложение работает на открытых данных. Спасибо всем, кто их собирает.', 'The app runs on open data. Thanks to everyone who collects it.', "L'application utilise des données ouvertes. Merci à tous les contributeurs.", 'La aplicación usa datos abiertos. Gracias a quienes los recopilan.', 'Die App nutzt offene Daten. Danke an alle, die sie sammeln.'],
   'dataMap': ['Карта', 'Map', 'Carte', 'Mapa', 'Karte'],
