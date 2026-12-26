@@ -44,7 +44,8 @@ class AboutPage extends StatelessWidget {
       body: SafeArea(
         bottom: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+          padding: EdgeInsets.fromLTRB(
+              16, 8, 16, 32 + MediaQuery.paddingOf(context).bottom),
           children: [
             LuxPageHeader(title: S.of('secAbout'), subtitle: pt('abLead')),
             LuxCard(
@@ -182,7 +183,8 @@ class DataPage extends StatelessWidget {
       body: SafeArea(
         bottom: false,
         child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+          padding: EdgeInsets.fromLTRB(
+              16, 8, 16, 32 + MediaQuery.paddingOf(context).bottom),
           children: [
             LuxPageHeader(title: pt('abData'), subtitle: pt('dataLead')),
             LuxCard(

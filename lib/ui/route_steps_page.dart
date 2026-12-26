@@ -26,7 +26,8 @@ class RouteStepsPage extends StatelessWidget {
       body: SafeArea(
         bottom: false,
         child: ListView.builder(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+          padding: EdgeInsets.fromLTRB(
+              16, 12, 16, 32 + MediaQuery.paddingOf(context).bottom),
           itemCount: steps.length + 1,
           itemBuilder: (_, i) {
             if (i == 0) {
