@@ -38,6 +38,7 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
         private set
 
     init {
+        SatTiles.install(context)
         RoadsChannel(context, engine)
         nav.setMethodCallHandler(::onNav)
         links.setMethodCallHandler { call, result ->

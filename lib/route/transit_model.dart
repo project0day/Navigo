@@ -46,6 +46,9 @@ class TransitLeg {
     this.agency = '',
     this.platform = '',
     this.realTime = false,
+    this.tripId = '',
+    this.planned,
+    this.plannedEnd,
     this.stops = const [],
   });
 
@@ -69,6 +72,17 @@ class TransitLeg {
   final String headsign;
   final String agency;
   final bool realTime;
+
+  /// Id of the run, to ask for its delay again.
+  final String tripId;
+
+  /// Timetable times; [depart] and [arrive] already hold the delay.
+  final DateTime? planned, plannedEnd;
+
+  /// Minutes behind the timetable at boarding.
+  int get lateMin => !realTime || planned == null
+      ? 0
+      : (depart.difference(planned!).inSeconds / 60).round();
 
   /// Where to board, when the feed knows it.
   final String platform;
@@ -111,6 +125,9 @@ class TransitItinerary {
     }
     return s;
   }
+
+  /// The delay of the first vehicle.
+  int get lateMin => legs.where((l) => !l.isWalk).firstOrNull?.lateMin ?? 0;
 
   bool get hasRealTime => legs.any((l) => l.realTime);
 }

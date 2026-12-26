@@ -118,7 +118,11 @@ class LuxPlace {
     this.icon = kDefaultPlaceIcon,
     this.distanceKm,
     this.category,
+    this.lists = const [],
   });
+
+  /// Ids of the [PlaceList]s a saved place is in.
+  final List<String> lists;
 
   /// OSM class of a geocoded place (pharmacy, theatre, street…).
   final String? category;
@@ -147,6 +151,7 @@ class LuxPlace {
     if (colorIdx != 0) 'color': colorIdx,
     if (icon != kDefaultPlaceIcon) 'icon': icon,
     if (category != null) 'cat': category!,
+    if (lists.isNotEmpty) 'lists': lists,
   };
 
   factory LuxPlace.fromJson(Map<String, dynamic> j) => LuxPlace(
@@ -158,6 +163,10 @@ class LuxPlace {
     colorIdx: (j['color'] as num?)?.toInt() ?? 0,
     icon: (j['icon'] ?? kDefaultPlaceIcon) as String,
     category: j['cat'] as String?,
+    lists: [
+      for (final l in (j['lists'] is List ? j['lists'] as List : const []))
+        if (l is String) l,
+    ],
   );
 
   LuxPlace copyWith({
@@ -165,6 +174,7 @@ class LuxPlace {
     String? subtitle,
     String? kind,
     int? colorIdx,
+    List<String>? lists,
   }) => LuxPlace(
     name: name ?? this.name,
     subtitle: subtitle ?? this.subtitle,
@@ -174,7 +184,42 @@ class LuxPlace {
     colorIdx: colorIdx ?? this.colorIdx,
     icon: icon,
     category: category,
+    lists: lists ?? this.lists,
   );
+}
+
+/// A named set of saved places.
+class PlaceList {
+  const PlaceList({
+    required this.id,
+    this.name = '',
+    this.icon = kDefaultPlaceIcon,
+    this.colorIdx = 0,
+  });
+
+  final String id;
+
+  /// Empty for the ready-made lists, they are named in the app's language.
+  final String name;
+  final String icon;
+  final int colorIdx;
+
+  static const ready = [
+    PlaceList(id: 'want', icon: 'travel', colorIdx: 3),
+    PlaceList(id: 'food', icon: 'food', colorIdx: 2),
+  ];
+
+  Map<String, Object> toJson() =>
+      {'id': id, 'name': name, 'icon': icon, 'color': colorIdx};
+
+  static PlaceList? read(Object? j) => j is Map && j['id'] is String
+      ? PlaceList(
+          id: j['id'] as String,
+          name: (j['name'] ?? '') as String,
+          icon: (j['icon'] ?? kDefaultPlaceIcon) as String,
+          colorIdx: (j['color'] as num?)?.toInt() ?? 0,
+        )
+      : null;
 }
 
 /// A trip that was started once and can be repeated.
@@ -306,6 +351,7 @@ class AppState extends ChangeNotifier {
   // ── Places ────────────────────────────────────────────────────────────
   LuxPlace? home, work;
   final List<LuxPlace> favorites = [];
+  final List<PlaceList> lists = [...PlaceList.ready];
 
   final List<LuxPlace> recents = [];
 
@@ -402,6 +448,7 @@ class AppState extends ChangeNotifier {
         'home': home?.toJson(),
         'work': work?.toJson(),
         'favorites': [for (final f in favorites) f.toJson()],
+        'lists': [for (final l in lists) l.toJson()],
         'recents': [for (final r in recents) r.toJson()],
       });
 
@@ -426,6 +473,11 @@ class AppState extends ChangeNotifier {
     final favs = many(j['favorites']), seen = many(j['recents']);
     if (h != null) await _savePlace('lux.home', home = h);
     if (w != null) await _savePlace('lux.work', work = w);
+    for (final l in (j['lists'] is List ? j['lists'] as List : const [])) {
+      final list = PlaceList.read(l);
+      if (list != null && !lists.any((o) => o.id == list.id)) lists.add(list);
+    }
+    _storeLists();
     favorites.addAll([for (final f in favs) if (!isFavorite(f)) f]);
     await _storeFavorites();
     for (final r in seen) {
@@ -668,6 +720,16 @@ class AppState extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(LuxPlace.fromJson),
       );
+    if (_prefs.getString('lux.lists') case final raw?) {
+      try {
+        final all = [
+          for (final l in jsonDecode(raw) as List) ?PlaceList.read(l),
+        ];
+        lists
+          ..clear()
+          ..addAll(all);
+      } catch (_) {}
+    }
     trips.clear();
     try {
       trips.addAll(
@@ -906,6 +968,32 @@ class AppState extends ChangeNotifier {
     for (final r in recents.where((r) => _samePlace(r, p)).toList()) {
       await renamePoint(r, p.name, p.subtitle);
     }
+  }
+
+  Iterable<LuxPlace> inList(String id) =>
+      favorites.where((f) => f.lists.contains(id));
+
+  void _storeLists() => _prefs.setString(
+      'lux.lists', jsonEncode([for (final l in lists) l.toJson()]));
+
+  void saveList(PlaceList l) {
+    final i = lists.indexWhere((o) => o.id == l.id);
+    i < 0 ? lists.add(l) : lists[i] = l;
+    _storeLists();
+    notifyListeners();
+  }
+
+  /// The places stay saved.
+  Future<void> dropList(String id) async {
+    lists.removeWhere((l) => l.id == id);
+    _storeLists();
+    for (final (i, f) in favorites.indexed.toList()) {
+      if (f.lists.contains(id)) {
+        favorites[i] = f.copyWith(
+            lists: [for (final l in f.lists) if (l != id) l]);
+      }
+    }
+    await _storeFavorites();
   }
 
   Future<void> dropFavorite(LuxPlace p) async {
@@ -1218,6 +1306,7 @@ class RideView {
     required this.stopsLeft,
     required this.legProgress,
     required this.guided,
+    this.lateMin = 0,
   });
 
   /// The current leg.
@@ -1226,6 +1315,9 @@ class RideView {
   final DateTime departs, eta;
   final int stopsLeft;
   final double legProgress;
+
+  /// Delay of the vehicle to wait for.
+  final int lateMin;
 
   /// Walking with turn-by-turn directions.
   final bool guided;

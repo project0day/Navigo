@@ -13,6 +13,7 @@ import '../core/strings.dart';
 import '../map/style_pack.dart';
 import '../offline/regions.dart';
 import '../offline/road_tiles.dart';
+import 'address_section.dart';
 import 'page_parts.dart';
 import 'widgets.dart';
 
@@ -345,6 +346,8 @@ class _OfflinePageState extends State<OfflinePage> {
                               ),
                       ),
                     ],
+                    const SizedBox(height: 22),
+                    const AddressSection(),
                     if (!_roads.isEmpty) ...[
                       const SizedBox(height: 22),
                       LuxSection(S.of('roadsTitle')),

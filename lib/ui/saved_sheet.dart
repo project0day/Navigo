@@ -7,7 +7,9 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../core/place_icons.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
 import 'place_editor.dart';
+import 'place_lists.dart';
 import 'widgets.dart';
 
 /// What the caller should do with the returned place.
@@ -25,17 +27,28 @@ Future<SavedPick?> showSavedSheet(BuildContext context) => showLuxSheet(
       builder: (_) => const SavedSheet(),
     );
 
-class SavedSheet extends StatelessWidget {
+class SavedSheet extends StatefulWidget {
   const SavedSheet({super.key});
+
+  @override
+  State<SavedSheet> createState() => _SavedSheetState();
+}
+
+class _SavedSheetState extends State<SavedSheet> {
+  String? _list;
 
   @override
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
     final state = context.watch<AppState>();
+    final list = state.lists.where((l) => l.id == _list).firstOrNull;
     final entries = <_SavedEntry>[
-      if (state.home != null) _SavedEntry(state.home!, SavedKind.home),
-      if (state.work != null) _SavedEntry(state.work!, SavedKind.work),
-      for (final f in state.favorites) _SavedEntry(f, SavedKind.favorite),
+      if (list == null) ...[
+        if (state.home != null) _SavedEntry(state.home!, SavedKind.home),
+        if (state.work != null) _SavedEntry(state.work!, SavedKind.work),
+      ],
+      for (final f in list == null ? state.favorites : state.inList(list.id))
+        _SavedEntry(f, SavedKind.favorite),
     ];
 
     return Column(
@@ -51,24 +64,59 @@ class SavedSheet extends StatelessWidget {
                 color: t.primary.withValues(alpha: 0.14),
                 borderRadius: BorderRadius.circular(13),
               ),
-              child: Icon(Symbols.star_rounded, color: t.primary),
+              child: Icon(
+                  list == null ? Symbols.star_rounded : placeIcon(list.icon),
+                  color: list == null ? t.primary : listColor(list)),
             ),
             const SizedBox(width: 12),
             Expanded(
               child: Text(
-                S.of('favorites'),
+                list == null ? S.of('favorites') : listTitle(list),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
                   fontSize: 17,
                   fontWeight: FontWeight.w800,
                 ),
               ),
             ),
+            if (list != null)
+              IconButton(
+                tooltip: pt('listEdit'),
+                onPressed: () => editList(context, list),
+                icon: const Icon(Symbols.edit_rounded, size: 21),
+              ),
             IconButton(
               tooltip: S.of('close'),
               onPressed: () => Navigator.of(context).pop(),
               icon: const Icon(Symbols.close_rounded),
             ),
           ],
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 40,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: [
+              ListChip.all(
+                on: list == null,
+                count: state.favorites.length,
+                onTap: () => setState(() => _list = null),
+              ),
+              for (final l in state.lists)
+                ListChip(
+                  list: l,
+                  on: l.id == _list,
+                  count: state.inList(l.id).length,
+                  onTap: () => setState(() => _list = l.id),
+                ),
+              ListChip.add(onTap: () async {
+                final l = await editList(context);
+                if (l != null && mounted) setState(() => _list = l.id);
+              }),
+            ],
+          ),
         ),
         const SizedBox(height: 10),
         if (entries.isEmpty)
@@ -79,12 +127,12 @@ class SavedSheet extends StatelessWidget {
                 Icon(Symbols.star_border_rounded, size: 44, color: t.outline),
                 const SizedBox(height: 10),
                 Text(
-                  S.of('emptyFavorites'),
+                  list == null ? S.of('emptyFavorites') : pt('listEmpty'),
                   style: TextStyle(color: t.textMuted, fontSize: 14),
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  S.of('emptyFavoritesHint'),
+                  list == null ? S.of('emptyFavoritesHint') : pt('listHint'),
                   textAlign: TextAlign.center,
                   style: TextStyle(color: t.textMuted, fontSize: 12.5),
                 ),

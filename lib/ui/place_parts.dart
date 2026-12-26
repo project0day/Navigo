@@ -167,6 +167,48 @@ class PhotoStrip extends StatelessWidget {
   }
 }
 
+/// A small picture from the web, kept on the phone.
+class CachedPicture extends StatefulWidget {
+  const CachedPicture({
+    super.key,
+    required this.url,
+    required this.width,
+    required this.height,
+    required this.fit,
+  });
+
+  final String url;
+  final double width, height;
+  final BoxFit fit;
+
+  @override
+  State<CachedPicture> createState() => _CachedPictureState();
+}
+
+class _CachedPictureState extends State<CachedPicture> {
+  late Future<Uint8List?> _bytes = PhotoCache.I.get(widget.url);
+
+  @override
+  void didUpdateWidget(CachedPicture old) {
+    super.didUpdateWidget(old);
+    if (old.url != widget.url) _bytes = PhotoCache.I.get(widget.url);
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+        future: _bytes,
+        builder: (_, snap) => snap.data == null
+            ? const SizedBox.shrink()
+            : Image.memory(
+                snap.data!,
+                width: widget.width,
+                height: widget.height,
+                fit: widget.fit,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
+      );
+}
+
 class PhotoTile extends StatefulWidget {
   const PhotoTile({
     super.key,

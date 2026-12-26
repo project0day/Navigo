@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/strings.dart';
+import '../offline/address_book.dart';
 import 'address.dart';
 import 'place_media.dart';
 import 'place_sources.dart';
@@ -69,6 +70,13 @@ class Geocoding {
           return <LuxPlace>[];
         });
 
+    // What is on the device needs no network and comes first.
+    final kept = russian || q.length < 3
+        ? const <Found>[]
+        : await AddressBook.I.find(q, near: near);
+    if (kept.isNotEmpty) {
+      yield order(kept, words, anchor: near, near: near);
+    }
     final townF = _where(q, wikiLang, france || !russian);
     final basic = Future.wait([
       photon(q, near),
@@ -83,12 +91,12 @@ class Geocoding {
     // Whichever answers first is shown at once, the rest joins it.
     final first = await Future.any([
       basic,
-      open.then((l) => order([for (final s in l) ...s], words,
+      open.then((l) => order([...kept, for (final s in l) ...s], words,
           anchor: near, near: near)),
     ]);
-    if (first.isNotEmpty) yield first;
+    if (first.length > kept.length) yield first;
     final quick = await basic;
-    if (first.isEmpty && quick.isNotEmpty) yield quick;
+    if (first.isEmpty && kept.isEmpty && quick.isNotEmpty) yield quick;
 
     final town = await townF;
     final inTown = town == null
@@ -109,6 +117,7 @@ class Geocoding {
     var all = order(
       [
         ..._ranked(quick),
+        ...kept,
         for (final l in await open) ...l,
         for (final l in inTown) ...l,
         ...text,

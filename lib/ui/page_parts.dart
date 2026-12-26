@@ -6,6 +6,7 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import 'widgets.dart';
 
+const kLuxAmber = Color(0xFFD98300);
 const kLuxGreen = Color(0xFF2FA24F);
 const kLuxRed = Color(0xFFE0484F);
 

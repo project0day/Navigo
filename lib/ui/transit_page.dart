@@ -473,6 +473,12 @@ class _Option extends StatelessWidget {
                             ),
                           ),
                         ),
+                        if (it.lateMin >= 2)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: _Tag(
+                                pt('lateBy', {'n': '${it.lateMin}'}), kLuxAmber),
+                          ),
                         if (tag != null) _Tag(tag!, kLuxGreen),
                       ],
                     ),
@@ -795,14 +801,14 @@ class TransitStepsPage extends StatelessWidget {
       fontWeight: FontWeight.w500,
       color: t.onBackground.withValues(alpha: 0.82));
 
-  static Widget _time(LuxTheme t, String text) => Padding(
+  static Widget _time(LuxTheme t, String text, {Color? color}) => Padding(
         padding: const EdgeInsets.only(left: 8),
         child: Text(
           text,
           style: TextStyle(
             fontSize: 14.5,
             fontWeight: FontWeight.w700,
-            color: t.textMuted,
+            color: color ?? t.textMuted,
             fontFeatures: const [FontFeature.tabularFigures()],
           ),
         ),
@@ -952,8 +958,11 @@ class _RideStepState extends State<_RideStep> {
             t,
             leg.fromName,
             leg.depart,
+            was: leg.lateMin >= 1 ? leg.planned : null,
             note: leg.platform.isEmpty
-                ? (leg.realTime ? S.of('transitLiveOk') : null)
+                ? (leg.realTime && leg.lateMin < 1
+                    ? S.of('transitLiveOk')
+                    : null)
                 : '${S.of('trPlatform')} ${leg.platform}',
           ),
           InkWell(
@@ -1018,7 +1027,10 @@ class _RideStepState extends State<_RideStep> {
     );
   }
 
-  Widget _stop(LuxTheme t, String text, DateTime at, {String? note}) => Row(
+  /// [was] is the timetable time of a late vehicle.
+  Widget _stop(LuxTheme t, String text, DateTime at,
+          {String? note, DateTime? was}) =>
+      Row(
         children: [
           SizedBox(
             width: 20,
@@ -1050,7 +1062,19 @@ class _RideStepState extends State<_RideStep> {
             const SizedBox(width: 6),
             _Tag(note, kLuxGreen),
           ],
-          TransitStepsPage._time(t, rideClock(at)),
+          if (was != null) ...[
+            const SizedBox(width: 8),
+            Text(
+              rideClock(was),
+              style: TextStyle(
+                fontSize: 13,
+                color: t.textMuted,
+                decoration: TextDecoration.lineThrough,
+              ),
+            ),
+          ],
+          TransitStepsPage._time(t, rideClock(at),
+              color: was == null ? null : kLuxAmber),
         ],
       );
 }

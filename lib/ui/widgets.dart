@@ -360,9 +360,13 @@ class _SheetFrame extends StatelessWidget {
                 // One gutter for every sheet: the frame used to place content
                 // flush on the glass, so card rims read as cut-off edges.
                 padding: const EdgeInsets.symmetric(horizontal: 12),
-                child: scrollable
-                    ? SingleChildScrollView(child: builder(context))
-                    : builder(context),
+                // Rows need a surface of their own to show the touch on.
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: scrollable
+                      ? SingleChildScrollView(child: builder(context))
+                      : builder(context),
+                ),
               ),
             ),
             // Clear the system gesture bar while the keyboard is closed

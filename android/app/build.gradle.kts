@@ -108,6 +108,9 @@ dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     // Same artifact maplibre_gl ships; needed to compile ZoomFling.
     implementation("org.maplibre.gl:android-sdk-opengl:13.5.0")
+    // Same version maplibre_gl uses; needed to compile SatTiles.
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
+    testImplementation("junit:junit:4.13.2")
     // Offline routing engine, MIT: github.com/abrensch/brouter
     implementation(files("libs/brouter-1.7.11-ro.jar"))
 }

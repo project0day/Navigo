@@ -37,6 +37,7 @@ import '../route/route_track.dart';
 import 'nav_hud.dart';
 import '../places/geocoding.dart';
 import '../places/photo_cache.dart';
+import '../places/place_store.dart';
 import '../places/pin_names.dart';
 import '../places/place_hours.dart';
 import '../places/place_text.dart';
@@ -800,6 +801,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // v6.1: bound the photo disk cache (the place-card pipeline) once.
     // ignore: discarded_futures
     PhotoCache.I.prune();
+    unawaited(PlaceStore.open());
     // v5.8: auto-night check right at boot + every 5 minutes.
     _checkAutoNight(state);
     _autoNightTimer = Timer.periodic(const Duration(minutes: 5), (_) {
@@ -1752,8 +1754,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       stopsLeft: ride.stopsLeft,
       legProgress: len <= 0 ? 0 : (done / len).clamp(0.0, 1.0),
       guided: n != null,
+      lateMin: ride.leg.isWalk ? 0 : ride.lateMin(ride.index),
     ));
     _watchClosing(state);
+    unawaited(_askLive(ride));
     unawaited(_drawRide());
     _noteRide(state, ride);
   }
@@ -1814,7 +1818,47 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _replanning = false;
 
   /// The vehicle is gone: the next connection from here.
-  Future<void> _replanRide(TransitSession ride) async {
+  DateTime _liveAt = DateTime(2000);
+  String _lateTold = '';
+
+  /// Delays of the ride ahead, once a minute.
+  Future<void> _askLive(TransitSession ride) async {
+    final now = DateTime.now();
+    if (now.difference(_liveAt).inSeconds < 60) return;
+    final i = ride.nextRide;
+    if (i < 0) return;
+    final leg = ride.plan.legs[i];
+    if (leg.depart.difference(now).inMinutes > 90) return;
+    _liveAt = now;
+    try {
+      final run = await transit.live(leg);
+      if (!mounted || transitRide != ride || ride.arrived || run == null) return;
+      final waiting = ride.nextRide == i && ride.phase != RidePhase.ride;
+      if (run.cancelled) {
+        if (waiting) {
+          DLog.w('ride', 'cancelled ${leg.line}');
+          await _replanRide(ride, why: pt('runCancelled', {'l': leg.line}));
+        }
+        return;
+      }
+      if (run.depart == null || run.arrive == null) return;
+      final before = ride.lateMin(i);
+      ride.live(i, run.depart!, run.arrive!);
+      final late = ride.lateMin(i);
+      if (late != before) DLog.w('ride', '${leg.line} late $before -> $late');
+      final told = '$i/$late';
+      if (waiting && late >= 2 && (late - before).abs() >= 2 && told != _lateTold) {
+        _lateTold = told;
+        final text = pt('runLate', {'l': leg.line, 'n': '$late'});
+        voice?.speak(text);
+        _say(text);
+      }
+    } catch (e) {
+      DLog.w('ride', 'live $e');
+    }
+  }
+
+  Future<void> _replanRide(TransitSession ride, {String? why}) async {
     final to = context.read<AppState>().destination;
     if (_replanning || to == null) return;
     _replanning = true;
@@ -1828,8 +1872,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         toLabel: to.name,
       );
       if (!mounted || transitRide != ride || ride.arrived) return;
-      voice?.speak(S.of('rideMissed'));
-      _say(S.of('rideMissed'));
+      voice?.speak(why ?? S.of('rideMissed'));
+      _say(why ?? S.of('rideMissed'));
       _ride(list.first);
     } catch (e) {
       DLog.w('ride', 'replan $e');

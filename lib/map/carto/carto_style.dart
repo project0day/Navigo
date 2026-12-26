@@ -139,15 +139,20 @@ const Map<String, List<String>> _chipClasses = {
   'a-ferry': ['ferry_terminal', 'harbor'],
 };
 
-/// Esri World Imagery: the satellite base.
-const Map<String, dynamic> _esriSource = {
+/// The satellite base. The native side puts better national surveys in place
+/// of these tiles where there are any (SatTiles.kt).
+///
+/// From space up to tile zoom 12, from planes after that. Two sources, so that
+/// one can dissolve into the other.
+Map<String, dynamic> _satSource(int from, int to) => {
   'type': 'raster',
   'tiles': [
-    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?best=4',
   ],
   'tileSize': 256,
-  'maxzoom': 19,
-  'attribution': 'Esri, Maxar, Earthstar Geographics',
+  'minzoom': from,
+  'maxzoom': to,
+  'attribution': 'Esri, Vantor, IGN, swisstopo, PDOK, PNOA, basemap.at',
 };
 
 /// Road lines kept (faint) over satellite imagery.
@@ -172,7 +177,18 @@ String buildCartoStyle({
         'type': 'background',
         'paint': {'background-color': '#0B0F14'},
       },
-      {'id': 'satellite', 'type': 'raster', 'source': 'esri', 'paint': {}},
+      {'id': 'sat-far', 'type': 'raster', 'source': 'sat-far', 'paint': {}},
+      {
+        'id': 'sat-near',
+        'type': 'raster',
+        'source': 'sat-near',
+        'minzoom': 11.6,
+        'paint': {
+          'raster-opacity': [
+            'interpolate', ['linear'], ['zoom'], 11.7, 0, 12.8, 1,
+          ],
+        },
+      },
     ],
   ];
 
@@ -752,7 +768,10 @@ String buildCartoStyle({
     'name': satellite ? 'Navigo Satellite' : dark ? 'Navigo Dark' : 'Navigo Light',
     'glyphs': kCartoGlyphs,
     'sources': {
-      if (satellite) 'esri': _esriSource,
+      if (satellite) ...{
+        'sat-far': _satSource(0, 12),
+        'sat-near': _satSource(13, 20),
+      },
       'openmaptiles': {
         'type': 'vector',
         'url': kCartoTiles,

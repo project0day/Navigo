@@ -80,6 +80,60 @@ void main() {
     expect(metro.legs[1].stops.first.time, isNotNull);
   });
 
+  test('delays: of the plan, asked again, and cancelled runs', () async {
+    Map<String, Object?> stop(String n, double lat, String at, String due) => {
+          'name': n, 'lat': lat, 'lon': 2.0,
+          'departure': at, 'scheduledDeparture': due,
+          'arrival': at, 'scheduledArrival': due,
+        };
+    Map<String, Object?> bus({bool gone = false}) => {
+          'mode': 'BUS', 'routeShortName': '42', 'tripId': 'x1',
+          'realTime': true, 'cancelled': gone,
+          'from': stop('A', 48.0, '2026-12-26T10:05:00Z', '2026-12-26T10:00:00Z'),
+          'to': stop('B', 48.1, '2026-12-26T10:35:00Z', '2026-12-26T10:30:00Z'),
+          'startTime': '2026-12-26T10:05:00Z',
+          'scheduledStartTime': '2026-12-26T10:00:00Z',
+          'endTime': '2026-12-26T10:35:00Z',
+          'scheduledEndTime': '2026-12-26T10:30:00Z',
+          'duration': 1800,
+          'legGeometry': {'points': '_c`|~A_c`|B_ibE?', 'precision': 6},
+        };
+    final service = TransitService(client: MockClient((q) async {
+      expect(q.url.queryParameters['tripId'], 'x1');
+      return http.Response(
+          jsonEncode({
+            'legs': [
+              {
+                'realTime': true,
+                'from': stop('0', 47.9, '2026-12-26T09:50:00Z', '2026-12-26T09:45:00Z'),
+                'intermediateStops': [
+                  stop('A', 48.0, '2026-12-26T10:09:00Z', '2026-12-26T10:00:00Z'),
+                ],
+                'to': stop('B', 48.1, '2026-12-26T10:38:00Z', '2026-12-26T10:30:00Z'),
+              },
+            ],
+          }),
+          200);
+    }));
+    Map<String, Object?> trips(List<Map<String, Object?>> legs) => {
+          'itineraries': [
+            {'duration': 1800, 'transfers': 0, 'legs': legs},
+          ],
+        };
+    expect(service.readTrips(trips([bus(gone: true)]), '', const TransitWhen()),
+        isEmpty);
+    final plan =
+        service.readTrips(trips([bus()]), '', const TransitWhen()).single;
+    expect(plan.lateMin, 5);
+    final t = _Trip(plan, DateTime.utc(2026, 12, 26, 10));
+    expect(t.ride.departs, DateTime.utc(2026, 12, 26, 10, 5));
+    final run = (await service.live(plan.legs.single))!;
+    t.ride.live(0, run.depart!, run.arrive!);
+    expect(t.ride.lateMin(0), 9);
+    expect(t.ride.departs, DateTime.utc(2026, 12, 26, 10, 9));
+    expect(t.ride.eta, DateTime.utc(2026, 12, 26, 10, 38));
+  });
+
   test('sitting at home never arrives by the clock', () {
     final t = _Trip(metro, metro.depart);
     t.stay(48.8530, 2.3499, 3600);

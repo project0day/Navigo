@@ -21,6 +21,17 @@ class PhotoCache {
 
   /// url → bytes of the CURRENT session (instant re-shows).
   final Map<String, Uint8List> _mem = {};
+  int _held = 0;
+  static const _maxHeld = 48 * 1024 * 1024;
+
+  void _hold(String url, Uint8List b) {
+    _held -= _mem.remove(url)?.lengthInBytes ?? 0;
+    _mem[url] = b;
+    _held += b.lengthInBytes;
+    while (_held > _maxHeld && _mem.length > 1) {
+      _held -= _mem.remove(_mem.keys.first)!.lengthInBytes;
+    }
+  }
 
   /// url → in-flight download (dedupes parallel requests of one carousel).
   final Map<String, Future<Uint8List?>> _busy = {};
@@ -75,6 +86,7 @@ class PhotoCache {
 
   Future<Uint8List?> _load(String url) async {
     // 1 ── disk cache.
+    await _cacheDir();
     final path = _fileFor(url);
     if (path != null) {
       try {
@@ -82,7 +94,9 @@ class PhotoCache {
         if (f.existsSync()) {
           final bytes = await f.readAsBytes();
           if (bytes.lengthInBytes > 512) {
-            _mem[url] = bytes;
+            _hold(url, bytes);
+            // What is looked at stays longest.
+            unawaited(f.setLastModified(DateTime.now()).catchError((_) {}));
             return bytes;
           }
           f.deleteSync();
@@ -94,7 +108,7 @@ class PhotoCache {
         ? await StreetPhotos.renderTiles(url)
         : null;
     if (bytes != null) {
-      _mem[url] = bytes;
+      _hold(url, bytes);
       if (path != null) {
         try {
           await File(path).writeAsBytes(bytes, flush: false);
@@ -121,7 +135,7 @@ class PhotoCache {
     bytes = await StreetPhotos.transform(url, bytes);
     if (bytes == null) return null;
     // 3 ── store.
-    _mem[url] = bytes;
+    _hold(url, bytes);
     if (path != null) {
       try {
         await File(path).writeAsBytes(bytes, flush: false);
@@ -130,7 +144,7 @@ class PhotoCache {
     return bytes;
   }
 
-  /// LRU-ish disk cap — call once per app start. 48 MB is ~120 photos.
+  /// LRU-ish disk cap — call once per app start. 256 MB.
   Future<void> prune() async {
     try {
       final d = await _cacheDir();
@@ -153,7 +167,7 @@ class PhotoCache {
           total += f.lengthSync();
         } catch (_) {}
       }
-      const cap = 48 * 1024 * 1024;
+      const cap = 256 * 1024 * 1024;
       for (final (f, _) in files) {
         if (total <= cap) break;
         try {

@@ -7,12 +7,12 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
-import '../core/lux_theme.dart';
 import '../core/place_icons.dart';
 import '../core/strings.dart';
 import '../places/address.dart';
 import '../places/pin_names.dart';
 import 'page_parts.dart';
+import 'place_lists.dart';
 import 'widgets.dart';
 
 /// Saves [place] or changes the saved one at the same spot. Returns what is
@@ -44,6 +44,12 @@ class _PlaceEditorState extends State<_PlaceEditor> {
   );
   late String _icon = _saved?.icon ?? kDefaultPlaceIcon;
   late int _color = _saved?.colorIdx ?? 0;
+  late final Set<String> _lists = {...?_saved?.lists};
+
+  Future<void> _newList() async {
+    final l = await editList(context);
+    if (l != null && mounted) setState(() => _lists.add(l.id));
+  }
 
   /// A bare point on the map: its address is no name yet.
   bool get _own => widget.place.kind == 'pin' || PinNames.isPin(widget.place.name);
@@ -75,6 +81,7 @@ class _PlaceEditorState extends State<_PlaceEditor> {
       colorIdx: _color,
       icon: _icon,
       category: p.category,
+      lists: _lists.toList(),
     );
     HapticFeedback.lightImpact();
     await context.read<AppState>().saveFavorite(stored);
@@ -157,6 +164,25 @@ class _PlaceEditorState extends State<_PlaceEditor> {
             ),
           ),
         ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 40,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            children: [
+              for (final l in context.watch<AppState>().lists)
+                ListChip(
+                  list: l,
+                  on: _lists.contains(l.id),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _lists.remove(l.id) || _lists.add(l.id));
+                  },
+                ),
+              ListChip.add(onTap: _newList),
+            ],
+          ),
+        ),
         const SizedBox(height: 14),
         SizedBox(
           height: 108,
@@ -166,17 +192,19 @@ class _PlaceEditorState extends State<_PlaceEditor> {
             crossAxisSpacing: 8,
             scrollDirection: Axis.horizontal,
             children: [
-              for (final e in kPlaceIcons.entries) _iconTile(t, e, color),
+              for (final e in kPlaceIcons.entries)
+                IconTile(
+                  id: e.key,
+                  icon: e.value,
+                  on: e.key == _icon,
+                  color: color,
+                  onTap: () => setState(() => _icon = e.key),
+                ),
             ],
           ),
         ),
         const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            for (var i = 0; i < kFavPinColors.length; i++) _colorDot(t, i),
-          ],
-        ),
+        ColorDots(value: _color, onChanged: (i) => setState(() => _color = i)),
         const SizedBox(height: 18),
         Row(
           children: [
@@ -207,65 +235,6 @@ class _PlaceEditorState extends State<_PlaceEditor> {
           ],
         ),
       ],
-    );
-  }
-
-  Widget _iconTile(LuxTheme t, MapEntry<String, IconData> e, Color color) {
-    final on = e.key == _icon;
-    return Semantics(
-      button: true,
-      selected: on,
-      label: e.key,
-      child: GestureDetector(
-        onTap: () {
-          HapticFeedback.selectionClick();
-          setState(() => _icon = e.key);
-        },
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          decoration: BoxDecoration(
-            color: on ? color : t.surfaceAlt,
-            borderRadius: BorderRadius.circular(15),
-          ),
-          child: Icon(
-            e.value,
-            size: 25,
-            fill: on ? 1 : 0,
-            color: on ? Colors.white : t.onBackground.withValues(alpha: 0.78),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _colorDot(LuxTheme t, int i) {
-    final on = i == _color;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () {
-        HapticFeedback.selectionClick();
-        setState(() => _color = i);
-      },
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 180),
-        width: 42,
-        height: 42,
-        padding: const EdgeInsets.all(4),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: on ? kFavPinColors[i] : Colors.transparent,
-            width: 2.6,
-          ),
-        ),
-        child: DecoratedBox(
-          decoration:
-              BoxDecoration(color: kFavPinColors[i], shape: BoxShape.circle),
-          child: on
-              ? const Icon(Symbols.check_rounded, size: 19, color: Colors.white)
-              : null,
-        ),
-      ),
     );
   }
 }

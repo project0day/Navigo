@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 
 import '../route/overpass.dart';
 import 'address.dart';
+import 'place_store.dart';
 import 'wiki.dart';
 
 class PlaceDetails {
@@ -66,6 +67,48 @@ class PlaceDetails {
   /// v6.1: true when the Nominatim object did NOT match the tapped name —
   /// all personal fields were dropped (they belonged to another object).
   final bool identityStripped;
+
+  Map<String, dynamic> toJson() => {
+        'address': address,
+        'street': street,
+        'name': name,
+        'openingHours': openingHours,
+        'country': country,
+        'phone': phone,
+        'website': website,
+        'cuisine': cuisine,
+        'wheelchair': wheelchair,
+        'osmType': osmType,
+        'osmId': osmId,
+        'wikidata': wikidata,
+        'imageTag': imageTag,
+        'commonsTag': commonsTag,
+        'wikiTag': wikiTag,
+        'addrType': addrType,
+        'identityStripped': identityStripped,
+        'tags': tags,
+      };
+
+  static PlaceDetails fromJson(Map<String, dynamic> j) => PlaceDetails(
+        address: j['address'] as String? ?? '',
+        street: j['street'] as String? ?? '',
+        name: j['name'] as String?,
+        openingHours: j['openingHours'] as String?,
+        country: j['country'] as String?,
+        phone: j['phone'] as String?,
+        website: j['website'] as String?,
+        cuisine: j['cuisine'] as String?,
+        wheelchair: j['wheelchair'] as String?,
+        osmType: j['osmType'] as String?,
+        osmId: j['osmId'] as int?,
+        wikidata: j['wikidata'] as String?,
+        imageTag: j['imageTag'] as String?,
+        commonsTag: j['commonsTag'] as String?,
+        wikiTag: j['wikiTag'] as String?,
+        addrType: j['addrType'] as String?,
+        identityStripped: j['identityStripped'] == true,
+        tags: ((j['tags'] as Map?) ?? const {}).cast<String, String>(),
+      );
 
   /// The point answered with something else than the place itself.
   bool get isNeighbour => identityStripped || (name ?? '').isEmpty;
@@ -158,6 +201,14 @@ class PlaceMedia {
         wiki: Future<PlaceWiki?>.value(hit.wiki),
       );
     }
+    final stored = PlaceStore.get('w|$key', age: const Duration(days: 30));
+    final known = stored is Map<String, dynamic>
+        ? PlaceWiki.fromJson(stored)
+        : null;
+    if (known != null) {
+      onWiki?.call(known);
+      if (known.photos.isNotEmpty) onPhotos?.call(known.photos, 0);
+    }
     // The tile class of the TAP — «city» means the user tapped a city
     // label (translations of settlement names must not be stripped).
     final tapCls = (category ?? '').toLowerCase();
@@ -165,7 +216,7 @@ class PlaceMedia {
       'city', 'town', 'village', 'hamlet', 'borough', 'suburb',
       'quarter', 'neighbourhood', 'municipality', 'capital',
     ].any(tapCls.contains);
-    if (onWiki != null && name.trim().length >= 3) {
+    if (known == null && onWiki != null && name.trim().length >= 3) {
       _wiki
           .quickPage(
             lat: lat,
@@ -178,7 +229,7 @@ class PlaceMedia {
         if (w != null) onWiki(w);
       }).catchError((_) {});
     }
-    final early = name.trim().length >= 4
+    final early = known == null && name.trim().length >= 4
         ? _wiki.commonsNear(lat, lon, name.trim())
         : null;
     final detF = details(
@@ -188,7 +239,7 @@ class PlaceMedia {
       tappedCityLike: tappedCityLike,
       locale: locale,
     );
-    final wikiF = detF
+    final wikiF = known != null ? Future<PlaceWiki?>.value(known) : detF
         .then((det) => _enrichFor(
               lat: lat,
               lon: lon,
@@ -202,11 +253,15 @@ class PlaceMedia {
         .catchError((_) => null);
     // Store for instant re-taps (bounded).
     Future.wait<dynamic>([detF, wikiF]).then((r) {
+      final det = r[0] as PlaceDetails;
+      final wiki = r[1] as PlaceWiki?;
+      if (known == null && wiki != null && wiki.hasAny) {
+        PlaceStore.put('w|$key', wiki.toJson());
+      }
+      // No answer is not an answer: it is asked for again.
+      if (det.address.isEmpty) return;
       if (_cache.length > 48) _cache.clear();
-      _cache[key] = PlaceBundle(
-        details: r[0] as PlaceDetails,
-        wiki: r[1] as PlaceWiki?,
-      );
+      _cache[key] = PlaceBundle(details: det, wiki: wiki);
     }).catchError((_) {});
     return SplitBundle(details: detF, wiki: wikiF);
   }
@@ -278,14 +333,22 @@ class PlaceMedia {
     bool tappedCityLike = false,
     String locale = 'ru',
   }) {
+    final key = 'd|${lat.toStringAsFixed(5)}|${lon.toStringAsFixed(5)}|'
+        '${(tappedName ?? '').trim().toLowerCase()}|$tappedCityLike|$locale';
+    final hit = PlaceStore.get(key);
+    if (hit is Map<String, dynamic>) {
+      return Future.value(PlaceDetails.fromJson(hit));
+    }
     // v6.2: behind the 1 req/s gate — rapid multi-tap can no longer trip
     // Nominatim throttling.
-    return politely<PlaceDetails>(
-      () => _detailsUncached(lat, lon,
+    return politely<PlaceDetails>(() async {
+      final d = await _detailsUncached(lat, lon,
           tappedName: tappedName,
           tappedCityLike: tappedCityLike,
-          locale: locale),
-    );
+          locale: locale);
+      if (d.address.isNotEmpty) PlaceStore.put(key, d.toJson());
+      return d;
+    });
   }
 
   static PlaceDetails _read(Map<String, dynamic> j) {
@@ -334,6 +397,10 @@ class PlaceMedia {
     final key = '${lat.toStringAsFixed(5)}|${lon.toStringAsFixed(5)}|$name';
     final hit = _named[key];
     if (hit != null) return Future.value(hit);
+    final stored = PlaceStore.get('n|$key|$locale');
+    if (stored is Map<String, dynamic>) {
+      return Future.value(_named[key] = PlaceDetails.fromJson(stored));
+    }
     return politely<PlaceDetails?>(() async {
       const d = 0.0012;
       final url = Uri.https('nominatim.openstreetmap.org', '/search', {
@@ -354,7 +421,9 @@ class PlaceMedia {
         for (final j in (jsonDecode(res.body) as List).cast<Map>()) {
           final own = (j['name'] as String?)?.trim() ?? '';
           if (own.isEmpty || !WikiService.nameMatches(name, own)) continue;
-          return _named[key] = _read(j.cast<String, dynamic>());
+          final d = _read(j.cast<String, dynamic>());
+          PlaceStore.put('n|$key|$locale', d.toJson());
+          return _named[key] = d;
         }
       } catch (_) {}
       return null;

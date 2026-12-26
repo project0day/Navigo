@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
 import 'street_coverage.dart';
+import 'place_store.dart';
 
 const _kTag = '#pmx=';
 const _mlyToken = 'MLY|29706763045641446|ddad88bf21a5164e8c7b85f2104b93e1';
@@ -684,6 +685,14 @@ class StreetPhotos {
       onPart?.call(hit);
       return hit;
     }
+    final kept = 's|$key|$useMly|$usePmx';
+    final stored = PlaceStore.get(kept, age: const Duration(days: 3));
+    if (stored is List && stored.isNotEmpty) {
+      final urls = stored.cast<String>();
+      _cache[key] = urls;
+      onPart?.call(urls);
+      return urls;
+    }
     final q = '/api/search?place_position=$lon,$lat'
         '&place_distance=3-35&place_fov_tolerance=35&limit=12';
     final mlyF = useMly
@@ -706,6 +715,7 @@ class StreetPhotos {
     if (out.isEmpty) return const [];
     if (_cache.length > 64) _cache.clear();
     _cache[key] = out;
+    PlaceStore.put(kept, out);
     return out;
   }
 

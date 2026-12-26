@@ -9,6 +9,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../core/app_state.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
 import '../route/nav_phrases.dart';
 import '../route/transit_model.dart';
 import '../route/transit_session.dart';
@@ -36,6 +37,7 @@ import 'widgets.dart';
                 '${st.formatDuration(wait.toDouble())}'
             : '${S.of('rideDeparts')} ${rideClock(r.departs)}',
         [
+          if (r.lateMin >= 1) '${pt('lateBy', {'n': '${r.lateMin}'})} ·',
           leg.fromName,
           if (leg.headsign.isNotEmpty) '→ ${leg.headsign}',
         ].join(' '),

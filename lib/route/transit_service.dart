@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../core/geo_math.dart';
 import 'route_track.dart';
 import 'transit_model.dart';
 
@@ -12,6 +13,12 @@ class NoTrips implements Exception {
   const NoTrips();
   @override
   String toString() => 'no trips';
+}
+
+class LiveRun {
+  const LiveRun({this.depart, this.arrive, this.cancelled = false});
+  final DateTime? depart, arrive;
+  final bool cancelled;
 }
 
 class TransitService {
@@ -84,9 +91,61 @@ class TransitService {
     return sortTrips(out, TransitSort.fast, when);
   }
 
+  static DateTime? _time(Object? v) =>
+      v is String ? DateTime.tryParse(v)?.toUtc() : null;
+
+  /// How the run of [leg] goes right now, null when nobody knows.
+  Future<LiveRun?> live(TransitLeg leg) async {
+    if (leg.tripId.isEmpty) return null;
+    final res = await _client
+        .get(
+            Uri.https('api.transitous.org', '/api/v2/trip',
+                {'tripId': leg.tripId}),
+            headers: _ua)
+        .timeout(const Duration(seconds: 12));
+    if (res.statusCode != 200) return null;
+    final j = jsonDecode(res.body) as Map<String, dynamic>;
+    final run = (j['legs'] as List?)?.firstOrNull;
+    if (run is! Map) return null;
+    if (run['cancelled'] == true) return const LiveRun(cancelled: true);
+    if (run['realTime'] != true) return null;
+    final stops = [
+      run['from'],
+      ...(run['intermediateStops'] as List? ?? const []),
+      run['to'],
+    ].whereType<Map>().toList();
+    Map? near(double lat, double lon, DateTime? at, String key) {
+      Map? best;
+      var least = double.infinity;
+      for (final s in stops) {
+        final la = s['lat'], lo = s['lon'], t = _time(s[key]);
+        if (la is! num || lo is! num || t == null) continue;
+        final d = distanceM(lat, lon, la.toDouble(), lo.toDouble());
+        if (d > 400) continue;
+        // A loop line calls at the same stop twice.
+        final off = at == null ? 0 : t.difference(at).inSeconds.abs();
+        if (d + off < least) {
+          least = d + off;
+          best = s;
+        }
+      }
+      return best;
+    }
+
+    final on = near(leg.fromLat, leg.fromLon, leg.planned, 'scheduledDeparture');
+    final off = near(leg.toLat, leg.toLon, leg.plannedEnd, 'scheduledArrival');
+    if (on == null || off == null) return null;
+    return LiveRun(
+      depart: _time(on['departure']),
+      arrive: _time(off['arrival']),
+      cancelled: on['cancelled'] == true || off['cancelled'] == true,
+    );
+  }
+
   TransitItinerary? _itinerary(Map<String, dynamic> it, String toLabel) {
     final legs = <TransitLeg>[];
     for (final l in (it['legs'] as List? ?? const [])) {
+      if (l is Map && l['cancelled'] == true) return null;
       try {
         final leg = _leg(l as Map<String, dynamic>, toLabel);
         if (leg != null) legs.add(leg);
@@ -177,6 +236,9 @@ class TransitService {
       platform: ((from?['track'] ?? from?['scheduledTrack']) as String? ?? '')
           .trim(),
       realTime: (j['realTime'] as bool?) ?? false,
+      tripId: (j['tripId'] as String?) ?? '',
+      planned: _time(j['scheduledStartTime']),
+      plannedEnd: _time(j['scheduledEndTime']),
       stops: stops,
     );
   }
@@ -202,6 +264,8 @@ class TransitService {
       'SUBURBAN' ||
       'REGIONAL_RAIL' ||
       'HIGH_SPEED_RAIL' ||
+      'HIGHSPEED_RAIL' ||
+      'NIGHT_RAIL' ||
       'LONG_DISTANCE' ||
       'AIR' =>
         TransitMode.rail,

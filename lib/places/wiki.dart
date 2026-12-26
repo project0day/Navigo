@@ -36,6 +36,26 @@ class PlaceWiki {
   /// Photos of THIS place: exact sources first, then strict Commons hits.
   final List<String> photos;
 
+  Map<String, dynamic> toJson() => {
+        'd': description,
+        'e': extract,
+        'u': pageUrl,
+        'f': flagUrl,
+        'c': emblemUrl,
+        'n': population,
+        'p': photos,
+      };
+
+  static PlaceWiki fromJson(Map<String, dynamic> j) => PlaceWiki(
+        description: j['d'] as String?,
+        extract: j['e'] as String?,
+        pageUrl: j['u'] as String?,
+        flagUrl: j['f'] as String?,
+        emblemUrl: j['c'] as String?,
+        population: j['n'] as int?,
+        photos: ((j['p'] as List?) ?? const []).cast<String>(),
+      );
+
   bool get hasAny =>
       (description != null && description!.isNotEmpty) ||
       (extract != null && extract!.isNotEmpty) ||

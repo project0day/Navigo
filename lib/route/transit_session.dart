@@ -71,11 +71,39 @@ class TransitSession {
   int get stopsLeft => _stops.where((x) => x > _s + 30).length;
   double get remainM => math.max(0, _track.length - _s);
 
-  DateTime get departs => leg.depart.add(_delay);
+  /// Fresh delays of the rides, against the times of the plan.
+  final Map<int, (Duration, Duration)> _live = {};
+
+  void live(int i, DateTime depart, DateTime arrive) {
+    final l = plan.legs[i];
+    _live[i] = (depart.difference(l.depart), arrive.difference(l.arrive));
+  }
+
+  Duration _lateAt(int i) => _live[i]?.$1 ?? _delay;
+
+  /// Minutes behind the timetable at the next boarding.
+  int lateMin(int i) {
+    final l = plan.legs[i], at = l.planned;
+    if (at == null || (!l.realTime && _live[i] == null)) return 0;
+    return (l.depart.add(_live[i]?.$1 ?? Duration.zero).difference(at).inSeconds /
+            60)
+        .round();
+  }
+
+  /// The ride going on or the next one, -1 when only walking is left.
+  int get nextRide {
+    for (var i = _leg; i < plan.legs.length; i++) {
+      if (!plan.legs[i].isWalk) return i;
+    }
+    return -1;
+  }
+
+  DateTime get departs => leg.depart.add(_lateAt(_leg));
 
   /// Expected arrival, never earlier than the legs ahead allow.
   DateTime get eta {
-    final planned = plan.arrive.add(_delay);
+    final i = nextRide;
+    final planned = plan.arrive.add(i < 0 ? _delay : _live[i]?.$2 ?? _delay);
     final least = _now().add(Duration(seconds: _leastLeft()));
     return planned.isAfter(least) ? planned : least;
   }
@@ -239,7 +267,7 @@ class TransitSession {
 
   void _checkMissed(DateTime now, int ride, Duration grace) {
     if (!_sees || ride >= plan.legs.length || plan.legs[ride].isWalk) return;
-    final at = plan.legs[ride].depart.add(_delay + grace);
+    final at = plan.legs[ride].depart.add(_lateAt(ride) + grace);
     if (!now.isAfter(at)) return;
     if (_missedAt != null && now.difference(_missedAt!).inSeconds < 60) return;
     _missedAt = now;

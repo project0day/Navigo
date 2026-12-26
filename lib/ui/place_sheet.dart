@@ -1230,12 +1230,11 @@ class _WikiCard extends StatelessWidget {
                 if (wiki.flagUrl != null)
                   ClipRRect(
                     borderRadius: BorderRadius.circular(5),
-                    child: Image.network(
-                      wiki.flagUrl!,
+                    child: CachedPicture(
+                      url: wiki.flagUrl!,
                       width: 42,
                       height: 28,
                       fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                     ),
                   ),
                 if (wiki.flagUrl != null && wiki.emblemUrl != null)
@@ -1243,12 +1242,11 @@ class _WikiCard extends StatelessWidget {
                 if (wiki.emblemUrl != null)
                   ClipRRect(
                     borderRadius: BorderRadius.circular(6),
-                    child: Image.network(
-                      wiki.emblemUrl!,
+                    child: CachedPicture(
+                      url: wiki.emblemUrl!,
                       width: 30,
                       height: 30,
                       fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                     ),
                   ),
                 if ((wiki.flagUrl != null || wiki.emblemUrl != null) &&
