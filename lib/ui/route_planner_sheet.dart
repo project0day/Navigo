@@ -1,27 +1,28 @@
+/// The "Route" window: where from, through what and where to.
 library;
-
-import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/place_icons.dart';
 import '../core/strings.dart';
-import '../places/geocoding.dart';
-import 'route_panel.dart';
+import '../places/place_text.dart';
+import 'page_parts.dart';
+import 'search_page.dart';
 import 'widgets.dart';
 
-/// A resolved A→B request (with optional intermediates).
 class RoutePlan {
-  const RoutePlan.device(this.to, {this.stops = const []}) : from = null;
-  const RoutePlan({this.from, required this.to, this.stops = const []});
+  const RoutePlan({
+    this.from,
+    required this.to,
+    this.stops = const [],
+  });
 
-  /// null → start from the device location.
+  /// Null starts from the device.
   final LuxPlace? from;
   final LuxPlace to;
-
-  /// v5.8: intermediate stops in order (max 3).
   final List<LuxPlace> stops;
 }
 
@@ -29,738 +30,375 @@ Future<RoutePlan?> showRoutePlanner(
   BuildContext context, {
   LuxPlace? from,
   LuxPlace? to,
-}) => showLuxSheet(
-  context: context,
-  tag: 'planner',
-  builder: (_) => _PlannerSheet(from: from, to: to),
-);
+  List<LuxPlace> stops = const [],
+}) =>
+    showLuxSheet(
+      context: context,
+      tag: 'planner',
+      builder: (_) => _PlannerSheet(from: from, to: to, stops: stops),
+    );
 
-/// Per-field controller bundle — one for FROM, one for TO, one per stop.
-class _FieldCtl {
-  final TextEditingController ctrl = TextEditingController();
-  final FocusNode focus = FocusNode();
+/// A row of the route; it keeps its key while rows are moved around.
+class _Point {
+  _Point([this.place]);
   LuxPlace? place;
-  List<LuxPlace> sug = const [];
-  bool busy = false;
-  Timer? debounce;
-  int token = 0;
+  final Key key = UniqueKey();
 
-  void dispose() {
-    ctrl.dispose();
-    focus.dispose();
-    debounce?.cancel();
-  }
+  bool get here => place?.kind == kDevicePlace;
 }
 
 class _PlannerSheet extends StatefulWidget {
-  const _PlannerSheet({this.from, this.to});
-
-  final LuxPlace? from;
-  final LuxPlace? to;
+  const _PlannerSheet({this.from, this.to, required this.stops});
+  final LuxPlace? from, to;
+  final List<LuxPlace> stops;
 
   @override
   State<_PlannerSheet> createState() => _PlannerSheetState();
 }
 
 class _PlannerSheetState extends State<_PlannerSheet> {
-  final Geocoding _geo = Geocoding();
+  static const _maxStops = 3;
 
-  late final _FieldCtl _from = _FieldCtl();
-  late final _FieldCtl _to = _FieldCtl();
-  final List<_FieldCtl> _stops = [];
+  late final List<_Point> _points = [
+    _Point(widget.from ?? devicePlace(context.read<AppState>())),
+    for (final s in widget.stops) _Point(s),
+    _Point(widget.to),
+  ];
 
-  static const int _maxStops = 3;
+  bool get _ready => _points.every((p) => p.place != null);
 
-  @override
-  void initState() {
-    super.initState();
-    _from.place = widget.from;
-    _to.place = widget.to;
-    _from.ctrl.text = widget.from?.name ?? '';
-    _to.ctrl.text = widget.to?.name ?? '';
-    // With a known destination everything is ready: no keyboard then.
-    if (widget.to == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _to.focus.requestFocus();
+  Future<void> _choose(_Point p) async {
+    final first = identical(p, _points.first);
+    final picked = await openPlaceSearch(
+      context,
+      camera: context.read<AppState>().lastCamera,
+      hint: first ? pt('pickFrom') : S.of('chooseDest'),
+      withDevice: true,
+    );
+    if (picked == null || !mounted) return;
+    setState(() => p.place = picked);
+  }
+
+  /// Fills the next empty row, or the last one.
+  void _quick(LuxPlace place) => setState(() {
+        final p = _points.firstWhere((p) => p.place == null,
+            orElse: () => _points.last);
+        p.place = place;
       });
-    }
-  }
 
-  @override
-  void dispose() {
-    _from.dispose();
-    _to.dispose();
-    for (final s in _stops) {
-      s.dispose();
-    }
-    super.dispose();
-  }
-
-  // ── typing → live suggestions ───────────────────────────────────────
-  void _onChanged(_FieldCtl f, String q) {
-    if (f.place != null && q.trim() != f.place!.name) f.place = null;
-    if (q.trim().isEmpty) {
-      f.token++;
-      setState(() {
-        f.sug = const [];
-        f.busy = false;
+  void _move(int from, int to) => setState(() {
+        _points.insert(to, _points.removeAt(from));
       });
-      return;
-    }
-    f.debounce?.cancel();
-    f.debounce = Timer(const Duration(milliseconds: 500), () => _search(f, q));
-  }
 
-  Future<void> _search(_FieldCtl f, String q) async {
-    final token = ++f.token;
-    setState(() => f.busy = true);
-    try {
-      final res = await _geo.suggest(q, near: _anchor(), language: _lang());
-      if (!mounted || token != f.token) return;
-      setState(() {
-        f.sug = res.take(6).toList();
-        f.busy = false;
-      });
-    } catch (_) {
-      if (!mounted || token != f.token) return;
-      setState(() => f.busy = false);
-    }
-  }
-
-  void _pick(_FieldCtl f, LuxPlace p) {
-    setState(() {
-      f.place = p;
-      f.ctrl.text = p.name;
-      f.sug = const [];
-    });
-    FocusManager.instance.primaryFocus?.unfocus();
-  }
-
-  // ── v5.8: intermediate stops ────────────────────────────────────────
-  void _addStop() {
-    if (_stops.length >= _maxStops) {
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(S.of('maxStops')),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-    setState(() => _stops.add(_FieldCtl()));
-  }
-
-  void _removeStop(int i) {
-    setState(() {
-      _stops[i].dispose();
-      _stops.removeAt(i);
-    });
-  }
-
-  void _swap() {
+  void _done() {
     final st = context.read<AppState>();
-    if (_to.place == null && _to.ctrl.text.trim().isEmpty) return;
-    var f = _from.place;
-    if (f == null && _from.ctrl.text.trim().isEmpty) {
-      f = _devicePlace(st);
-    }
-    if (f == null) return; // no known coordinates at all
-    final fText = _from.place == null ? '' : _from.ctrl.text;
-    setState(() {
-      final fromPlace = _from.place;
-      final fromText = fText;
-      _from.place = _to.place;
-      _from.ctrl.text = _to.ctrl.text;
-      _to.place = fromPlace;
-      _to.ctrl.text = fromText;
-      // Mirror the stops (A → X → Y → B becomes B → Y → X → A).
-      final reversed = _stops.reversed.toList();
-      _stops.clear();
-      _stops.addAll(reversed);
-      _from.sug = const [];
-      _to.sug = const [];
-    });
-  }
-
-  LuxPlace? _devicePlace(AppState st) {
-    final g = st.lastGps ?? st.lastCamera;
-    if (g == null) return null;
-    return LuxPlace(
-      name: S.of('myLocation'),
-      subtitle: '',
-      lat: g.lat,
-      lon: g.lon,
-      kind: 'place',
-    );
-  }
-
-  /// Resolve whatever is typed into a field: the picked place when it still
-  /// matches the text, otherwise a fresh geocode of the text.
-  Future<LuxPlace?> _resolve(_FieldCtl f) async {
-    if (f.place != null && f.place!.name == f.ctrl.text) return f.place;
-    final q = f.ctrl.text.trim();
-    if (q.isEmpty) return null;
-    try {
-      final res = await _geo.suggest(q,
-          near: _anchor(), language: _lang(), submitted: true);
-      if (res.isEmpty) return null;
-      return res.first;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  /// v6.7: the planner resolves against MY position, so a French user
-  /// typing a French address does not get a same-named street abroad.
-  LuxCam? _anchor() => context.read<AppState>().lastGps;
-
-  String _lang() => S.current.languageCode;
-
-  Future<void> _build() async {
-    FocusManager.instance.primaryFocus?.unfocus();
-    final to = await _resolve(_to);
-    if (!mounted) return;
-    if (to == null) {
-      ScaffoldMessenger.of(context).hideCurrentSnackBar();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(S.of('noResults')),
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
-      return;
-    }
-    var from = await _resolve(_from);
-    if (from != null && from.lat == to.lat && from.lon == to.lon) {
-      from = null; // degenerate A→A — treat as device start
-    }
-    // Resolve the stops; a stop that cannot be resolved is dropped (the
-    // route still builds — a dead field must never block the trip).
-    final stops = <LuxPlace>[];
-    for (final s in _stops) {
-      final p = await _resolve(s);
-      if (p != null &&
-          (p.lat != to.lat || p.lon != to.lon) &&
-          (stops.isEmpty ||
-              stops.last.lat != p.lat ||
-              stops.last.lon != p.lon)) {
-        stops.add(p);
-      }
-    }
-    if (!mounted) return;
-    Navigator.of(context).pop(
-      from == null
-          ? RoutePlan.device(to, stops: stops)
-          : RoutePlan(from: from, to: to, stops: stops),
-    );
+    LuxPlace real(LuxPlace p) => p.kind != kDevicePlace
+        ? p
+        : LuxPlace(
+            name: S.of('myLocation'),
+            lat: st.lastGps?.lat ?? p.lat,
+            lon: st.lastGps?.lon ?? p.lon,
+          );
+    final list = [for (final p in _points) p.place!];
+    Navigator.of(context).pop(RoutePlan(
+      from: _points.first.here ? null : list.first,
+      to: real(list.last),
+      stops: [for (final p in list.sublist(1, list.length - 1)) real(p)],
+    ));
   }
 
   @override
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
     final state = context.watch<AppState>();
+    final many = _points.length > 2;
+    final saved = <LuxPlace>[
+      ?state.home,
+      ?state.work,
+      ...state.favorites.take(4),
+      ...state.recents.where((r) => !state.isFavorite(r)).take(4),
+    ];
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Container(
-              width: 42,
-              height: 42,
-              decoration: BoxDecoration(
-                color: t.primary.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(13),
-              ),
-              child: Icon(Symbols.route_rounded, color: t.primary),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                S.of('planTitle'),
-                style: const TextStyle(
-                  fontSize: 17,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-            ),
-            IconButton(
-              tooltip: S.of('close'),
-              onPressed: () => Navigator.of(context).pop(),
-              icon: const Icon(Symbols.close_rounded),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
-        // FROM / stops / TO — real, typeable fields; the swap button sits
-        // on the right.
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Expanded(
-              child: Column(
-                children: [
-                  _EndpointField(
-                    ctl: _from,
-                    icon: _from.place == null
-                        ? Symbols.my_location_rounded
-                        : Symbols.start_rounded,
-                    accent: t.primary,
-                    label: S.of('from'),
-                    hint: S.of('myLocation'),
-                    onChanged: (q) => _onChanged(_from, q),
-                    onPick: (p) => _pick(_from, p),
-                  ),
-                  for (var i = 0; i < _stops.length; i++) ...[
-                    const SizedBox(height: 8),
-                    _StopField(
-                      ctl: _stops[i],
-                      index: i,
-                      onChanged: (q) => _onChanged(_stops[i], q),
-                      onPick: (p) => _pick(_stops[i], p),
-                      onRemove: () => _removeStop(i),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  _EndpointField(
-                    ctl: _to,
-                    icon: Symbols.place_rounded,
-                    accent: const Color(0xFFE2543E),
-                    label: S.of('to'),
-                    hint: S.of('chooseDest'),
-                    onChanged: (q) => _onChanged(_to, q),
-                    onPick: (p) => _pick(_to, p),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10),
-            Tooltip(
-              message: S.of('swap'),
-              child: Material(
-                color: t.surfaceAlt,
-                borderRadius: BorderRadius.circular(14),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(14),
-                  onTap: _swap,
-                  child: SizedBox(
-                    width: 46,
-                    height: 46,
-                    child: Icon(
-                      Symbols.swap_vert_rounded,
-                      color: t.primary,
-                      size: 24,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-        // Live suggestions under the fields (each field carries its own).
-        for (final f in [_from, ..._stops, _to])
-          if (f.sug.isNotEmpty)
-            _Suggestions(list: f.sug, onPick: (p) => _pick(f, p)),
-        const SizedBox(height: 10),
-        // Quick chips: device location / home / work / RECENTS (v5.8).
-        SizedBox(
-          height: 40,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            shrinkWrap: true,
+        Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: Row(
             children: [
-              _QuickChip(
-                icon: Symbols.my_location_rounded,
-                label: S.of('myLocation'),
-                active: _from.place == null && _from.ctrl.text.isEmpty,
-                onTap: () {
-                  _from.focus.unfocus();
-                  setState(() {
-                    _from.place = null;
-                    _from.ctrl.text = '';
-                    _from.sug = const [];
-                  });
-                },
+              Expanded(
+                child: Text(
+                  S.of('planTitle'),
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w800,
+                    color: t.onBackground,
+                  ),
+                ),
               ),
-              if (state.home != null)
-                _QuickChip(
-                  icon: Symbols.home_rounded,
-                  label: S.of('home'),
-                  active:
-                      _from.place != null &&
-                      (_from.place!.lat - state.home!.lat).abs() < 1e-6,
-                  onTap: () => _pick(_from, state.home!),
-                ),
-              if (state.work != null)
-                _QuickChip(
-                  icon: Symbols.work_rounded,
-                  label: S.of('work'),
-                  active:
-                      _from.place != null &&
-                      (_from.place!.lat - state.work!.lat).abs() < 1e-6,
-                  onTap: () => _pick(_from, state.work!),
-                ),
-              for (var i = 0; i < state.recents.length && i < 4; i++)
-                _QuickChip(
-                  icon: Symbols.history_rounded,
-                  label: state.recents[i].name,
-                  active:
-                      _to.place != null &&
-                      _to.place!.name == state.recents[i].name,
-                  onTap: () => _pick(_to, state.recents[i]),
-                ),
+              LuxRoundButton(
+                icon: Symbols.close_rounded,
+                tooltip: S.of('close'),
+                onTap: () => Navigator.of(context).pop(),
+              ),
             ],
           ),
         ),
-        const SizedBox(height: 10),
-        // v5.8: add an intermediate stop (A → B → C).
-        TextButton.icon(
-          style: TextButton.styleFrom(
-            foregroundColor: t.primary,
-            alignment: Alignment.centerLeft,
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        const SizedBox(height: 14),
+        Container(
+          decoration: BoxDecoration(
+            color: t.surfaceAlt,
+            borderRadius: BorderRadius.circular(20),
           ),
-          onPressed: _addStop,
-          icon: const Icon(Symbols.add_road_rounded, size: 19),
-          label: Text(
-            S.of('addStop'),
-            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              Stack(
+                alignment: Alignment.centerRight,
+                children: [
+                  ReorderableListView.builder(
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    buildDefaultDragHandles: false,
+                    padding: EdgeInsets.zero,
+                    itemCount: _points.length,
+                    onReorderItem: _move,
+                    proxyDecorator: (child, _, _) => Material(
+                      color: t.surface,
+                      elevation: 6,
+                      borderRadius: BorderRadius.circular(16),
+                      child: child,
+                    ),
+                    itemBuilder: (_, i) => _PointRow(
+                      key: _points[i].key,
+                      index: i,
+                      count: _points.length,
+                      place: _points[i].place,
+                      onTap: () => _choose(_points[i]),
+                      onRemove: many && i > 0 && i < _points.length - 1
+                          ? () => setState(() => _points.removeAt(i))
+                          : null,
+                    ),
+                  ),
+                  if (!many)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: Material(
+                        color: t.surface,
+                        shape: const CircleBorder(),
+                        elevation: 1.5,
+                        shadowColor: Colors.black38,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: () => _move(1, 0),
+                          child: Tooltip(
+                            message: S.of('swap'),
+                            child: SizedBox(
+                              width: 44,
+                              height: 44,
+                              child: Icon(Symbols.swap_vert_rounded,
+                                  size: 24, color: t.primary),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              if (_points.length < _maxStops + 2) ...[
+                Divider(
+                  height: 1,
+                  indent: 54,
+                  color: t.onBackground.withValues(alpha: 0.07),
+                ),
+                InkWell(
+                  onTap: () => setState(
+                      () => _points.insert(_points.length - 1, _Point())),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 54,
+                          child: Icon(Symbols.add_circle_rounded,
+                              size: 22, color: t.primary),
+                        ),
+                        Text(
+                          S.of('addStop'),
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            color: t.primary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
-        const SizedBox(height: 6),
-        ModeRow(
-          mode: state.mode,
-          onPick: (m) => context.read<AppState>().setMode(m),
-        ),
-        const SizedBox(height: 12),
+        if (saved.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 42,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: saved.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                final p = saved[i];
+                final (icon, color, name) = switch (p.kind) {
+                  'home' => (Symbols.home_rounded, kLuxGreen, S.of('home')),
+                  'work' => (
+                      Symbols.work_rounded,
+                      const Color(0xFF8A5CF6),
+                      S.of('work')
+                    ),
+                  _ => state.isFavorite(p)
+                      ? (
+                          placeIcon(p.icon),
+                          kFavPinColors[
+                              p.colorIdx.clamp(0, kFavPinColors.length - 1)],
+                          p.name
+                        )
+                      : (Symbols.history_rounded, t.textMuted, p.name),
+                };
+                return LuxChoice(
+                  icon: icon,
+                  iconColor: color,
+                  label: name,
+                  onTap: () => _quick(p),
+                );
+              },
+            ),
+          ),
+        ],
+        const SizedBox(height: 14),
         PrimaryButton(
           label: S.of('buildRoute'),
-          icon: Symbols.navigation_rounded,
-          enabled: _to.place != null || _to.ctrl.text.trim().isNotEmpty,
-          onTap: _build,
+          icon: Symbols.route_rounded,
+          enabled: _ready,
+          onTap: _done,
         ),
       ],
     );
   }
 }
 
-class _EndpointField extends StatelessWidget {
-  const _EndpointField({
-    required this.ctl,
-    required this.icon,
-    required this.accent,
-    required this.label,
-    required this.hint,
-    required this.onChanged,
-    required this.onPick,
-  });
-
-  final _FieldCtl ctl;
-  final IconData icon;
-  final Color accent;
-  final String label;
-  final String hint;
-  final ValueChanged<String> onChanged;
-  final ValueChanged<LuxPlace> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    final focused = ctl.focus.hasFocus;
-    return Material(
-      color: t.surfaceAlt,
-      borderRadius: BorderRadius.circular(14),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => ctl.focus.requestFocus(),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: focused ? accent : t.outline.withValues(alpha: 0.6),
-              width: focused ? 1.4 : 1,
-            ),
-          ),
-          child: Row(
-            children: [
-              Icon(icon, size: 20, color: accent),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.5,
-                        color: t.textMuted,
-                      ),
-                    ),
-                    SizedBox(
-                      height: 26,
-                      child: TextField(
-                        controller: ctl.ctrl,
-                        focusNode: ctl.focus,
-                        onChanged: onChanged,
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600,
-                          color: t.onBackground,
-                          height: 1.15,
-                        ),
-                        cursorColor: accent,
-                        keyboardType: TextInputType.streetAddress,
-                        textInputAction: TextInputAction.next,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
-                          hintText: hint,
-                          hintStyle: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w500,
-                            color: t.textMuted,
-                          ),
-                          suffixIcon: ctl.busy
-                              ? Padding(
-                                  padding: const EdgeInsets.all(6),
-                                  child: SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: accent,
-                                    ),
-                                  ),
-                                )
-                              : null,
-                          suffixIconConstraints: const BoxConstraints(
-                            minWidth: 22,
-                            minHeight: 22,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Symbols.search_rounded, size: 18, color: t.textMuted),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// v5.8: one INTERMEDIATE stop field — numbered, deletable.
-class _StopField extends StatelessWidget {
-  const _StopField({
-    required this.ctl,
+class _PointRow extends StatelessWidget {
+  const _PointRow({
+    super.key,
     required this.index,
-    required this.onChanged,
-    required this.onPick,
-    required this.onRemove,
+    required this.count,
+    required this.place,
+    required this.onTap,
+    this.onRemove,
   });
 
-  final _FieldCtl ctl;
-  final int index;
-  final ValueChanged<String> onChanged;
-  final ValueChanged<LuxPlace> onPick;
-  final VoidCallback onRemove;
+  final int index, count;
+  final LuxPlace? place;
+  final VoidCallback onTap;
+  final VoidCallback? onRemove;
 
   @override
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
-    final focused = ctl.focus.hasFocus;
-    final accent = t.secondary;
+    final first = index == 0, last = index == count - 1;
+    final p = place;
+    final here = p?.kind == kDevicePlace;
+    final (icon, color) = last
+        ? (Symbols.location_on_rounded, kLuxRed)
+        : here
+            ? (Symbols.my_location_rounded, t.primary)
+            : (Symbols.trip_origin_rounded, first ? t.primary : t.textMuted);
+    final sub = p == null || here ? '' : p.subtitle;
     return Material(
-      color: t.surfaceAlt,
-      borderRadius: BorderRadius.circular(14),
+      type: MaterialType.transparency,
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => ctl.focus.requestFocus(),
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: focused ? accent : t.outline.withValues(alpha: 0.6),
-              width: focused ? 1.4 : 1,
-            ),
+        onTap: onTap,
+        child: CustomPaint(
+          painter: _Dots(
+            color: t.textMuted.withValues(alpha: 0.55),
+            up: !first,
+            down: !last,
           ),
-          child: Row(
-            children: [
-              Icon(Symbols.more_vert_rounded, size: 20, color: accent),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      '${S.of('viaStop')} ${index + 1}',
-                      style: TextStyle(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.5,
-                        color: t.textMuted,
-                      ),
-                    ),
-                    SizedBox(
-                      height: 26,
-                      child: TextField(
-                        controller: ctl.ctrl,
-                        focusNode: ctl.focus,
-                        onChanged: onChanged,
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w600,
-                          color: t.onBackground,
-                          height: 1.15,
-                        ),
-                        cursorColor: accent,
-                        keyboardType: TextInputType.streetAddress,
-                        textInputAction: TextInputAction.next,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          contentPadding: EdgeInsets.zero,
-                          hintText: S.of('viaStop'),
-                          hintStyle: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w500,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 66),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 54,
+                  child: Icon(icon, size: 23, color: color, fill: 1),
+                ),
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          first
+                              ? S.of('from')
+                              : last
+                                  ? S.of('to')
+                                  : '${S.of('viaStop')} $index',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
                             color: t.textMuted,
                           ),
                         ),
-                      ),
+                        const SizedBox(height: 1),
+                        Text(
+                          p == null
+                              ? (first ? pt('pickFrom') : S.of('chooseDest'))
+                              : p.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 16.5,
+                            fontWeight:
+                                p == null ? FontWeight.w500 : FontWeight.w700,
+                            color: p == null
+                                ? t.textMuted
+                                : here
+                                    ? t.primary
+                                    : t.onBackground,
+                          ),
+                        ),
+                        if (sub.isNotEmpty)
+                          Text(
+                            sub,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                TextStyle(fontSize: 12.5, color: t.textMuted),
+                          ),
+                      ],
                     ),
-                  ],
-                ),
-              ),
-              IconButton(
-                tooltip: S.of('remove'),
-                visualDensity: VisualDensity.compact,
-                onPressed: onRemove,
-                icon: Icon(Symbols.close_rounded, size: 18, color: t.textMuted),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Compact live-suggestion list for the focused endpoint field.
-class _Suggestions extends StatelessWidget {
-  const _Suggestions({required this.list, required this.onPick});
-  final List<LuxPlace> list;
-  final ValueChanged<LuxPlace> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    return Container(
-      margin: const EdgeInsets.only(top: 8),
-      decoration: BoxDecoration(
-        color: t.surfaceAlt,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: t.outline.withValues(alpha: 0.5)),
-      ),
-      child: ListView.builder(
-        shrinkWrap: true,
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        itemCount: list.length,
-        itemBuilder: (context, i) {
-          final p = list[i];
-          return ListTile(
-            dense: true,
-            visualDensity: VisualDensity.compact,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
-            ),
-            leading: Icon(
-              Symbols.location_on_rounded,
-              size: 19,
-              color: t.primary,
-            ),
-            title: Text(
-              p.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13.5, color: t.onBackground),
-            ),
-            subtitle: p.subtitle.isEmpty
-                ? null
-                : Text(
-                    p.subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                  ),
-            onTap: () => onPick(p),
-          );
-        },
-      ),
-    );
-  }
-}
-
-class _QuickChip extends StatelessWidget {
-  const _QuickChip({
-    required this.icon,
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: Material(
-        color: active ? t.primary.withValues(alpha: 0.16) : t.surfaceAlt,
-        borderRadius: BorderRadius.circular(20),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(20),
-          onTap: onTap,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(
-                color: active ? t.primary : t.outline.withValues(alpha: 0.5),
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 16, color: active ? t.primary : t.textMuted),
-                const SizedBox(width: 6),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                    color: active ? t.primary : t.onBackground,
                   ),
                 ),
+                if (onRemove != null)
+                  IconButton(
+                    tooltip: S.of('remove'),
+                    onPressed: onRemove,
+                    icon: Icon(Symbols.close_rounded,
+                        size: 20, color: t.textMuted),
+                  ),
+                if (count > 2)
+                  ReorderableDragStartListener(
+                    index: index,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 14, 16, 14),
+                      child: Icon(Symbols.drag_handle_rounded,
+                          size: 22, color: t.textMuted),
+                    ),
+                  )
+                else
+                  const SizedBox(width: 68),
               ],
             ),
           ),
@@ -768,4 +406,31 @@ class _QuickChip extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The dotted line that ties the rows together.
+class _Dots extends CustomPainter {
+  const _Dots({required this.color, required this.up, required this.down});
+  final Color color;
+  final bool up, down;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()..color = color;
+    final mid = size.height / 2;
+    if (up) {
+      for (var y = mid - 19; y > 0; y -= 7) {
+        canvas.drawCircle(Offset(27, y), 1.6, p);
+      }
+    }
+    if (down) {
+      for (var y = mid + 19; y < size.height; y += 7) {
+        canvas.drawCircle(Offset(27, y), 1.6, p);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_Dots old) =>
+      old.color != color || old.up != up || old.down != down;
 }

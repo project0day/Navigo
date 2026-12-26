@@ -1,6 +1,7 @@
 /// App state: persisted settings + live navigation state (ChangeNotifier).
 library;
 
+import '../places/opening_hours.dart';
 import '../places/street_photos.dart';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -176,6 +177,73 @@ class LuxPlace {
   );
 }
 
+/// A trip that was started once and can be repeated.
+class PastTrip {
+  const PastTrip({
+    required this.to,
+    required this.mode,
+    required this.at,
+    this.from,
+    this.stops = const [],
+  });
+
+  /// Null when it began at the device.
+  final LuxPlace? from;
+  final LuxPlace to;
+  final List<LuxPlace> stops;
+  final TravelMode mode;
+  final DateTime at;
+
+  List<LuxPlace> get points => [?from, ...stops, to];
+
+  bool sameWay(PastTrip o) {
+    bool near(LuxPlace a, LuxPlace b) =>
+        (a.lat - b.lat).abs() < 3e-4 && (a.lon - b.lon).abs() < 5e-4;
+    final a = points, b = o.points;
+    return mode == o.mode &&
+        (from == null) == (o.from == null) &&
+        a.length == b.length &&
+        [for (var i = 0; i < a.length; i++) near(a[i], b[i])].every((v) => v);
+  }
+
+  PastTrip renamed(LuxPlace Function(LuxPlace) f) => PastTrip(
+        from: from == null ? null : f(from!),
+        to: f(to),
+        stops: [for (final s in stops) f(s)],
+        mode: mode,
+        at: at,
+      );
+
+  Map<String, Object> toJson() => {
+        if (from != null) 'from': from!.toJson(),
+        'to': to.toJson(),
+        'stops': [for (final s in stops) s.toJson()],
+        'mode': mode.name,
+        't': at.millisecondsSinceEpoch,
+      };
+
+  factory PastTrip.fromJson(Map<String, dynamic> j) {
+    LuxPlace one(Object? v) => LuxPlace.fromJson(v as Map<String, dynamic>);
+    return PastTrip(
+      from: j['from'] == null ? null : one(j['from']),
+      to: one(j['to']),
+      stops: [for (final s in (j['stops'] ?? const []) as List) one(s)],
+      mode: TravelMode.values.byName(j['mode'] as String),
+      at: DateTime.fromMillisecondsSinceEpoch((j['t'] as num).toInt()),
+    );
+  }
+}
+
+/// Kind of the entry that stands for wherever the device is.
+const String kDevicePlace = 'device';
+
+LuxPlace devicePlace(AppState s) => LuxPlace(
+      name: S.of('myLocation'),
+      lat: s.lastGps?.lat ?? s.lastCamera?.lat ?? 0,
+      lon: s.lastGps?.lon ?? s.lastCamera?.lon ?? 0,
+      kind: kDevicePlace,
+    );
+
 /// Navigation state machine: idle → routing → preview → navigating → arrived.
 enum NavPhase { idle, routing, preview, navigating, rerouting, arrived }
 
@@ -255,8 +323,40 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Iterable<LuxPlace> get savedPoints =>
-      [...recents, ...favorites, ?destination];
+  /// Opening hours of the destination.
+  OpeningHours? destHours;
+
+  void setDestHours(OpeningHours? h) {
+    destHours = h;
+    notifyListeners();
+  }
+
+  /// Trips that were started, the last one first.
+  final List<PastTrip> trips = [];
+
+  void addTrip(PastTrip t) {
+    trips.removeWhere(t.sameWay);
+    trips.insert(0, t);
+    if (trips.length > 20) trips.removeRange(20, trips.length);
+    _storeTrips();
+    notifyListeners();
+  }
+
+  void removeTrip(PastTrip t) {
+    trips.remove(t);
+    _storeTrips();
+    notifyListeners();
+  }
+
+  void _storeTrips() => _prefs.setString(
+      'lux.trips', jsonEncode([for (final t in trips) t.toJson()]));
+
+  Iterable<LuxPlace> get savedPoints => [
+        ...recents,
+        ...favorites,
+        ?destination,
+        for (final t in trips) ...t.points,
+      ];
 
   /// Replaces the name of a saved map point everywhere it is kept.
   Future<void> renamePoint(LuxPlace p, String name, String subtitle) async {
@@ -266,6 +366,10 @@ class AppState extends ChangeNotifier {
         same(o) ? o.copyWith(name: name, subtitle: subtitle) : o;
     final d = destination;
     if (d != null) destination = named(d);
+    if (trips.any((t) => t.points.any(same))) {
+      trips.setAll(0, [for (final t in trips) t.renamed(named)]);
+      _storeTrips();
+    }
     if (recents.any(same)) {
       final all = recents.map(named).toList();
       recents.clear();
@@ -291,9 +395,54 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ── A copy of the places in a file ────────────────────────────────────
+  String exportPlaces() => const JsonEncoder.withIndent(' ').convert({
+        'app': 'navigo',
+        'version': 1,
+        'home': home?.toJson(),
+        'work': work?.toJson(),
+        'favorites': [for (final f in favorites) f.toJson()],
+        'recents': [for (final r in recents) r.toJson()],
+      });
+
+  /// Adds the places of a copy to what is here already and returns how many
+  /// it held. Throws a [FormatException] when the file is something else.
+  Future<int> importPlaces(String text) async {
+    final j = jsonDecode(text);
+    if (j is! Map<String, dynamic> || j['app'] != 'navigo') {
+      throw const FormatException('not a copy of places');
+    }
+    LuxPlace? one(Object? v) {
+      if (v is! Map<String, dynamic>) return null;
+      if (v['lat'] is! num || v['lon'] is! num) return null;
+      final p = LuxPlace.fromJson(v);
+      return p.lat.abs() > 90 || p.lon.abs() > 180 ? null : p;
+    }
+
+    List<LuxPlace> many(Object? v) =>
+        [for (final e in (v is List ? v : const [])) ?one(e)];
+
+    final h = one(j['home']), w = one(j['work']);
+    final favs = many(j['favorites']), seen = many(j['recents']);
+    if (h != null) await _savePlace('lux.home', home = h);
+    if (w != null) await _savePlace('lux.work', work = w);
+    favorites.addAll([for (final f in favs) if (!isFavorite(f)) f]);
+    await _storeFavorites();
+    for (final r in seen) {
+      if (recents.length >= 12) break;
+      if (!recents.any((o) => _samePlace(o, r))) recents.add(r);
+    }
+    await _prefs.setString('lux.recents',
+        jsonEncode(recents.map((r) => r.toJson()).toList()));
+    notifyListeners();
+    return favs.length + (h == null ? 0 : 1) + (w == null ? 0 : 1);
+  }
+
   Future<void> clearRecents() async {
     recents.clear();
+    trips.clear();
     await _prefs.remove('lux.recents');
+    await _prefs.remove('lux.trips');
     notifyListeners();
   }
 
@@ -364,6 +513,9 @@ class AppState extends ChangeNotifier {
 
   /// The itinerary DRAWN on the map and (during follow) being ridden.
   TransitItinerary? transitPlan;
+
+  TransitWhen transitWhen = const TransitWhen();
+  TransitSort transitSort = TransitSort.fast;
 
   /// The running ride, null outside of it.
   RideView? ride;
@@ -516,6 +668,14 @@ class AppState extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(LuxPlace.fromJson),
       );
+    trips.clear();
+    try {
+      trips.addAll(
+        (jsonDecode(_prefs.getString('lux.trips') ?? '[]') as List)
+            .whereType<Map<String, dynamic>>()
+            .map(PastTrip.fromJson),
+      );
+    } catch (_) {}
     lastCamera = _cam('lux.cam');
     try {
       final raw = _prefs.getString('lux.trip');
@@ -805,7 +965,9 @@ class AppState extends ChangeNotifier {
     _prefs.remove('lux.trip');
   }
 
-  void beginRouting() {
+  void beginRouting({LuxPlace? from, List<LuxPlace> stops = const []}) {
+    routeOrigin = from;
+    routeStops = stops;
     navPhase = NavPhase.routing;
     routeError = null;
     notifyListeners();
@@ -925,6 +1087,7 @@ class AppState extends ChangeNotifier {
     navPhase = NavPhase.idle;
     _clearTrip();
     destination = null;
+    destHours = null;
     routeOrigin = null;
     routeStops = const [];
     routeError = null;
@@ -938,6 +1101,7 @@ class AppState extends ChangeNotifier {
     _drivenBefore = 0;
     transitOptions = const [];
     transitPlan = null;
+    transitWhen = const TransitWhen();
     ride = null;
     // v5.8: driving-assist live state lives and dies with the route.
     navStartedAt = null;
@@ -950,6 +1114,9 @@ class AppState extends ChangeNotifier {
   }
 
   void setDestination(LuxPlace? p) {
+    if (p?.lat != destination?.lat || p?.lon != destination?.lon) {
+      destHours = null;
+    }
     destination = p;
     notifyListeners();
   }
@@ -957,6 +1124,7 @@ class AppState extends ChangeNotifier {
   // ── v5.7: transit state machine ────────────────────────────────────
   /// Shows the fetched itineraries and draws the preferred one.
   void showTransitOptions(List<TransitItinerary> list, {int preferred = 0}) {
+    list = sortTrips(list, transitSort, transitWhen);
     transitOptions = list;
     transitPlan = list.isEmpty
         ? null
@@ -971,6 +1139,17 @@ class AppState extends ChangeNotifier {
       remainingMeters = routeMeters;
       remainingSeconds = routeSeconds;
     }
+    notifyListeners();
+  }
+
+  void setTransitWhen(TransitWhen w) {
+    transitWhen = w;
+    notifyListeners();
+  }
+
+  void sortTransit(TransitSort by) {
+    transitSort = by;
+    transitOptions = sortTrips(transitOptions, by, transitWhen);
     notifyListeners();
   }
 

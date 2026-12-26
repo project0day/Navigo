@@ -293,6 +293,14 @@ Future<T?> showLuxSheet<T>({
   ).whenComplete(() => _openSheetTags.remove(tag));
 }
 
+/// Pushes [route] under the same one-of-a-kind rule as [showLuxSheet].
+Future<T?> openLuxRoute<T>(BuildContext context, String tag, Route<T> route) {
+  if (!_openSheetTags.add(tag)) return Future<T?>.value();
+  return Navigator.of(context)
+      .push(route)
+      .whenComplete(() => _openSheetTags.remove(tag));
+}
+
 class _SheetFrame extends StatelessWidget {
   const _SheetFrame({required this.builder, required this.scrollable});
 

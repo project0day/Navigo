@@ -133,6 +133,16 @@ class NavNotifications {
   /// Steps aside without closing.
   static Future<void> leaveApp() => _call('leave');
 
+  /// Asks where to save [text]; false when the user changed their mind.
+  static Future<bool> saveFile(String name, String text) async =>
+      await _files.invokeMethod<String>(
+          'saveFile', {'name': name, 'text': text}) !=
+      null;
+
+  static Future<String?> openFile() => _files.invokeMethod<String>('openFile');
+
+  static const _files = MethodChannel('navigo/nav');
+
   static Future<void> shareText(String title, String text) =>
       _call('share', {'title': title, 'text': text});
 }

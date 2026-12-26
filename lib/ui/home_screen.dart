@@ -34,11 +34,12 @@ import '../map/zoom_fling.dart';
 import '../route/maneuver_text.dart';
 import '../route/nav_phrases.dart';
 import '../route/route_track.dart';
-import '../route/sim_drive.dart';
 import 'nav_hud.dart';
 import '../places/geocoding.dart';
 import '../places/photo_cache.dart';
 import '../places/pin_names.dart';
+import '../places/place_hours.dart';
+import '../places/place_text.dart';
 import '../places/street_cover.dart';
 import '../places/street_photos.dart';
 import '../route/incidents.dart';
@@ -52,14 +53,17 @@ import '../route/transit_model.dart';
 import '../route/transit_service.dart';
 import '../route/transit_session.dart';
 import '../route/voice.dart';
+import 'go_buttons.dart';
 import 'layers_sheet.dart';
 import 'page_parts.dart';
 import 'pegman.dart';
 import 'place_editor.dart';
+import 'place_parts.dart';
 import 'place_sheet.dart';
 import 'ride_hud.dart';
 import 'route_panel.dart';
 import 'route_planner_sheet.dart';
+import 'route_steps_page.dart';
 import 'saved_sheet.dart';
 import 'search_page.dart';
 import 'settings_sheet.dart';
@@ -106,8 +110,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<LuxRoute> _variants = const [];
   DateTime _variantsAt = DateTime(0);
 
-  SimDrive? _sim;
-  (double, double, double)? _realPlace;
   NavFix? _lastFix;
   bool _rerouting = false;
   bool _offline = false;
@@ -693,7 +695,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
         return;
       }
-      location.listen(_onFix); // the stream may not be running pre-permission
+      location.listen(_take); // the stream may not be running pre-permission
     }
     if (!_hasRealFix) {
       // Fresh acquisition only — never the device-wide stale cache.
@@ -757,8 +759,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
       _hasRealFix = true;
       if (mounted) setState(() {});
+    } else if (state.lastGps case final known?) {
+      lat = known.lat;
+      lon = known.lon;
     }
-    location.listen(_onFix);
+    location.listen(_take);
     Timer(const Duration(seconds: 20), () {
       if (mounted && !_hasRealFix && _locating) {
         setState(() => _locating = false);
@@ -883,10 +888,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return distanceM(la, lo, c.latitude, c.longitude) > 30000;
   }
 
-  void _onFix(NavFix f) {
-    if (_sim == null) _take(f);
-  }
-
   void _take(NavFix f) {
     if (!mounted) return;
     final la = f.lat, lo = f.lon;
@@ -901,12 +902,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
 
     final state = context.read<AppState>();
-    if (_sim == null) {
-      _gpsSaveDebounce ??= Timer(const Duration(seconds: 5), () {
-        _gpsSaveDebounce = null;
-        if (mounted) context.read<AppState>().saveGpsFix(la, lo);
-      });
-    }
+    _gpsSaveDebounce ??= Timer(const Duration(seconds: 5), () {
+      _gpsSaveDebounce = null;
+      if (mounted) context.read<AppState>().saveGpsFix(la, lo);
+    });
     if (transitRide != null) {
       put();
       _rideFix(f, state);
@@ -946,6 +945,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     state.speedKmh = n.speed * 3.6;
     state.speedLimitKmh = off ? null : limits.at(n.s);
     _watchCams(n, state, off);
+    if (transitRide == null) _watchClosing(state);
     final next = n.next, after = n.afterNext;
     final goal = transitRide?.leg.toName ?? state.destination?.name ?? '';
     state.navView = NavView(
@@ -1191,23 +1191,91 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   // ── Routing ─────────────────────────────────────────────────────────────
+
+  /// Only the last request may show its answer.
+  int _routeToken = 0;
+
+  /// Pins of the trip: its start before the guidance, stops and the end.
+  Future<void> _drawEnds(AppState state) async {
+    final to = state.destination;
+    if (to == null) return;
+    final from = state.routeOrigin;
+    final before = state.navPhase == NavPhase.preview;
+    final stops = state.isTransit ? const <LuxPlace>[] : state.routeStops;
+    await engine.setPins(
+      points: [
+        if (before) [from?.lat ?? lat, from?.lon ?? lon],
+        for (final p in stops) [p.lat, p.lon],
+        [to.lat, to.lon],
+      ],
+      icons: [
+        if (before) 'lux-pin-start',
+        for (final _ in stops) 'lux-pin-start',
+        'lux-pin-finish',
+      ],
+    );
+  }
+
+  /// Hours of the destination, to warn about a closed door in time.
+  Future<void> _askHours(AppState st, LuxPlace to) async {
+    if (!st.onlineInfoOn) return;
+    try {
+      final h = await PlaceHours.of(to);
+      final d = st.destination;
+      if (h != null && d?.lat == to.lat && d?.lon == to.lon) st.setDestHours(h);
+    } catch (e) {
+      DLog.w('place', 'hours $e');
+    }
+  }
+
+  Widget _closingNote(AppState st) => ArrivalNote(
+        hours: st.destHours,
+        arrival:
+            DateTime.now().add(Duration(seconds: st.remainingSeconds.round())),
+        floating: true,
+      );
+
+  DateTime _closingAt = DateTime(2000);
+  bool? _shutThen;
+  bool _shutTold = false;
+
+  /// Says once when a delay makes the arrival later than the closing time.
+  void _watchClosing(AppState st) {
+    final h = st.destHours;
+    final now = DateTime.now();
+    if (h == null || now.difference(_closingAt).inSeconds < 20) return;
+    _closingAt = now;
+    final c = arrivalCheck(
+        h, now.add(Duration(seconds: st.remainingSeconds.round())));
+    final shut = c?.kind == ArrivalKind.closed;
+    if (shut && _shutThen == false && !_shutTold) {
+      _shutTold = true;
+      DLog.w('nav', 'closed on arrival');
+      voice?.speak(c!.text);
+      _say(c!.text);
+    }
+    _shutThen = shut;
+  }
+
   Future<void> routeFromTo(
     LuxPlace? from,
     LuxPlace to, {
     List<LuxPlace> stops = const [],
   }) async {
     final state = context.read<AppState>();
-    // v5.7: the TRANSIT profile rides Transitous (official GTFS feeds —
-    // metro / RER / tram / bus), not the road routers.
-    if (state.isTransit) {
-      await _planTransit(from, to);
+    if (from == null && !_hasRealFix && state.lastGps == null) {
+      // Never been located: there is no "from here" yet.
+      _say(S.of('enableGps'));
       return;
     }
+    final token = ++_routeToken;
+    if (_from != null) setState(() => _from = null);
+    state.setDestination(to);
+    unawaited(_askHours(state, to));
+    state.beginRouting(from: from, stops: stops);
+    if (state.isTransit) return _planTransit(from, to, token);
     final fLat = from?.lat ?? lat;
     final fLon = from?.lon ?? lon;
-    state.setDestination(to);
-    state.routeStops = stops;
-    state.beginRouting();
     try {
       final list = await routes.fetchRoutes(
         mode: state.mode,
@@ -1222,6 +1290,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           avoidFerries: state.avoidFerries,
         ),
       );
+      if (!mounted || token != _routeToken) return;
       // Label the variants: index 0 is the fastest; the shortest one (when
       // it is a DIFFERENT line) gets its own chip.
       var shortestIdx = 0;
@@ -1254,18 +1323,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       await engine.drawRoute(r.line);
       await engine.drawTransit(null); // a road route replaces transit legs
-      await engine.setPins(
-        points: [
-          [fLat, fLon],
-          [to.lat, to.lon],
-        ],
-        icons: ['lux-pin-start', 'lux-pin-finish'],
-      );
+      await _drawEnds(state);
       await engine.fitLine(r.line);
       await engine.clearSelection();
       _probeIncidents(r.line);
       // ignore: unawaited_futures
       state.addRecent(to);
+      if (from != null) _keepTrip(state);
       unawaited(PinNames.resolve(state, geocoding));
       if (state.camWarnOn && state.mode == TravelMode.car) {
         unawaited(cameras.ensure(RouteTrack(r.line)));
@@ -1276,8 +1340,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _say(S.of('avoidMissed'));
       }
     } catch (e) {
+      if (!mounted || token != _routeToken) return;
       state.failRouting('${S.of('routeFailed')} — ${S.of('checkNet')}');
-      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(S.of('routeFailed')),
@@ -1292,15 +1356,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final state = context.read<AppState>();
     final a = state.selectAlt(i);
     if (a == null) return;
-    final start = state.routeOrigin;
     await engine.drawRoute(a.line);
-    await engine.setPins(
-      points: [
-        [start?.lat ?? lat, start?.lon ?? lon],
-        [state.destination!.lat, state.destination!.lon],
-      ],
-      icons: ['lux-pin-start', 'lux-pin-finish'],
-    );
+    await _drawEnds(state);
     await engine.fitLine(a.line);
     _probeIncidents(a.line);
   }
@@ -1329,6 +1386,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         st.setIncidentsFound(0);
       }
     }
+  }
+
+  // ── From here, to there ───────────────────────────────────────────────
+
+  /// The start picked on the map while the end is still open.
+  LuxPlace? _from;
+
+  Future<void> _goTo(LuxPlace to) {
+    final from = _from;
+    final same = from != null &&
+        distanceM(from.lat, from.lon, to.lat, to.lon) < 20;
+    return routeFromTo(same ? null : from, to);
+  }
+
+  /// Asks for the end at once; closing the search leaves the start waiting
+  /// on the map for a tap.
+  Future<void> _goFrom(LuxPlace from) async {
+    setState(() => _from = from);
+    final to = await openPlaceSearch(
+      context,
+      camera: _viewCam(),
+      hint: S.of('chooseDest'),
+      withDevice: true,
+    );
+    if (to == null || !mounted) return;
+    await routeFromTo(
+      from,
+      to.kind == kDevicePlace
+          ? LuxPlace(name: S.of('myLocation'), lat: lat, lon: lon)
+          : to,
+    );
   }
 
   Future<void> routeTo(LuxPlace dest) => routeFromTo(null, dest);
@@ -1387,12 +1475,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   // ── v5.7: PUBLIC TRANSPORT (Transitous) ──────────────────────────────
-  Future<void> _planTransit(LuxPlace? from, LuxPlace to) async {
+  Future<void> _planTransit(LuxPlace? from, LuxPlace to, int token) async {
     final state = context.read<AppState>();
     final fLat = from?.lat ?? lat;
     final fLon = from?.lon ?? lon;
-    state.setDestination(to);
-    state.beginRouting();
     try {
       Future<List<TransitItinerary>> ask() => transit.plan(
             fromLat: fLat,
@@ -1400,13 +1486,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             toLat: to.lat,
             toLon: to.lon,
             toLabel: to.name,
+            when: state.transitWhen,
           );
       final list = await ask().catchError((Object e) async {
         DLog.w('ride', 'plan $e');
+        if (e is NoTrips) throw e;
         await Future<void>.delayed(const Duration(milliseconds: 700));
         return ask();
       });
-      if (!mounted) return;
+      if (!mounted || token != _routeToken) return;
       state.showTransitOptions(list);
       final plan = state.transitPlan;
       if (plan == null) {
@@ -1415,23 +1503,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       await engine.drawRoute(null); // a transit plan replaces road lines
       await engine.drawTraveled(const []);
-      await engine.drawTransit([
-        for (final leg in plan.legs)
-          TransitLineLeg(leg.points, walk: leg.isWalk, color: leg.color),
-      ]);
-      await engine.setPins(points: []);
       await engine.setIncidents(const []);
       await engine.setCameras(const []);
       _lastIncidentPts = const [];
-      await engine.fitLine(
-        [for (final leg in plan.legs) ...leg.points],
-        top: 120,
-        bottom: mounted ? MediaQuery.sizeOf(context).height * 0.6 : 300,
-      );
+      await _showTransitPlan(plan);
       await engine.clearSelection();
+      unawaited(state.addRecent(to));
+      if (from != null) _keepTrip(state);
+      unawaited(PinNames.resolve(state, geocoding));
     } catch (e) {
       DLog.w('ride', 'plan failed $e');
-      state.failRouting('${S.of('transitFail')} — ${S.of('checkNet')}');
+      if (!mounted || token != _routeToken) return;
+      state.failRouting(e is NoTrips
+          ? pt('noTrips')
+          : '${S.of('transitFail')} — ${S.of('checkNet')}');
     }
   }
 
@@ -1439,15 +1524,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _pickTransitPlan(int i) async {
     final state = context.read<AppState>();
     final plan = state.selectTransitPlan(i);
-    if (plan == null) return;
+    if (plan != null) await _showTransitPlan(plan);
+  }
+
+  Future<void> _showTransitPlan(TransitItinerary plan) async {
     await engine.drawTransit([
       for (final leg in plan.legs)
         TransitLineLeg(leg.points, walk: leg.isWalk, color: leg.color),
     ]);
+    if (!mounted) return;
+    await _drawEnds(context.read<AppState>());
+    if (!mounted) return;
     await engine.fitLine(
       [for (final leg in plan.legs) ...leg.points],
       top: 120,
-      bottom: 300,
+      bottom: MediaQuery.sizeOf(context).height * 0.6,
     );
   }
 
@@ -1456,7 +1547,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _startTransitRide() async {
     final state = context.read<AppState>();
     final plan = state.transitPlan;
-    if (plan == null) return;
+    if (plan == null || !_originIsDevice(state)) return;
     NavNotifications.requestPermissions();
     NavNotifications.keepScreenOn(true);
     NavNotifications.allowPip(true);
@@ -1504,6 +1595,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     state.startTransit(plan);
+    unawaited(_drawEnds(state));
     ride.start();
     _rideTick?.cancel();
     _rideTick = Timer.periodic(const Duration(seconds: 3), (_) => _showRide());
@@ -1661,6 +1753,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       legProgress: len <= 0 ? 0 : (done / len).clamp(0.0, 1.0),
       guided: n != null,
     ));
+    _watchClosing(state);
     unawaited(_drawRide());
     _noteRide(state, ride);
   }
@@ -1753,7 +1846,70 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         state.navPhase == NavPhase.rerouting) {
       return;
     }
-    await routeFromTo(state.routeOrigin, dest);
+    await routeFromTo(state.routeOrigin, dest, stops: state.routeStops);
+  }
+
+  Future<void> _editRoute() {
+    final st = context.read<AppState>();
+    return _openPlanner(
+        from: st.routeOrigin, to: st.destination, stops: st.routeStops);
+  }
+
+  /// Guidance goes by the position of the device only.
+  bool _canGuide(AppState st) =>
+      _originIsDevice(st) && (!st.isTransit || isSoon(st.transitPlan));
+
+  Future<void> _go() async {
+    final st = context.read<AppState>();
+    final gps = await location.ensurePermission();
+    if (!mounted) return;
+    if (!gps) return _say(S.of('enableGps'));
+    if (!gpsReady) {
+      setState(() => gpsReady = true);
+      location.listen(_take);
+    }
+    if (!_hasRealFix) {
+      _say(S.of('lookingForYou'));
+      final fix = await location.current();
+      if (!mounted || st.navPhase != NavPhase.preview) return;
+      if (fix == null) return _say(S.of('enableGps'));
+      setState(() {
+        _hasRealFix = true;
+        lat = fix.latitude;
+        lon = fix.longitude;
+      });
+      // The trip was planned from where the device used to be.
+      final first = st.isTransit ? st.transitPlan?.legs.first : null;
+      if (first != null &&
+          st.routeOrigin == null &&
+          distanceM(first.fromLat, first.fromLon, lat, lon) > 400) {
+        return _rebuildForMode();
+      }
+    }
+    if (!_canGuide(st)) return;
+    DLog.w('nav', 'go ${st.mode.name}');
+    _keepTrip(st);
+    return st.isTransit ? _startTransitRide() : _startNavigation();
+  }
+
+  void _keepTrip(AppState st) {
+    final to = st.destination;
+    if (to == null) return;
+    st.addTrip(PastTrip(
+      from: st.routeOrigin,
+      to: to,
+      stops: st.routeStops,
+      mode: st.mode,
+      at: DateTime.now(),
+    ));
+  }
+
+  void _openSteps() {
+    final st = context.read<AppState>();
+    if (st.selectedAlt >= _variants.length) return;
+    openLuxPage(context, RouteStepsPage(
+      route: _variants[st.selectedAlt],
+    ));
   }
 
   /// True when the drawn route starts at (or very near) the device — only
@@ -1762,7 +1918,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _originIsDevice(AppState state) {
     final o = state.routeOrigin;
     if (o == null) return true;
-    return distanceM(o.lat, o.lon, lat, lon) < 150;
+    if (!_hasRealFix) return false;
+    return distanceM(o.lat, o.lon, lat, lon) < (state.isTransit ? 400 : 150);
   }
 
   void _toggleSound() {
@@ -1789,12 +1946,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         avoidFerries: st.avoidFerries,
       );
 
-  /// Guidance on the variant that is on screen. [test] drives it on screen
-  /// without moving.
-  Future<void> _startNavigation({bool test = false}) async {
+  /// Guidance on the variant that is on screen.
+  Future<void> _startNavigation() async {
     final state = context.read<AppState>();
     if (state.routeLine.length < 2 || state.destination == null) return;
-    if (!test && !_originIsDevice(state)) return;
+    if (!_originIsDevice(state)) return;
     LuxRoute? r = state.selectedAlt < _variants.length
         ? _variants[state.selectedAlt]
         : null;
@@ -1802,7 +1958,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         identical(r.line, state.routeLine) &&
         DateTime.now().difference(_variantsAt).inMinutes < 20 &&
         distanceM(lat, lon, r.line.first[0], r.line.first[1]) < 120;
-    if (!test && !fresh) {
+    if (!fresh) {
       try {
         r = await routes.fetchRoute(
           mode: state.mode,
@@ -1819,7 +1975,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (!mounted) return;
     }
-    if (r == null) return;
     _navOverview = false;
     _notifSig = '';
     _northUp = false;
@@ -1843,20 +1998,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _puckSig = '';
     if (navCam.live) _syncPuck(state);
     _useRoute(r, state.routeStops);
-    DLog.w('nav', 'start test=$test ${r.meters.round()}m '
+    DLog.w('nav', 'start ${r.meters.round()}m '
         '${r.steps.length} steps, ${nav!.maneuvers.length} maneuvers');
 
     NavNotifications.keepScreenOn(true);
-    if (test) {
-      _realPlace = (lat, lon, heading);
-      final sim = _sim = SimDrive(r, _take);
-      _take(sim.step(0.1, DateTime.now()));
-      sim.start();
-    } else {
-      NavNotifications.requestPermissions();
-      location.guide(true);
-      _take(NavFix(lat: lat, lon: lon, time: DateTime.now()));
-    }
+    NavNotifications.requestPermissions();
+    location.guide(true);
+    _take(NavFix(lat: lat, lon: lon, time: DateTime.now()));
     NavNotifications.allowPip(true);
     if (navCam.live) await navCam.follow(true);
   }
@@ -1941,10 +2089,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       );
       // Back on the old route in the meantime: nothing to change.
       if (!mounted || nav != n || !n.offRoute) return;
-      _sim?.stop();
       _useRoute(r, left);
       unawaited(navCam.route(r.line));
-      if (_sim != null) (_sim = SimDrive(r, _take)).start();
       final now = _lastFix!;
       _guide(now, st);
     } catch (e) {
@@ -1972,18 +2118,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Switches off everything that runs only during guidance.
   Future<void> _endGuidance() async {
     nav = null;
+    _shutThen = null;
+    _shutTold = false;
     transitRide?.dispose();
     transitRide = null;
     _rideTick?.cancel();
-    _sim?.stop();
-    _sim = null;
-    final real = _realPlace;
-    if (real != null) {
-      lat = real.$1;
-      lon = real.$2;
-      heading = real.$3;
-      _realPlace = null;
-    }
     _camWatch = null;
     _camsShown = '';
     _navOverview = false;
@@ -2082,7 +2221,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final state = context.read<AppState>();
     final guiding = state.navPhase == NavPhase.navigating ||
         state.navPhase == NavPhase.rerouting;
-    if (!guiding &&
+    if (!guiding && _from != null) {
+      setState(() => _from = null);
+    } else if (!guiding &&
         (state.navPhase != NavPhase.idle || state.destination != null)) {
       _closeRoute();
     } else {
@@ -2091,6 +2232,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   void _closeRoute() {
+    _routeToken++;
     context.read<AppState>().resetRoute();
     engine.drawRoute(null);
     engine.drawTraveled(const []);
@@ -2353,8 +2495,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await engine.showSelection(picked.lat, picked.lon);
         if (!mounted) return;
         _sheetBusy = false; // from here the sheet guard is luxSheetOpen
-        await showPlaceSheet(
-          context,
+        await _openCard(
           LuxPlace(
             name: picked.name,
             subtitle: picked.category,
@@ -2362,8 +2503,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             lon: picked.lon,
             kind: 'poi',
           ),
-          onRoute: routeTo,
-          onPlan: (p) => _openPlanner(to: p),
         );
         return;
       }
@@ -2383,8 +2522,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await engine.highlightBuilding(b.ring);
           if (!mounted) return;
           _sheetBusy = false;
-          await showPlaceSheet(
-            context,
+          await _openCard(
             LuxPlace(
               name: b.name ?? '',
               subtitle: '',
@@ -2392,8 +2530,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               lon: cLon,
               kind: 'building',
             ),
-            onRoute: routeTo,
-            onPlan: (p) => _openPlanner(to: p),
             building: BuildingInfo(heightM: b.heightM),
           );
           return;
@@ -2403,8 +2539,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await _dropPin(coords.latitude, coords.longitude);
       if (!mounted) return;
       _sheetBusy = false;
-      await showPlaceSheet(
-        context,
+      await _openCard(
         LuxPlace(
           name: S.of('droppedPin'),
           subtitle:
@@ -2413,13 +2548,43 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           lon: coords.longitude,
           kind: 'pin',
         ),
-        onRoute: routeTo,
-        onPlan: (p) => _openPlanner(to: p),
       );
       await _liftPin();
     } finally {
       _sheetBusy = false;
     }
+  }
+
+  Future<void> _openCard(LuxPlace place, {BuildingInfo? building}) {
+    unawaited(_liftIntoView(place.lat, place.lon));
+    return showPlaceSheet(
+      context,
+      place,
+      onRoute: _goTo,
+      onFrom: _goFrom,
+      from: _from,
+      building: building,
+    );
+  }
+
+  /// Keeps the chosen point in the part of the map above the card.
+  Future<void> _liftIntoView(double la, double lo) async {
+    final size = MediaQuery.sizeOf(context);
+    final ratio = MediaQuery.devicePixelRatioOf(context);
+    final at = await engine.toScreen(ml.LatLng(la, lo));
+    if (at == null || !mounted) return;
+    final p = at / ratio;
+    final free = size.height * (1 - kCardHalf);
+    if (p.dy > 130 && p.dy < free - 120 && p.dx > 30 && p.dx < size.width - 30) {
+      return;
+    }
+    // Right of the street window, which sits on the edge of the card.
+    final goal = Offset(size.width * 0.5, free * 0.42);
+    final c = Offset(size.width / 2, size.height / 2) + p - goal;
+    final to = await engine.toLatLng(c * ratio);
+    if (to == null || !mounted) return;
+    await _moveProgrammatic(() =>
+        engine.moveTo(to, duration: const Duration(milliseconds: 380)));
   }
 
   Future<void> _dropPin(double la, double lo) async {
@@ -2474,13 +2639,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         scrollable: false,
         builder: (_) => _MapLongPressMenu(
           place: place,
+          from: _from,
           onRouteHere: () {
             Navigator.of(context).pop();
-            routeTo(place);
+            _goTo(place);
           },
           onRouteFrom: () {
             Navigator.of(context).pop();
-            _openPlanner(from: place);
+            _goFrom(place);
           },
           onFavorite: () async {
             Navigator.of(context).pop();
@@ -2509,7 +2675,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _restoreOverlays(AppState state) async {
     if (state.destination == null) return;
-    if (transitRide != null) return _drawRide();
+    if (transitRide != null) {
+      await _drawEnds(state);
+      return _drawRide();
+    }
     // v5.7: transit legs survive style reloads too.
     final plan = state.transitPlan;
     if (state.isTransit && plan != null) {
@@ -2517,6 +2686,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         for (final leg in plan.legs)
           TransitLineLeg(leg.points, walk: leg.isWalk, color: leg.color),
       ]);
+      await _drawEnds(state);
       return;
     }
     _camsShown = '';
@@ -2531,12 +2701,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (state.traveledLine.length >= 2) {
         await engine.drawTraveled(state.traveledLine);
       }
-      await engine.setPins(
-        points: [
-          [state.destination!.lat, state.destination!.lon],
-        ],
-        icons: ['lux-pin-finish'],
-      );
+      await _drawEnds(state);
     }
   }
 
@@ -2738,6 +2903,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         ManeuverBanner(state: state),
+                        _closingNote(state),
                         const SizedBox(height: 10),
                         CameraCard(state: state),
                       ],
@@ -2746,7 +2912,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ? GestureDetector(
                       onTap: () =>
                           openLuxPage(context, const TransitStepsPage()),
-                      child: RideBanner(state: state),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          RideBanner(state: state),
+                          _closingNote(state),
+                        ],
+                      ),
                     )
                   : Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -2763,7 +2936,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ),
                           ],
                         ),
-                        if (state.destination == null) ...[
+                        if (_from != null) ...[
+                          const SizedBox(height: 10),
+                          FromChip(
+                            from: _from!,
+                            onSearch: () => _goFrom(_from!),
+                            onClear: () => setState(() => _from = null),
+                          ),
+                        ] else if (state.destination == null) ...[
                           const SizedBox(height: 10),
                           WeatherChip(
                             lat: _wxLat ?? _initCam?.lat ?? lat,
@@ -2905,14 +3085,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
                 state: state,
                 canStart: _originIsDevice(state),
-                onStart: _startNavigation,
-                onTestDrive: () => _startNavigation(test: true),
+                onStart: _go,
                 onToggleSound: _toggleSound,
                 onStop: _stopNavigation,
                 onRouteTo: routeTo,
                 onPickAlt: _pickAlt,
-                onTransitStart: _startTransitRide,
+                onTransitStart: _go,
                 onTransitPick: _pickTransitPlan,
+                onEdit: _editRoute,
+                onSteps: _openSteps,
+                onWhen: (w) async {
+                  state.setTransitWhen(w);
+                  await _rebuildForMode();
+                },
+                onSort: (by) async {
+                  state.sortTransit(by);
+                  await _pickTransitPlan(0);
+                },
                 onRideLeg: (i) => transitRide?.go(i),
                 onOverview: _toggleOverview,
                 overviewActive: _navOverview,
@@ -2925,7 +3114,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-          if (!gpsReady)
+          if (!gpsReady && !navSheet)
             Positioned(
               top: 0,
               left: 0,
@@ -3018,10 +3207,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// v6.7: search is a real full-screen page on the stack (not a sheet over
   /// the map); the picked place flies the camera and opens the place card.
   Future<void> _openSearch([String query = '']) async {
-    final picked =
-        await openPlaceSearch(context, camera: _viewCam(), query: query);
-    if (picked == null || !mounted) return;
+    PastTrip? trip;
+    final picked = await openPlaceSearch(context,
+        camera: _viewCam(), query: query, onTrip: (t) => trip = t);
+    if (!mounted) return;
+    if (trip case final again?) return _repeatTrip(again);
+    if (picked == null) return;
     await _showPicked(picked);
+  }
+
+  Future<void> _repeatTrip(PastTrip trip) async {
+    DLog.w('route', 'repeat a trip, ${trip.mode.name}');
+    _didInitialCenter = true;
+    final st = context.read<AppState>();
+    st.setTransitWhen(const TransitWhen());
+    await st.setMode(trip.mode);
+    if (!mounted) return;
+    await routeFromTo(trip.from, trip.to, stops: trip.stops);
   }
 
   final AppLinks _links = AppLinks();
@@ -3074,11 +3276,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
     if (!mounted) return;
-    await showPlaceSheet(
-      context,
+    await _openCard(
       picked,
-      onRoute: routeTo,
-      onPlan: (p) => _openPlanner(to: p),
     );
   }
 
@@ -3095,16 +3294,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           engine.moveTo(ml.LatLng(pick.place.lat, pick.place.lon), zoom: 15.8),
     );
     if (!mounted) return;
-    await showPlaceSheet(
-      context,
+    await _openCard(
       pick.place,
-      onRoute: routeTo,
-      onPlan: (p) => _openPlanner(to: p),
     );
   }
 
-  Future<void> _openPlanner({LuxPlace? to, LuxPlace? from}) async {
-    final plan = await showRoutePlanner(context, from: from, to: to);
+  Future<void> _openPlanner({
+    LuxPlace? to,
+    LuxPlace? from,
+    List<LuxPlace> stops = const [],
+  }) async {
+    final plan =
+        await showRoutePlanner(context, from: from, to: to, stops: stops);
     if (plan == null || !mounted) return;
     await routeFromTo(plan.from, plan.to, stops: plan.stops);
   }
@@ -3126,7 +3327,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _compassSub?.cancel();
     _boundState?.removeListener(_syncFavorites);
     _followDebounce?.cancel();
-    _sim?.stop();
     _camSaveDebounce?.cancel();
     _shotTimer?.cancel();
     _shot?.dispose();
@@ -3438,6 +3638,7 @@ class _ScaleBarState extends State<_ScaleBar> {
 class _MapLongPressMenu extends StatelessWidget {
   const _MapLongPressMenu({
     required this.place,
+    this.from,
     required this.onRouteHere,
     required this.onRouteFrom,
     required this.onFavorite,
@@ -3445,6 +3646,7 @@ class _MapLongPressMenu extends StatelessWidget {
   });
 
   final LuxPlace place;
+  final LuxPlace? from;
   final VoidCallback onRouteHere;
   final VoidCallback onRouteFrom;
   final VoidCallback onFavorite;
@@ -3454,11 +3656,11 @@ class _MapLongPressMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
     Widget action(IconData icon, String label, VoidCallback onTap,
-        {bool primary = false, Color? tint}) {
-      final fg = primary ? t.onPrimary : (tint ?? t.primary);
+        {Color? tint}) {
+      final fg = tint ?? t.primary;
       return Expanded(
         child: Material(
-          color: primary ? t.primary : t.surfaceAlt,
+          color: t.surfaceAlt,
           borderRadius: BorderRadius.circular(16),
           child: InkWell(
             borderRadius: BorderRadius.circular(16),
@@ -3479,7 +3681,7 @@ class _MapLongPressMenu extends StatelessWidget {
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
-                        color: primary ? t.onPrimary : t.onBackground,
+                        color: t.onBackground,
                       ),
                     ),
                   ),
@@ -3571,14 +3773,15 @@ class _MapLongPressMenu extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 16),
+        GoButtons(
+          place: place,
+          from: from,
+          onTo: onRouteHere,
+          onFrom: onRouteFrom,
+        ),
+        const SizedBox(height: 10),
         Row(
           children: [
-            action(Symbols.directions_rounded, S.of('routeHere'), onRouteHere,
-                primary: true),
-            const SizedBox(width: 8),
-            action(Symbols.start_rounded, S.of('routeFromHere'),
-                onRouteFrom),
-            const SizedBox(width: 8),
             action(Symbols.bookmark_rounded, S.of('savePlace'), onFavorite,
                 tint: const Color(0xFFF2A93B)),
             const SizedBox(width: 8),
@@ -3711,11 +3914,16 @@ class _BottomPanel extends StatelessWidget {
     // v5.7: route overview while navigating.
     this.onOverview,
     this.overviewActive = false,
-    this.onTestDrive,
     this.onToggleSound,
+    required this.onEdit,
+    required this.onSteps,
+    required this.onWhen,
+    required this.onSort,
   });
 
-  final VoidCallback? onTestDrive;
+  final VoidCallback onEdit, onSteps;
+  final ValueChanged<TransitWhen> onWhen;
+  final ValueChanged<TransitSort> onSort;
   final VoidCallback? onToggleSound;
 
   final AppState state;
@@ -3758,7 +3966,6 @@ class _BottomPanel extends StatelessWidget {
           ),
         );
       case NavPhase.preview:
-        // v5.7: the TRANSIT preview — departure options + colored legs.
         if (state.isTransit) {
           return TransitPreviewCard(
             state: state,
@@ -3766,13 +3973,18 @@ class _BottomPanel extends StatelessWidget {
             onClose: onClose,
             onPick: onTransitPick ?? (_) {},
             onModeChanged: onModeChanged,
+            canStart: canStart,
+            onEdit: onEdit,
+            onWhen: onWhen,
+            onSort: onSort,
           );
         }
         return RoutePreviewCard(
           state: state,
           canStart: canStart,
           onStart: onStart,
-          onTestDrive: onTestDrive,
+          onEdit: onEdit,
+          onSteps: onSteps,
           onClose: onClose,
           onModeChanged: onModeChanged,
           onPickAlt: onPickAlt,
@@ -3816,7 +4028,10 @@ class _BottomPanel extends StatelessWidget {
       case NavPhase.idle:
         if (state.routeError != null) {
           return GlassCard(
-            child: Row(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
               children: [
                 Icon(
                   Symbols.error_outline_rounded,
@@ -3825,6 +4040,12 @@ class _BottomPanel extends StatelessWidget {
                 const SizedBox(width: 10),
                 Expanded(child: Text(state.routeError!)),
                 IconButton(onPressed: onClose, icon: const Icon(Symbols.close_rounded)),
+              ],
+            ),
+                if (state.destination != null) ...[
+                  const SizedBox(height: 8),
+                  ModeRow(mode: state.mode, onPick: onModeChanged),
+                ],
               ],
             ),
           );

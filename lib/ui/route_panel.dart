@@ -7,7 +7,10 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
 import '../route/transit_model.dart';
+import 'page_parts.dart';
+import 'place_parts.dart';
 import 'widgets.dart';
 
 /// Icon per transit mode (GTFS normalised).
@@ -114,6 +117,113 @@ class ModeRow extends StatelessWidget {
   }
 }
 
+/// Start and end of the shown route; a tap changes them.
+class RouteEnds extends StatelessWidget {
+  const RouteEnds({super.key, required this.state, required this.onEdit});
+  final AppState state;
+  final VoidCallback onEdit;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final from = state.routeOrigin;
+    final stops = state.isTransit ? 0 : state.routeStops.length;
+    Widget line(IconData icon, Color color, String text, {bool bold = false}) =>
+        Row(
+          children: [
+            Icon(icon, size: 16, color: color, fill: 1),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  height: 1.25,
+                  fontWeight: bold ? FontWeight.w700 : FontWeight.w500,
+                  color: t.onBackground,
+                ),
+              ),
+            ),
+          ],
+        );
+    return Material(
+      color: t.surfaceAlt,
+      borderRadius: BorderRadius.circular(14),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onEdit,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    line(
+                      from == null
+                          ? Symbols.my_location_rounded
+                          : Symbols.trip_origin_rounded,
+                      t.primary,
+                      from?.name ?? S.of('myLocation'),
+                    ),
+                    const SizedBox(height: 6),
+                    if (stops > 0) ...[
+                      line(
+                        Symbols.more_vert_rounded,
+                        t.textMuted,
+                        state.routeStops.map((s) => s.name).join(', '),
+                      ),
+                      const SizedBox(height: 6),
+                    ],
+                    line(
+                      Symbols.location_on_rounded,
+                      const Color(0xFFE0484F),
+                      state.destination?.name ?? '',
+                      bold: true,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 10),
+              Icon(Symbols.edit_rounded, size: 19, color: t.textMuted),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Why there is no start button.
+class PreviewNote extends StatelessWidget {
+  const PreviewNote(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 0, 4, 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Symbols.info_rounded, size: 18, color: t.textMuted),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(fontSize: 13, height: 1.3, color: t.textMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 class RoutePreviewCard extends StatelessWidget {
   const RoutePreviewCard({
     super.key,
@@ -123,11 +233,11 @@ class RoutePreviewCard extends StatelessWidget {
     required this.onModeChanged,
     this.canStart = true,
     this.onPickAlt,
-    this.onTestDrive,
+    required this.onEdit,
+    required this.onSteps,
   });
 
-  /// Drives the route on screen without moving.
-  final VoidCallback? onTestDrive;
+  final VoidCallback onEdit, onSteps;
 
   final AppState state;
   final VoidCallback onStart;
@@ -194,31 +304,8 @@ class RoutePreviewCard extends StatelessWidget {
                             color: t.primary,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            state.destination?.name ?? '',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w500,
-                              color: t.textMuted,
-                            ),
-                          ),
-                        ),
                       ],
                     ),
-                    if (state.routeOrigin != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 2),
-                        child: Text(
-                          '${state.routeOrigin!.name} → ${state.destination?.name ?? ''}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: t.textMuted),
-                        ),
-                      ),
                   ],
                 ),
               ),
@@ -239,8 +326,14 @@ class RoutePreviewCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          RouteEnds(state: state, onEdit: onEdit),
+          const SizedBox(height: 10),
           ModeRow(mode: state.mode, onPick: onModeChanged),
+          if (state.mode == TravelMode.car) ...[
+            const SizedBox(height: 10),
+            _AvoidRow(state: state, onChanged: () => onModeChanged(state.mode)),
+          ],
 
           if (state.routeAlts.length > 1) ...[
             const SizedBox(height: 10),
@@ -274,48 +367,39 @@ class RoutePreviewCard extends StatelessWidget {
           ),
 
           const SizedBox(height: 12),
-          if (canStart)
+          ArrivalNote(
+            hours: state.destHours,
+            arrival: DateTime.now()
+                .add(Duration(seconds: state.routeSeconds.round())),
+          ),
+          if (canStart) ...[
             PrimaryButton(
               label: S.of('start'),
               icon: Symbols.navigation_rounded,
               onTap: onStart,
-            )
-          else
-            // Preview-only route: the start is elsewhere (planner).
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: t.surfaceAlt,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: t.outline.withValues(alpha: 0.6)),
-              ),
-              child: Row(
-                children: [
-                  Icon(Symbols.info_rounded,
-                      size: 18, color: t.textMuted),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      S.of('previewOnly'),
-                      style: TextStyle(fontSize: 13, color: t.textMuted),
-                    ),
-                  ),
-                ],
-              ),
             ),
-          if (onTestDrive != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: TextButton.icon(
-                onPressed: onTestDrive,
-                icon: const Icon(Symbols.play_circle_rounded, size: 20),
-                label: Text(S.of('testDrive')),
-              ),
+            const SizedBox(height: 4),
+            _more(
+                Symbols.format_list_bulleted_rounded, S.of('trSteps'), onSteps),
+          ] else ...[
+            PreviewNote(pt('farStart')),
+            PrimaryButton(
+              label: S.of('trSteps'),
+              icon: Symbols.format_list_bulleted_rounded,
+              onTap: onSteps,
             ),
+          ],
         ],
       ),
     );
   }
+
+  static Widget _more(IconData icon, String text, VoidCallback onTap) =>
+      TextButton.icon(
+        onPressed: onTap,
+        icon: Icon(icon, size: 20),
+        label: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
+      );
 
   static String _arrival(double seconds) {
     final at = DateTime.now().add(Duration(seconds: seconds.round()));
@@ -331,6 +415,53 @@ class RoutePreviewCard extends StatelessWidget {
     if (a.hasHighway) n++;
     if (a.hasFerry) n++;
     return n;
+  }
+}
+
+/// What the car route keeps away from; a tap plans it again.
+class _AvoidRow extends StatelessWidget {
+  const _AvoidRow({required this.state, required this.onChanged});
+  final AppState state;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final rows = [
+      (Symbols.toll_rounded, 'noTolls', state.avoidTolls, state.setAvoidTolls),
+      (
+        Symbols.add_road_rounded,
+        'noMotorways',
+        state.avoidMotorways,
+        state.setAvoidMotorways
+      ),
+      (
+        Symbols.directions_boat_rounded,
+        'noFerries',
+        state.avoidFerries,
+        state.setAvoidFerries
+      ),
+    ];
+    return SizedBox(
+      height: 38,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          for (final (icon, name, on, set) in rows)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: LuxChoice(
+                icon: icon,
+                label: S.of(name),
+                active: on,
+                onTap: () {
+                  set(!on);
+                  onChanged();
+                },
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 

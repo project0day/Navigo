@@ -301,3 +301,76 @@ class LuxActionButton extends StatelessWidget {
     );
   }
 }
+
+/// A rounded chip; [active] ones are switched on.
+class LuxChoice extends StatelessWidget {
+  const LuxChoice({
+    super.key,
+    required this.label,
+    required this.onTap,
+    this.icon,
+    this.iconColor,
+    this.active = false,
+    this.more = false,
+  });
+
+  final String label;
+  final IconData? icon;
+  final Color? iconColor;
+  final bool active;
+
+  /// Opens a choice instead of switching.
+  final bool more;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final fg = active ? t.primary : t.onBackground;
+    return Material(
+      color: active ? t.primary.withValues(alpha: 0.14) : t.surfaceAlt,
+      shape: StadiumBorder(
+        side: BorderSide(
+          color: active ? t.primary : Colors.transparent,
+          width: 1.4,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon,
+                    size: 19,
+                    fill: 1,
+                    color: active ? t.primary : iconColor ?? t.textMuted),
+                const SizedBox(width: 7),
+              ],
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 190),
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                    color: fg,
+                  ),
+                ),
+              ),
+              if (more) ...[
+                const SizedBox(width: 3),
+                Icon(Symbols.expand_more_rounded, size: 19, color: fg),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

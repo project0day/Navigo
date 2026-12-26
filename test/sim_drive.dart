@@ -4,9 +4,9 @@ library;
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'nav_session.dart';
-import 'route_service.dart';
-import 'route_track.dart';
+import 'package:navigo/route/nav_session.dart';
+import 'package:navigo/route/route_service.dart';
+import 'package:navigo/route/route_track.dart';
 
 class SimDrive {
   SimDrive(this.route, this.onFix) : track = RouteTrack(route.line);

@@ -11,8 +11,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import '../core/app_state.dart' show LuxPlace;
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
+import '../places/geocoding.dart';
 import '../places/photo_cache.dart';
 import '../places/place_text.dart';
 import '../places/street_photos.dart';
@@ -276,6 +278,7 @@ class _StreetViewPageState extends State<StreetViewPage>
     _view.dispose();
     _flatX.dispose();
     _slowTimer?.cancel();
+    _whereTimer?.cancel();
     super.dispose();
   }
 
@@ -330,8 +333,37 @@ class _StreetViewPageState extends State<StreetViewPage>
     if (f != null) _settle(f);
   }
 
+  final Geocoding _geo = Geocoding();
+  Timer? _whereTimer;
+  LuxPlace? _where;
+  double _whereLat = 0, _whereLon = 0;
+
+  /// The address of the photo; while walking on it is asked every 12 m.
+  void _locate(double lat, double lon) {
+    if (_where != null && distanceM(lat, lon, _whereLat, _whereLon) < 12) {
+      return;
+    }
+    _whereTimer?.cancel();
+    _whereTimer = Timer(Duration(milliseconds: _where == null ? 0 : 450), () {
+      _geo.reverse(lat, lon).then((p) {
+        if (!mounted || _frame == null) return;
+        final it = _frame!.item;
+        if (distanceM(it.lat, it.lon, lat, lon) > 60) return;
+        _whereLat = lat;
+        _whereLon = lon;
+        setState(() => _where = p);
+      }).catchError((Object e) {
+        DLog.w('sv', 'address $e');
+        if (mounted && distanceM(lat, lon, _whereLat, _whereLon) > 150) {
+          setState(() => _where = null);
+        }
+      });
+    });
+  }
+
   Future<void> _settle(_Frame f) async {
     final it = f.item;
+    _locate(it.lat, it.lon);
     if (!_headed) {
       _headed = true;
       final near =
@@ -438,6 +470,12 @@ class _StreetViewPageState extends State<StreetViewPage>
   }
 
   int _stepMs = 720;
+
+  /// Street and town under the title, without the coordinates.
+  String get _town => (_where?.subtitle ?? '')
+      .split(' · ')
+      .where((e) => !RegExp(r'^-?\d+\.\d+, ').hasMatch(e))
+      .join(' · ');
 
   Future<void> _step(_Link? to, Offset at) async {
     final cur = _frame;
@@ -868,13 +906,26 @@ class _StreetViewPageState extends State<StreetViewPage>
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Text(
-                          pt('street'),
+                          _where?.name ?? pt('street'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                             color: Colors.white,
-                            fontSize: 14,
+                            fontSize: 16,
                             fontWeight: FontWeight.w700,
                           ),
                         ),
+                        if (_town.isNotEmpty)
+                          Text(
+                            _town,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
                         Text(
                           [
                             if (when != null)
@@ -883,13 +934,22 @@ class _StreetViewPageState extends State<StreetViewPage>
                                   '${when.year}',
                             it?.source == 'mly' ? 'Mapillary' : 'Panoramax',
                           ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
                               color: Colors.white70, fontSize: 11.5),
                         ),
                       ],
                     ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
+                    if (it != null)
+                      ListenableBuilder(
+                        listenable: _view,
+                        builder: (_, _) =>
+                            _Compass(it.pano ? _view.heading : it.azimuth),
+                      ),
+                    const SizedBox(width: 6),
                     SizedBox(
                       width: 14,
                       height: 14,
@@ -919,6 +979,36 @@ class _StreetViewPageState extends State<StreetViewPage>
       ),
     );
   }
+}
+
+/// Which way the photo looks.
+class _Compass extends StatelessWidget {
+  const _Compass(this.heading);
+  final double heading;
+
+  @override
+  Widget build(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Transform.rotate(
+            angle: heading * math.pi / 180,
+            child: const Icon(Symbols.navigation_rounded,
+                size: 17, color: Colors.white, fill: 1),
+          ),
+          const SizedBox(width: 4),
+          SizedBox(
+            width: 22,
+            child: Text(
+              pt('compass8').split('|')[((heading % 360) / 45).round() % 8],
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      );
 }
 
 class _PanoPainter extends CustomPainter {

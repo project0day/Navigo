@@ -18,6 +18,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+
+private const val FILE_CODE = 4710
 
 class MainActivity : FlutterActivity() {
 
@@ -101,6 +104,62 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         handler.removeCallbacks(releaseMap)
         super.onResume()
+    }
+
+    private var fileResult: MethodChannel.Result? = null
+    private var fileText: String? = null
+
+    /** With [text] asks where to save it, without it lets a file be chosen. */
+    fun file(name: String?, text: String?, result: MethodChannel.Result) {
+        fileResult?.success(null)
+        fileResult = result
+        fileText = text
+        val i = Intent(
+            if (text != null) Intent.ACTION_CREATE_DOCUMENT else Intent.ACTION_OPEN_DOCUMENT
+        ).addCategory(Intent.CATEGORY_OPENABLE)
+        if (text != null) i.setType("application/json").putExtra(Intent.EXTRA_TITLE, name)
+        else i.type = "*/*"
+        try {
+            startActivityForResult(i, FILE_CODE)
+        } catch (e: Exception) {
+            fileResult = null
+            result.error("file", e.toString(), null)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != FILE_CODE) return
+        val result = fileResult ?: return
+        val text = fileText
+        fileResult = null
+        fileText = null
+        val uri = data?.data
+        if (resultCode != RESULT_OK || uri == null) return result.success(null)
+        Thread {
+            val done = runCatching {
+                if (text != null) {
+                    contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }
+                    "ok"
+                } else {
+                    contentResolver.openInputStream(uri)!!.use { s ->
+                        // A copy of places is small, anything bigger is another file.
+                        val buf = ByteArray(2_000_000)
+                        var n = 0
+                        while (n < buf.size) {
+                            val r = s.read(buf, n, buf.size - n)
+                            if (r < 0) break
+                            n += r
+                        }
+                        String(buf, 0, n)
+                    }
+                }
+            }
+            handler.post {
+                done.fold({ result.success(it) }, { result.error("file", it.toString(), null) })
+            }
+        }.start()
     }
 
     fun applyPip(on: Boolean) {

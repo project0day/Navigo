@@ -41,6 +41,22 @@ class SharedPlace {
     }
   }
 
+  /// The name or the words inside a map link.
+  static String _named(String url) {
+    final u = Uri.tryParse(url);
+    if (u == null) return '';
+    final seg = u.pathSegments;
+    final i = seg.indexWhere((s) => s == 'place' || s == 'search');
+    final path = i >= 0 && i + 1 < seg.length ? seg[i + 1] : '';
+    final text = path.isNotEmpty && !path.startsWith('@')
+        ? path.replaceAll('+', ' ')
+        : u.queryParameters['query'] ??
+            u.queryParameters['q'] ??
+            u.queryParameters['destination'] ??
+            '';
+    return RegExp(r'^[-\d.,\s]*$').hasMatch(text) ? '' : text.trim();
+  }
+
   static SharedPlace? parse(String raw) {
     final s = raw.trim();
     if (s.isEmpty) return null;
@@ -71,11 +87,15 @@ class SharedPlace {
       final u = _decode(url);
       for (final r in _inUrl) {
         final m = r.firstMatch(u);
-        final at = m == null ? null : _point('${m[1]},${m[2]}', label: label);
+        final at = m == null
+            ? null
+            : _point('${m[1]},${m[2]}',
+                label: label.isEmpty ? _named(url) : label);
         if (at != null) return at;
       }
     }
-    return label.isEmpty ? null : SharedPlace(text: label);
+    final named = label.isEmpty && url != null ? _named(url) : label;
+    return named.isEmpty ? null : SharedPlace(text: named);
   }
 
   /// The link to open first when the text itself holds no point.

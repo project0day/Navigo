@@ -104,6 +104,10 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
                 }
                 "leave" -> window?.leave()
                 "share" -> share(call)
+                "saveFile", "openFile" -> {
+                    val w = window ?: return result.success(null)
+                    return w.file(call.argument("name"), call.argument("text"), result)
+                }
                 else -> return result.notImplemented()
             }
             result.success(true)

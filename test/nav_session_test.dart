@@ -10,7 +10,7 @@ import 'package:navigo/route/nav_session.dart';
 import 'package:navigo/route/offline_router.dart';
 import 'package:navigo/route/route_service.dart';
 import 'package:navigo/route/route_track.dart';
-import 'package:navigo/route/sim_drive.dart';
+import 'sim_drive.dart';
 import 'package:navigo/route/speed_cameras.dart';
 import 'package:navigo/route/speed_limits.dart';
 

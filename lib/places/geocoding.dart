@@ -1,4 +1,4 @@
-/// Place search and addresses: Photon, Wikipedia, Nominatim.
+/// Place search and addresses: Photon, Wikipedia, open registers, Nominatim.
 library;
 
 import 'dart:async';
@@ -12,6 +12,8 @@ import '../core/dlog.dart';
 import '../core/strings.dart';
 import 'address.dart';
 import 'place_media.dart';
+import 'place_sources.dart';
+import 'search_text.dart';
 import 'wiki_places.dart';
 
 class Geocoding {
@@ -22,36 +24,243 @@ class Geocoding {
 
   late final WikiPlaces _wiki = WikiPlaces(_client);
 
-  /// Photon and Wikipedia while typing. Nominatim forbids type-ahead, so it
-  /// is asked only when the user has finished ([submitted]).
+  late final PlaceSources _open = PlaceSources(_client);
+
   Future<List<LuxPlace>> suggest(
     String query, {
     LuxCam? near,
     String? language,
     bool submitted = false,
-  }) async {
+  }) =>
+      live(query, near: near, language: language, submitted: submitted).last;
+
+  /// Asks every source at once: first the quick answer, then the full one.
+  /// Nominatim forbids type-ahead, so it is asked only when the user has
+  /// finished ([submitted]) and nothing else was found.
+  Stream<List<LuxPlace>> live(
+    String query, {
+    LuxCam? near,
+    String? language,
+    bool submitted = false,
+  }) async* {
     final q = query.trim();
-    if (q.length < 2) return [];
-    final lang = (language ?? 'en').toLowerCase().split(RegExp('[-_]')).first;
-    // Photon itself knows names in English, French and German.
-    final foreign = _photonLang(lang) == 'default' || _cyrillic.hasMatch(q);
-    final wiki = foreign
-        ? _wiki.find(q, _cyrillic.hasMatch(q) ? 'ru' : lang)
-        : Future.value(const <LuxPlace>[]);
-    var main = <LuxPlace>[];
-    try {
-      main = await _photon(q, near: near, language: language);
-    } catch (e) {
-      DLog.w('search', 'photon $e');
+    if (q.length < 2) {
+      yield const [];
+      return;
     }
-    if (main.isEmpty && submitted) {
+    final lang = (language ?? 'en').toLowerCase().split(RegExp('[-_]')).first;
+    final russian = cyrillic.hasMatch(q);
+    final wikiLang = russian ? 'ru' : lang;
+    // Photon itself knows names in English, French and German.
+    final foreign = _photonLang(lang) == 'default' || russian;
+    final france =
+        near == null ? lang == 'fr' : PlaceSources.inFrance(near.lat, near.lon);
+    final words = tokens(q);
+    final wordy = q.length >= 3 && !RegExp(r'^\d').hasMatch(q);
+
+    Future<List<LuxPlace>> photon(String text, LuxCam? at) => _photonOff
+        ? Future.value(<LuxPlace>[])
+        : _photon(text, near: at, language: language)
+            .timeout(Duration(milliseconds: submitted ? 6000 : 2800))
+            .catchError((Object e) {
+          DLog.w('search', 'photon $e');
+          // Asking on while it refuses only makes the refusal longer.
+          _photonPause = DateTime.now().add(const Duration(minutes: 2));
+          return <LuxPlace>[];
+        });
+
+    final townF = _where(q, wikiLang, france || !russian);
+    final basic = Future.wait([
+      photon(q, near),
+      if (foreign) _wiki.find(q, wikiLang) else Future.value(<LuxPlace>[]),
+    ]).then((r) => blend(r[0], r[1], q, near: near));
+    final open = Future.wait([
+      if (france && !russian && q.length > 2) _open.addresses(q, near: near),
+      if (france && !russian && wordy) _open.services(q),
+      if (france && !russian && wordy) _open.companies(q),
+    ]);
+
+    // Whichever answers first is shown at once, the rest joins it.
+    final first = await Future.any([
+      basic,
+      open.then((l) => order([for (final s in l) ...s], words,
+          anchor: near, near: near)),
+    ]);
+    if (first.isNotEmpty) yield first;
+    final quick = await basic;
+    if (first.isEmpty && quick.isNotEmpty) yield quick;
+
+    final town = await townF;
+    final inTown = town == null
+        ? const <List<Found>>[]
+        : await Future.wait([
+            photon(town.what, _cam(town.at)).then(_ranked),
+            if (russian || foreign)
+              _open.articles(town.what, wikiLang, around: town.at),
+            if (!russian && PlaceSources.inFrance(town.at.lat, town.at.lon)) ...[
+              _open.services(town.what),
+              _open.companies(town.what),
+              _open.addresses(town.what, near: _cam(town.at)),
+            ],
+          ]);
+    final text = russian && wordy && (town != null || quick.length < 3)
+        ? await _open.articles(q, 'ru')
+        : const <Found>[];
+    var all = order(
+      [
+        ..._ranked(quick),
+        for (final l in await open) ...l,
+        for (final l in inTown) ...l,
+        ...text,
+      ],
+      words,
+      what: town == null ? null : tokens(town.what),
+      anchor: town == null ? near : _cam(town.at),
+      near: near,
+    );
+    if (all.isEmpty && russian) {
+      all = await photon(toLatin(q), near);
+    }
+    if ((all.isEmpty || _photonOff) && submitted) {
       try {
-        main = await search(q, near: near, language: language);
+        final more = await PlaceMedia.politely(
+            () => search(q, near: near, language: language));
+        all = order([..._ranked(all), ..._ranked(more)], words,
+            anchor: near, near: near);
       } catch (e) {
         DLog.w('search', 'nominatim $e');
       }
     }
-    return blend(main, await wiki, q, near: near);
+    DLog.w('search', 'found quick=${quick.length} all=${all.length} '
+        'town=${town != null}');
+    yield all;
+  }
+
+  static DateTime? _photonPause;
+  static bool get _photonOff =>
+      _photonPause?.isAfter(DateTime.now()) ?? false;
+
+  static LuxCam _cam(LuxPlace p) => LuxCam(lat: p.lat, lon: p.lon, zoom: 12);
+
+  static List<Found> _ranked(List<LuxPlace> l) => [
+        for (final (i, p) in l.indexed)
+          Found(p, prior: _major[p.category] ?? 0, rank: i),
+      ];
+
+  static final Map<String, LuxPlace> _knownTowns = {};
+
+  /// "ofpra paris": the town in the text and what is wanted there.
+  Future<({String what, LuxPlace at})?> _where(
+      String q, String lang, bool french) async {
+    final all = splits(q);
+    if (all.isEmpty) return null;
+    Future<LuxPlace?> ask(String name) async {
+      if (french && !cyrillic.hasMatch(name)) {
+        final t = await _open.town(name);
+        if (t != null) return t;
+      }
+      final want = fold(name);
+      final l = await _wiki.find(name, lang);
+      // The best known bearer of the name decides: the Louvre is a museum
+      // although a village is called so too.
+      final top = l.where((p) => fold(p.name) == want).firstOrNull;
+      return top?.category == 'city' ? top : null;
+    }
+
+    Future<LuxPlace?> look(String name) async {
+      final key = '$lang|${fold(name)}';
+      if (_knownTowns.containsKey(key)) return _knownTowns[key];
+      final t = await ask(name);
+      if (t != null) _knownTowns[key] = t;
+      return t;
+    }
+
+    final found = <LuxPlace?>[];
+    for (final s in all.take(3)) {
+      if (french && !cyrillic.hasMatch(q)) break;
+      // Wikipedia limits how much is asked at once: one name after another.
+      found.add(await look(s.where));
+      if (found.last != null) break;
+    }
+    if (found.isEmpty) {
+      found.addAll(
+          await Future.wait([for (final s in all.take(3)) look(s.where)]));
+    }
+    for (final (i, t) in found.indexed) {
+      if (t != null) return (what: all[i].what, at: t);
+    }
+    return null;
+  }
+
+  /// The town meant by [name], for "pharmacy lyon".
+  Future<LuxPlace?> town(String name, {LuxCam? near, String? language}) async {
+    final list = await suggest(name, near: near, language: language);
+    return list.where((p) => _towns.contains(p.category)).firstOrNull ??
+        list.firstOrNull;
+  }
+
+  /// One list out of all sources: matching words first, then what is near
+  /// [anchor], then what people usually mean.
+  static List<LuxPlace> order(
+    List<Found> all,
+    List<String> words, {
+    List<String>? what,
+    LuxCam? anchor,
+    LuxCam? near,
+  }) {
+    final latin = !words.any(cyrillic.hasMatch);
+    double score(Found f) {
+      final p = f.place;
+      final name = '${p.name} ${f.also}';
+      var named = hits(what ?? words, name);
+      // A server matched across scripts, letters cannot tell how well.
+      if (named == 0 && !latin && !cyrillic.hasMatch(name)) named = 0.6;
+      final whole = hits(words, '$name ${p.subtitle}');
+      final km =
+          anchor == null ? null : _km(anchor.lat, anchor.lon, p.lat, p.lon);
+      var s = 1.3 * named + 0.7 * whole + f.prior - f.rank * 0.03;
+      s += _nearBoost(km) * (what == null ? 0.8 : 1.1);
+      if (fold(p.name) == (what ?? words).join(' ')) s += 0.4;
+      // "Gare de Lyon" is not a station in Lyon.
+      if (what != null && hits(words, p.name) == 1) s += 0.6;
+      if (named == 0 && what != null) s -= 2;
+      return s;
+    }
+
+    // Asked for in a town: the same name elsewhere is only in the way.
+    double off(Found f) =>
+        _km(anchor!.lat, anchor.lon, f.place.lat, f.place.lon);
+    if (what != null && anchor != null && all.any((f) => off(f) < 40)) {
+      all = [
+        for (final f in all)
+          if (off(f) < 60 || hits(words, f.place.name) == 1) f,
+      ];
+    }
+    final scored = [for (final f in all) (score(f), f.place)]
+      ..sort((a, b) => b.$1.compareTo(a.$1));
+    final out = <LuxPlace>[];
+    for (final (s, p) in scored) {
+      if (s < 0.75 && out.length >= (s < 0 ? 1 : 3)) break;
+      final name = fold(p.name);
+      final twin = out.any((o) {
+        final km = _km(o.lat, o.lon, p.lat, p.lon);
+        final other = fold(o.name);
+        if (other == name) return km < (p.category == 'street' ? 3 : 0.4);
+        return km < 0.25 && (other.contains(name) || name.contains(other));
+      });
+      if (twin) continue;
+      out.add(LuxPlace(
+        name: p.name,
+        subtitle: p.subtitle,
+        lat: p.lat,
+        lon: p.lon,
+        kind: p.kind,
+        category: p.category,
+        distanceKm: near == null ? null : _km(near.lat, near.lon, p.lat, p.lon),
+      ));
+      if (out.length >= 14) break;
+    }
+    return out;
   }
 
   /// Gives the hits their names in the app language and adds what Photon
@@ -59,7 +268,7 @@ class Geocoding {
   static List<LuxPlace> blend(List<LuxPlace> main, List<LuxPlace> wiki, String q,
       {LuxCam? near}) {
     final out = [...main];
-    final needle = _fold(q);
+    final needle = fold(q);
     var top = 0;
     for (final w in wiki) {
       final city = w.category == 'city';
@@ -68,7 +277,7 @@ class Geocoding {
           (!city || _towns.contains(p.category)));
       if (i >= 0) {
         final p = out[i];
-        if (_cyrillic.hasMatch(w.name) == _cyrillic.hasMatch(p.name)) continue;
+        if (cyrillic.hasMatch(w.name) == cyrillic.hasMatch(p.name)) continue;
         out[i] = LuxPlace(
           name: w.name,
           subtitle: {p.name, p.subtitle}.where((e) => e.isNotEmpty).join(', '),
@@ -89,7 +298,7 @@ class Geocoding {
         distanceKm:
             near == null ? null : _km(near.lat, near.lon, w.lat, w.lon),
       );
-      if (_fold(w.name) == needle && city) {
+      if (fold(w.name) == needle && city) {
         out.insert(top++, hit);
       } else {
         out.add(hit);
@@ -138,7 +347,7 @@ class Geocoding {
     final params = <String, String>{
       'q': q,
       'limit': '24',
-      'lang': _cyrillic.hasMatch(q) ? 'default' : _photonLang(language),
+      'lang': cyrillic.hasMatch(q) ? 'default' : _photonLang(language),
       if (near != null) 'lat': near.lat.toStringAsFixed(5),
       if (near != null) 'lon': near.lon.toStringAsFixed(5),
       if (near != null) 'zoom': '12',
@@ -150,7 +359,7 @@ class Geocoding {
     final feats = (jsonDecode(res.body) as Map<String, dynamic>)['features'];
     if (feats is! List) return [];
     final hits = <_Hit>[];
-    final needle = _fold(q);
+    final needle = fold(q);
     for (var i = 0; i < feats.length; i++) {
       final f = feats[i] as Map<String, dynamic>;
       final p = f['properties'];
@@ -186,7 +395,7 @@ class Geocoding {
       final cat = key == 'highway'
           ? 'street'
           : (_keys.contains(key) ? value : null);
-      final n = _fold(name);
+      final n = fold(name);
       final w = _major[value] ?? 0;
       var near0 = _nearBoost(km);
       if (w >= 0.5 && near0 < 0.2) near0 = 0.2;
@@ -235,24 +444,6 @@ class Geocoding {
     <= 400 => 0.1,
     _ => -0.3,
   };
-
-  static const _accents = {
-    'à': 'a', 'â': 'a', 'ä': 'a', 'á': 'a', 'ã': 'a', 'ç': 'c', 'é': 'e',
-    'è': 'e', 'ê': 'e', 'ë': 'e', 'î': 'i', 'ï': 'i', 'í': 'i', 'ô': 'o',
-    'ö': 'o', 'ó': 'o', 'õ': 'o', 'ù': 'u', 'û': 'u', 'ü': 'u', 'ú': 'u',
-    'ÿ': 'y', 'ñ': 'n', 'œ': 'oe', 'æ': 'ae', 'ß': 'ss', 'ё': 'е',
-    '-': ' ', "'": ' ', '’': ' ',
-  };
-
-  static String _fold(String s) {
-    final b = StringBuffer();
-    for (final ch in s.toLowerCase().split('')) {
-      b.write(_accents[ch] ?? ch);
-    }
-    return b.toString().replaceAll(RegExp(r'\s+'), ' ').trim();
-  }
-
-  static final _cyrillic = RegExp(r'[\u0400-\u04FF]');
 
   static String _photonLang(String? tag) {
     final code = (tag ?? 'en').toLowerCase();
@@ -348,7 +539,7 @@ class Geocoding {
   /// street and number, the subtitle the town and the coordinates.
   Future<LuxPlace> reverse(double lat, double lon, {String? language}) async {
     final ways = [
-      if (lat > 41.3 && lat < 51.2 && lon > -5.3 && lon < 9.7) _reverseFrance,
+      if (PlaceSources.inFrance(lat, lon)) _reverseFrance,
       (double a, double b) => PlaceMedia.politely(
           () => _reverseNominatim(a, b, language ?? S.current.languageCode)),
       _reversePhoton,

@@ -114,3 +114,29 @@ class TransitItinerary {
 
   bool get hasRealTime => legs.any((l) => l.realTime);
 }
+
+/// When to travel; without a time it is right now.
+class TransitWhen {
+  const TransitWhen([this.at, this.arrive = false]);
+  final DateTime? at;
+
+  /// [at] is the time to be there, not the time to leave.
+  final bool arrive;
+}
+
+enum TransitSort { fast, changes, walk }
+
+List<TransitItinerary> sortTrips(
+    List<TransitItinerary> list, TransitSort by, TransitWhen when) {
+  int fast(TransitItinerary a, TransitItinerary b) => when.arrive
+      ? b.depart.compareTo(a.depart)
+      : a.arrive.compareTo(b.arrive);
+  return [...list]..sort((a, b) {
+      final c = switch (by) {
+        TransitSort.fast => 0,
+        TransitSort.changes => a.transfers.compareTo(b.transfers),
+        TransitSort.walk => a.walkSec.compareTo(b.walkSec),
+      };
+      return c != 0 ? c : fast(a, b);
+    });
+}

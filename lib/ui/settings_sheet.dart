@@ -6,9 +6,12 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/dlog.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../map/map_catalog.dart';
+import '../places/place_text.dart';
+import '../route/nav_notifications.dart';
 import '../route/voice.dart';
 import 'offline_page.dart';
 import 'voice_page.dart';
@@ -306,6 +309,21 @@ class SettingsPage extends StatelessWidget {
                   onTap: () => openOfflineMaps(context),
                 ),
                 _Row(
+                  icon: Symbols.save_rounded,
+                  tint: const Color(0xFF1E8FC4),
+                  title: pt('copySave'),
+                  subtitle: pt('copySaveSub'),
+                  chevron: true,
+                  onTap: () => _saveCopy(context),
+                ),
+                _Row(
+                  icon: Symbols.settings_backup_restore_rounded,
+                  tint: const Color(0xFF7A6CD8),
+                  title: pt('copyLoad'),
+                  chevron: true,
+                  onTap: () => _loadCopy(context),
+                ),
+                _Row(
                   icon: Symbols.history_rounded,
                   tint: const Color(0xFFE0484F),
                   title: S.of('clearRecents'),
@@ -403,15 +421,44 @@ class SettingsPage extends StatelessWidget {
 
   Future<void> _clearRecents(BuildContext context) async {
     await context.read<AppState>().clearRecents();
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(S.of('recentsCleared')),
-          behavior: SnackBarBehavior.floating,
-        ),
+    if (context.mounted) _tell(context, S.of('recentsCleared'));
+  }
+
+  void _tell(BuildContext context, String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(
+      SnackBar(content: Text(text), behavior: SnackBarBehavior.floating),
+    );
+
+  Future<void> _saveCopy(BuildContext context) async {
+    final d = DateTime.now();
+    String two(int n) => n.toString().padLeft(2, '0');
+    String? told;
+    try {
+      final ok = await NavNotifications.saveFile(
+        'navigo-${d.year}-${two(d.month)}-${two(d.day)}.json',
+        context.read<AppState>().exportPlaces(),
       );
+      if (ok) told = pt('copySaved');
+    } catch (e) {
+      DLog.w('copy', 'save $e');
+      told = pt('copyFail');
+    }
+    if (told != null && context.mounted) _tell(context, told);
+  }
+
+  Future<void> _loadCopy(BuildContext context) async {
+    final st = context.read<AppState>();
+    String told;
+    try {
+      final text = await NavNotifications.openFile();
+      if (text == null) return;
+      told = pt('copyLoaded', {'n': '${await st.importPlaces(text)}'});
+    } catch (e) {
+      DLog.w('copy', 'load $e');
+      told = pt('copyBad');
+    }
+    if (context.mounted) _tell(context, told);
   }
 }
 

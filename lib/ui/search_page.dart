@@ -14,20 +14,47 @@ import '../places/geocoding.dart';
 import '../places/nearby.dart';
 import '../places/pin_names.dart';
 import '../places/place_text.dart';
+import '../places/search_text.dart';
+import '../route/travel_times.dart';
 import 'place_sheet.dart' show placeCategoryIcon;
 import 'widgets.dart';
 
 Future<LuxPlace?> openPlaceSearch(BuildContext context,
-        {LuxCam? camera, String query = ''}) =>
+        {LuxCam? camera,
+        String query = '',
+        String? hint,
+        bool withDevice = false,
+        ValueChanged<PastTrip>? onTrip}) =>
     Navigator.of(context).push<LuxPlace>(
       MaterialPageRoute(
         fullscreenDialog: true,
-        builder: (_) => PlaceSearchPage(camera: camera, query: query),
+        builder: (_) => PlaceSearchPage(
+          camera: camera,
+          query: query,
+          hint: hint,
+          withDevice: withDevice,
+          onTrip: onTrip,
+        ),
       ),
     );
 
 class PlaceSearchPage extends StatefulWidget {
-  const PlaceSearchPage({super.key, this.camera, this.query = ''});
+  const PlaceSearchPage({
+    super.key,
+    this.camera,
+    this.query = '',
+    this.hint,
+    this.withDevice = false,
+    this.onTrip,
+  });
+
+  /// Lists the past trips; the page closes when one is chosen.
+  final ValueChanged<PastTrip>? onTrip;
+
+  final String? hint;
+
+  /// Offers the current location as an answer.
+  final bool withDevice;
 
   /// Searched for as soon as the page opens.
   final String query;
@@ -59,6 +86,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(PinNames.resolve(context.read<AppState>(), _geo));
+      _askTimes();
       if (widget.query.isEmpty) {
         _focus.requestFocus();
       } else {
@@ -68,6 +96,20 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   }
 
   void _onTextChanged() => setState(() {});
+
+  /// Travel time to home and to work, by their kind.
+  final Map<String, double> _times = {};
+
+  void _askTimes() {
+    final st = context.read<AppState>();
+    final from = st.lastGps;
+    if (from == null) return;
+    for (final p in [?st.home, ?st.work]) {
+      TravelTimes.to(p, from, st.mode).then((s) {
+        if (s != null && mounted) setState(() => _times[p.kind] = s);
+      });
+    }
+  }
 
   @override
   void dispose() {
@@ -94,9 +136,10 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   /// The category being shown, null for a text search.
   String? _kind;
 
-  Future<void> _showKind(String key) async {
-    final at = _anchor(context.read<AppState>());
-    if (at == null) return;
+  /// Lists places of one kind nearby, or in the town called [where].
+  Future<void> _showKind(String key, {String where = ''}) async {
+    var at = _anchor(context.read<AppState>());
+    if (at == null && where.isEmpty) return;
     _timer?.cancel();
     _focus.unfocus();
     final token = ++_token;
@@ -105,8 +148,15 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       _remote = [];
       _busy = true;
     });
-    _ctrl.text = pt(key);
-    final res = await _nearby.find(key, at.lat, at.lon);
+    _ctrl.text = where.isEmpty ? pt(key) : '${pt(key)} · $where';
+    if (where.isNotEmpty) {
+      final town = await _geo.town(where,
+          near: at, language: S.current.languageCode);
+      if (!mounted || token != _token) return;
+      if (town != null) at = LuxCam(lat: town.lat, lon: town.lon, zoom: 13);
+    }
+    final res =
+        at == null ? null : await _nearby.find(key, at.lat, at.lon);
     if (!mounted || token != _token) return;
     setState(() {
       _remote = res ?? [];
@@ -115,6 +165,8 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   }
 
   Future<void> _searchRemote(String q, {bool submitted = false}) async {
+    final kind = kindIn(q);
+    if (submitted && kind != null && kind.exact) return _showKind(kind.kind);
     final token = ++_token;
     if (q.length < 2) {
       setState(() {
@@ -125,17 +177,18 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     }
     setState(() => _busy = true);
     try {
-      final res = await _geo.suggest(
+      final parts = _geo.live(
         q,
         near: _anchor(context.read<AppState>()),
         language: S.current.languageCode,
         submitted: submitted,
       );
+      await for (final res in parts) {
+        if (!mounted || token != _token) return;
+        setState(() => _remote = res);
+      }
       if (!mounted || token != _token) return;
-      setState(() {
-        _remote = res;
-        _busy = false;
-      });
+      setState(() => _busy = false);
     } catch (_) {
       if (!mounted || token != _token) return;
       setState(() {
@@ -149,10 +202,12 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   /// of why Google's list feels immediate.
   List<LuxPlace> _local(AppState state, String q) {
     if (q.length < 2) return [];
-    final needle = q.toLowerCase();
-    bool hit(LuxPlace p) =>
-        p.name.toLowerCase().contains(needle) ||
-        p.subtitle.toLowerCase().contains(needle);
+    final words = tokens(q);
+    bool hit(LuxPlace p) {
+      final own = p.kind == 'home' || p.kind == 'work' ? S.of(p.kind) : '';
+      return hits(words, '$own ${p.name} ${p.subtitle}') == 1;
+    }
+
     final mine = <LuxPlace?>[
       state.home,
       state.work,
@@ -186,7 +241,12 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     final remote = _remote
         .where((p) => !local.any((l) => l.lat == p.lat && l.lon == p.lon))
         .toList();
-    final nothing = searching && !_busy && local.isEmpty && remote.isEmpty;
+    final kind = searching && _kind == null ? kindIn(q) : null;
+    final nothing = searching &&
+        !_busy &&
+        local.isEmpty &&
+        remote.isEmpty &&
+        kind == null;
 
     return Scaffold(
       backgroundColor: t.background,
@@ -209,6 +269,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                   ),
                   Expanded(
                     child: _SearchField(
+                      hint: widget.hint,
                       controller: _ctrl,
                       focusNode: _focus,
                       onChanged: _onChanged,
@@ -222,6 +283,15 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                 ],
               ),
             ),
+            SizedBox(
+              height: 2,
+              child: _busy && remote.isNotEmpty
+                  ? LinearProgressIndicator(
+                      color: t.primary,
+                      backgroundColor: Colors.transparent,
+                    )
+                  : null,
+            ),
             if (!searching || _kind != null)
               _KindChips(selected: _kind, onTap: _showKind),
             Expanded(
@@ -233,6 +303,18 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                         if (!searching)
                           ..._quickSection(state)
                         else ...[
+                          if (kind != null)
+                            _line(
+                              icon: placeCategoryIcon(kind.kind),
+                              color: _catStyle(kind.kind, kind.kind, t).$2,
+                              title: kind.where.isEmpty
+                                  ? pt('kindNear', {'k': pt(kind.kind)})
+                                  : '${pt(kind.kind)} · ${kind.where}',
+                              onTap: () =>
+                                  _showKind(kind.kind, where: kind.where),
+                              trailing: Icon(Symbols.chevron_right_rounded,
+                                  size: 22, color: t.textMuted),
+                            ),
                           if (local.isNotEmpty) ...[
                             for (final p in local.take(4)) _row(p, saved: true),
                           ],
@@ -267,8 +349,22 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   List<Widget> _quickSection(AppState state) {
     final t = luxThemeOf(context);
     final own = [state.home, state.work].whereType<LuxPlace>().toList();
-    if (own.isEmpty && state.favorites.isEmpty && state.recents.isEmpty) {
+    final here = [
+      if (widget.withDevice)
+        _line(
+          icon: Symbols.my_location_rounded,
+          color: t.primary,
+          title: S.of('myLocation'),
+          onTap: () => _pick(devicePlace(state)),
+        ),
+    ];
+    final trips = widget.onTrip == null ? const <PastTrip>[] : state.trips;
+    if (own.isEmpty &&
+        state.favorites.isEmpty &&
+        state.recents.isEmpty &&
+        trips.isEmpty) {
       return [
+        ...here,
         Padding(
           padding: const EdgeInsets.symmetric(vertical: 34),
           child: Center(
@@ -281,11 +377,26 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       ];
     }
     return [
+      ...here,
       for (final p in own) _row(p, saved: true),
       if (state.recents.isNotEmpty) ...[
         if (own.isNotEmpty) const _SectionGap(),
         _head(Symbols.history_rounded, S.of('recent')),
         for (final p in state.recents.take(8)) _row(p),
+      ],
+      if (trips.isNotEmpty) ...[
+        if (own.isNotEmpty || state.recents.isNotEmpty) const _SectionGap(),
+        _head(Symbols.route_rounded, pt('pastTrips')),
+        for (final p in trips.take(_allTrips ? trips.length : 4))
+          _tripRow(state, p),
+        if (!_allTrips && trips.length > 4)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              onPressed: () => setState(() => _allTrips = true),
+              child: Text(pt('allTrips', {'n': '${trips.length}'})),
+            ),
+          ),
       ],
       if (state.favorites.isNotEmpty) ...[
         const _SectionGap(),
@@ -293,6 +404,76 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
         for (final p in state.favorites) _row(p, saved: true),
       ],
     ];
+  }
+
+  bool _allTrips = false;
+
+  Widget _tripRow(AppState state, PastTrip trip) {
+    final t = luxThemeOf(context);
+    String name(LuxPlace p) => switch (p.kind) {
+          'home' when state.home?.lat == p.lat => S.of('home'),
+          'work' when state.work?.lat == p.lat => S.of('work'),
+          _ => p.name,
+        };
+    final (icon, color) = switch (trip.mode) {
+      TravelMode.car => (
+          Symbols.directions_car_rounded,
+          const Color(0xFF2F7DE1)
+        ),
+      TravelMode.bike => (
+          Symbols.directions_bike_rounded,
+          const Color(0xFFF08A24)
+        ),
+      TravelMode.foot => (
+          Symbols.directions_walk_rounded,
+          const Color(0xFF14A3A8)
+        ),
+      TravelMode.transit => (
+          Symbols.directions_subway_rounded,
+          const Color(0xFF8A5CF6)
+        ),
+    };
+    final from = trip.from == null ? S.of('myLocation') : name(trip.from!);
+    return Dismissible(
+      key: ObjectKey(trip),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 18),
+        decoration: BoxDecoration(
+          color: const Color(0xFFE5484D),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: const Icon(Symbols.delete_rounded, color: Colors.white),
+      ),
+      onDismissed: (_) => state.removeTrip(trip),
+      child: _line(
+        icon: icon,
+        color: color,
+        title: [for (final s in trip.stops) name(s), name(trip.to)].join(' → '),
+        sub: '${_tripTime(trip.at)} · ${pt('tripFrom', {'p': from})}',
+        onTap: () {
+          _focus.unfocus();
+          Navigator.of(context).pop();
+          widget.onTrip!(trip);
+        },
+        trailing: Icon(Symbols.directions_rounded,
+            size: 24, fill: 1, color: t.primary),
+      ),
+    );
+  }
+
+  String _tripTime(DateTime d) {
+    String two(int n) => n.toString().padLeft(2, '0');
+    final now = DateTime.now();
+    final days = DateTime.utc(now.year, now.month, now.day)
+        .difference(DateTime.utc(d.year, d.month, d.day))
+        .inDays;
+    return switch (days) {
+      0 => '${pt('today')}, ${two(d.hour)}:${two(d.minute)}',
+      1 => '${pt('yesterday')}, ${two(d.hour)}:${two(d.minute)}',
+      _ => '${two(d.day)}.${two(d.month)}',
+    };
   }
 
   Widget _head(IconData icon, String text) {
@@ -357,9 +538,43 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       if (named) p.name,
       if (addr.isNotEmpty && addr != p.name) addr,
     ].join(' · ');
+    final time = own == null ? null : _times[p.kind];
+    final right = time != null
+        ? context.read<AppState>().formatDuration(time)
+        : p.distanceKm != null
+            ? _distance(p.distanceKm!)
+            : null;
+    return _line(
+      icon: icon,
+      color: color,
+      title: title,
+      sub: sub,
+      onTap: () => _pick(p),
+      trailing: right == null
+          ? null
+          : Text(
+              right,
+              style: TextStyle(
+                fontSize: time != null ? 14 : 12.5,
+                fontWeight: time != null ? FontWeight.w700 : FontWeight.w600,
+                color: time != null ? t.primary : t.textMuted,
+              ),
+            ),
+    );
+  }
+
+  Widget _line({
+    required IconData icon,
+    required Color color,
+    required String title,
+    String sub = '',
+    required VoidCallback onTap,
+    Widget? trailing,
+  }) {
+    final t = luxThemeOf(context);
     return InkWell(
       borderRadius: BorderRadius.circular(14),
-      onTap: () => _pick(p),
+      onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
         child: Row(
@@ -398,17 +613,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                 ],
               ),
             ),
-            if (p.distanceKm != null) ...[
-              const SizedBox(width: 10),
-              Text(
-                _distance(p.distanceKm!),
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: t.textMuted,
-                ),
-              ),
-            ],
+            if (trailing != null) ...[const SizedBox(width: 10), trailing],
           ],
         ),
       ),
@@ -455,7 +660,10 @@ class _SearchField extends StatelessWidget {
     required this.onChanged,
     required this.onSubmitted,
     required this.onClear,
+    this.hint,
   });
+
+  final String? hint;
 
   final TextEditingController controller;
   final FocusNode focusNode;
@@ -492,7 +700,7 @@ class _SearchField extends StatelessWidget {
               decoration: InputDecoration(
                 isDense: true,
                 border: InputBorder.none,
-                hintText: S.of('searchHint'),
+                hintText: hint ?? S.of('searchHint'),
                 hintStyle: TextStyle(color: t.textMuted, fontSize: 14.5),
               ),
             ),

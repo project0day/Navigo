@@ -2,27 +2,32 @@
 /// actions, live photos (Wikimedia Commons) and internet details (OSM).
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
+import 'package:smooth_sheets/smooth_sheets.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../core/app_state.dart';
+import '../core/dlog.dart';
 import '../core/strings.dart';
-import '../core/lux_theme.dart';
 import '../places/address.dart';
 import '../places/opening_hours.dart';
 import '../places/photo_cache.dart';
 import '../places/pin_names.dart';
 import '../places/place_text.dart';
 import '../places/street_photos.dart';
+import '../places/place_hours.dart';
 import '../places/place_media.dart';
 import '../places/wiki.dart';
 import '../route/nav_notifications.dart';
+import 'go_buttons.dart';
 import 'place_editor.dart';
+import 'place_parts.dart';
 import 'street_view.dart';
 import 'widgets.dart';
 
@@ -37,19 +42,130 @@ Future<void> showPlaceSheet(
   BuildContext context,
   LuxPlace place, {
   required ValueChanged<LuxPlace> onRoute,
-  ValueChanged<LuxPlace>? onPlan,
+  required ValueChanged<LuxPlace> onFrom,
+  LuxPlace? from,
   BuildingInfo? building,
 }) {
-  return showLuxSheet(
-    context: context,
-    tag: 'place',
-    builder: (_) => PlaceSheet(
-      place: place,
-      onRoute: onRoute,
-      onPlan: onPlan,
-      building: building,
+  final sheet = SheetController();
+  final street = ValueNotifier<StreetShot?>(null);
+  return openLuxRoute(
+    context,
+    'place',
+    ModalSheetRoute(
+      swipeDismissible: true,
+      swipeDismissSensitivity: const SwipeDismissSensitivity(
+        dismissalOffset: SheetOffset.proportionalToViewport(0.34),
+      ),
+      barrierColor: const Color(0x14000000),
+      transitionDuration: const Duration(milliseconds: 280),
+      viewportBuilder: (_, child) =>
+          CardStage(sheet: sheet, street: street, child: child),
+      builder: (_) => _CardFrame(
+        sheet: sheet,
+        child: PlaceSheet(
+          place: place,
+          onRoute: onRoute,
+          onFrom: onFrom,
+          from: from,
+          building: building,
+          street: street,
+        ),
+      ),
     ),
   );
+}
+
+/// Opens to the middle of the screen, a pull takes it to the top.
+class _CardFrame extends StatelessWidget {
+  const _CardFrame({required this.sheet, required this.child});
+  final SheetController sheet;
+  final Widget child;
+
+  static const _tail = 400.0;
+  static const _half = SheetOffset.proportionalToViewport(kCardHalf);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    final mq = MediaQuery.of(context);
+    final full = mq.size.height - mq.viewPadding.top - 8;
+    return Sheet(
+      controller: sheet,
+      initialOffset: _half,
+      snapGrid: const SheetSnapGrid(snaps: [_half, SheetOffset(1)]),
+      physics: const BouncingSheetPhysics(bounceExtent: 28),
+      scrollConfiguration: const SheetScrollConfiguration(),
+      decoration: SheetDecorationBuilder(
+        size: SheetSize.fit,
+        builder: (_, body) => Stack(clipBehavior: Clip.none, children: [
+          Material(
+            color: t.surface,
+            elevation: 14,
+            shadowColor: Colors.black54,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            clipBehavior: Clip.antiAlias,
+            child: body,
+          ),
+          // The spring lifts the card off the edge: its colour goes on below.
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: -_tail + 1,
+            height: _tail,
+            child: ColoredBox(color: t.surface),
+          ),
+        ]),
+      ),
+      child: SizedBox(
+        height: full,
+        child: Column(
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => sheet.animateTo(
+                (sheet.value ?? 0) > full * 0.8
+                    ? _half
+                    : const SheetOffset(1),
+                curve: Curves.easeOutCubic,
+              ),
+              child: SizedBox(
+                height: 24,
+                width: double.infinity,
+                child: Center(
+                  child: Container(
+                    width: 40,
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: t.onBackground.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(3),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                padding: EdgeInsets.only(bottom: mq.viewPadding.bottom + 16),
+                child: child,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Plain shops hardly ever have pictures of their own: no room is kept.
+bool _likelyPictured(LuxPlace p) {
+  if (p.kind != 'poi') return true;
+  final c = '${p.subtitle} ${p.category ?? ''}'.toLowerCase();
+  return const [
+    'museum', 'attraction', 'monument', 'memorial', 'castle', 'artwork',
+    'gallery', 'theatre', 'worship', 'church', 'cathedral', 'park', 'garden',
+    'stadium', 'zoo', 'viewpoint', 'historic', 'university', 'town_hall',
+    'station', 'aerodrome', 'library', 'cemetery', 'palace', 'tourism',
+  ].any(c.contains);
 }
 
 IconData placeCategoryIcon(String cls) {
@@ -192,14 +308,22 @@ class PlaceSheet extends StatefulWidget {
     super.key,
     required this.place,
     required this.onRoute,
-    this.onPlan,
+    required this.onFrom,
+    this.from,
     this.building,
+    required this.street,
   });
+
+  /// Where the street picture goes.
+  final ValueNotifier<StreetShot?> street;
 
   final LuxPlace place;
   final ValueChanged<LuxPlace> onRoute;
 
-  final ValueChanged<LuxPlace>? onPlan;
+  final ValueChanged<LuxPlace> onFrom;
+
+  /// The start chosen earlier, see [GoButtons].
+  final LuxPlace? from;
 
   /// v5.9: building specifics when the user picked a footprint on the map.
   final BuildingInfo? building;
@@ -212,8 +336,17 @@ class _PlaceSheetState extends State<PlaceSheet> {
   /// v5.8: the pin color the user picked for this place (favorites).
   int _colorIdx = 0;
 
-  /// v5.9: photo carousel position.
-  int _photoPage = 0;
+  /// Room is kept for photos of a named place while they are looked for.
+  late bool _awaiting = _likelyPictured(widget.place) &&
+      widget.place.name.isNotEmpty &&
+      !_isGenericName(widget.place.name) &&
+      context.read<AppState>().onlineInfoOn;
+  bool _asking = true;
+  Timer? _patience;
+  final Stopwatch _clock = Stopwatch()..start();
+
+  /// Seconds from the device to here.
+  double? _trip;
 
   List<String> _photos = const [];
 
@@ -251,6 +384,9 @@ class _PlaceSheetState extends State<PlaceSheet> {
         widget.place.kind == 'poi' || widget.place.kind == 'place';
     final tappedName = guarded ? widget.place.name : '';
 
+    if (_awaiting) {
+      _patience = Timer(const Duration(seconds: 4), _stopWaiting);
+    }
     if (st.onlineInfoOn) {
       final split = PlaceMedia().bundleSplit(
         lat: widget.place.lat,
@@ -273,19 +409,9 @@ class _PlaceSheetState extends State<PlaceSheet> {
                   'state', 'region']
               .any(cls.contains);
       if (!cityTap) {
-        final streetF = StreetPhotos.I.near(widget.place.lat, widget.place.lon);
-        Future.wait<Object?>([
-          streetF,
-          split.wiki
-              .timeout(const Duration(seconds: 7), onTimeout: () => null)
-              .catchError((_) => null),
-        ]).then((r) {
-          final u = r[0] as List<String>;
-          if (!mounted || u.isEmpty) return;
-          final own = _photoRank.keys.where((k) => !StreetPhotos.isStreet(k));
-          if (own.length >= 2) return;
-          _queuePhotos(u.take(own.isEmpty ? 3 : 2).toList(), rank: 4);
-        });
+        StreetPhotos.I.near(widget.place.lat, widget.place.lon, onPart: (u) {
+          if (mounted) _queuePhotos(u, rank: 4);
+        }).catchError((_) => const <String>[]);
       }
       _detF = split.details.timeout(
         const Duration(seconds: 10),
@@ -299,8 +425,16 @@ class _PlaceSheetState extends State<PlaceSheet> {
       // Nominatim answers, without ever delaying the card itself.
       _detF.then((det) {
         if (!mounted) return;
+        _log('details');
+        final byName = widget.place.kind == 'poi' &&
+            tappedName.isNotEmpty &&
+            det.isNeighbour;
         setState(() {
           _det = det;
+          _asking = false;
+          if (!byName) {
+            _hours = PlaceHours.put(widget.place.lat, widget.place.lon, det);
+          }
           if (det.address.isNotEmpty) _subtitle = det.address;
           final n = det.name;
           if (_isGenericName(_name)) {
@@ -311,6 +445,9 @@ class _PlaceSheetState extends State<PlaceSheet> {
             }
           }
         });
+        if (byName) {
+          _askByName(tappedName, st.locale.languageCode);
+        }
         // Buildings additionally resolve the full OSM tags (type, floors,
         // exact height) — this is the fetch that used to BLOCK the tap
         // before the card was even allowed to appear.
@@ -346,13 +483,45 @@ class _PlaceSheetState extends State<PlaceSheet> {
       _wikiF.then((w) {
         if (!mounted) return;
         if (w != null || _wiki == null) setState(() => _wiki = w ?? _wiki);
-        _queuePhotos(w?.photos ?? const <String>[]);
+        _log('wiki');
+        final more = w?.photos ?? const <String>[];
+        _queuePhotos(more);
+        if (more.isEmpty) _stopWaiting();
         _lateWikiIfNeeded();
       });
     } else {
+      _asking = false;
       _detF = Future<PlaceDetails>.value(const PlaceDetails());
       _wikiF = Future<PlaceWiki?>.value(null);
     }
+  }
+
+  OpeningHours? _hours;
+
+  Future<void> _askByName(String name, String locale) async {
+    final p = widget.place;
+    final d =
+        await PlaceMedia().byName(p.lat, p.lon, name, locale: locale);
+    if (!mounted || d == null) return;
+    _log('by name');
+    setState(() {
+      _det = d;
+      _hours = PlaceHours.put(p.lat, p.lon, d);
+      if (d.address.isNotEmpty) _subtitle = d.address;
+    });
+  }
+
+  void _log(String what) =>
+      DLog.w('place', '$what ${_clock.elapsedMilliseconds}ms');
+
+  void _stopWaiting() {
+    if (mounted && _awaiting) setState(() => _awaiting = false);
+  }
+
+  @override
+  void dispose() {
+    _patience?.cancel();
+    super.dispose();
   }
 
   void _lateWikiIfNeeded() {
@@ -422,8 +591,22 @@ class _PlaceSheetState extends State<PlaceSheet> {
         final ordered = [..._photos, u]..sort(
           (x, y) => _rankOf(x).compareTo(_rankOf(y)),
         );
+        if (_photos.length < 2) {
+          _log(StreetPhotos.isStreet(u) ? 'street' : 'photo');
+        }
         setState(() => _photos = ordered);
+        _showStreet();
       });
+    }
+  }
+
+  /// Street pictures stand above the card only, never in the row.
+  String? get _streetShot => _photos.where(StreetPhotos.isStreet).firstOrNull;
+
+  void _showStreet() {
+    final u = _streetShot;
+    if (u != null && widget.street.value == null) {
+      widget.street.value = (url: u, onTap: () => _openPhoto(u));
     }
   }
 
@@ -525,7 +708,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
                 ? placeCategoryIcon(_searchCat!)
                 : Symbols.location_on_rounded));
 
-    final hours = OpeningHours.parse(det?.openingHours);
+    final hours = _hours;
     final phone = det?.phone?.split(';').first.trim();
     final site = det?.website;
     final menu = tags['website:menu'] ?? tags['menu:url'] ?? tags['contact:menu'];
@@ -623,34 +806,12 @@ class _PlaceSheetState extends State<PlaceSheet> {
     ];
 
     final actions = <Widget>[
-      _ActionBtn(
-        icon: Symbols.directions_rounded,
-        label: pt('route'),
-        primary: true,
-        onTap: () {
-          Navigator.of(context).pop();
-          widget.onRoute(place);
-        },
-      ),
-      if (phone != null && phone.isNotEmpty)
-        _ActionBtn(
-          icon: Symbols.call_rounded,
-          label: pt('call'),
-          onTap: () =>
-              _launch('tel:${phone.replaceAll(RegExp(r'[^+\d]'), '')}'),
-        ),
-      if (site != null)
-        _ActionBtn(
-          icon: Symbols.language_rounded,
-          label: pt('site'),
-          onTap: () => _launch(site),
-        ),
-      _ActionBtn(
+      PillAction(
         icon: Symbols.bookmark_rounded,
         label: isFav ? pt('saved') : pt('save'),
-        active: isFav,
-        activeColor:
-            kFavPinColors[_colorIdx.clamp(0, kFavPinColors.length - 1)],
+        color: isFav
+            ? kFavPinColors[_colorIdx.clamp(0, kFavPinColors.length - 1)]
+            : null,
         onTap: () async {
           final saved = await editPlace(context, place);
           if (mounted && saved != null) {
@@ -661,130 +822,154 @@ class _PlaceSheetState extends State<PlaceSheet> {
           }
         },
       ),
-      _ActionBtn(
+      PillAction(
         icon: Symbols.ios_share_rounded,
         label: pt('share'),
         onTap: _share,
       ),
+      // These come with the details, so they join at the end.
+      if (phone != null && phone.isNotEmpty)
+        PillAction(
+          icon: Symbols.call_rounded,
+          label: pt('call'),
+          onTap: () =>
+              _launch('tel:${phone.replaceAll(RegExp(r'[^+\d]'), '')}'),
+        ),
+      if (site != null)
+        PillAction(
+          icon: Symbols.language_rounded,
+          label: pt('site'),
+          onTap: () => _launch(site),
+        ),
     ];
 
+    final row = [
+      for (final u in _photos) if (!StreetPhotos.isStreet(u)) u,
+    ];
+    final muted = TextStyle(fontSize: 14, height: 1.4, color: t.textMuted);
+
     return Column(
-      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        AnimatedSize(
-          duration: const Duration(milliseconds: 320),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
-          child: _photos.isEmpty
-              ? const SizedBox(width: double.infinity)
-              : _Reveal(
-                  child: Padding(
-                    padding: const EdgeInsets.only(bottom: 14),
-                    child: _hero(),
-                  ),
-                ),
-        ),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 48,
-              height: 48,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    t.primary.withValues(alpha: 0.26),
-                    t.primary.withValues(alpha: 0.12),
-                  ],
-                ),
-                borderRadius: BorderRadius.circular(15),
-              ),
-              child: Icon(headIcon, color: t.primary, size: 26, fill: 1),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 220),
-                    child: Text(
-                      _name,
-                      key: ValueKey(_name),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 20,
-                        height: 1.2,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.3,
-                      ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 220),
+                          layoutBuilder: (now, old) => Stack(
+                            alignment: Alignment.topLeft,
+                            children: [...old, ?now],
+                          ),
+                          child: Text(
+                            _name,
+                            key: ValueKey(_name),
+                            maxLines: _isGenericName(widget.place.name) ? 1 : 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 23,
+                              height: 1.2,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.4,
+                              color: t.onBackground,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Icon(headIcon, size: 18, color: t.primary, fill: 1),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                meta.isEmpty ? pt('place') : meta,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: muted,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        // Always one line high: nothing below ever moves.
+                        SizedBox(
+                          height: 21,
+                          width: double.infinity,
+                          child: hours != null
+                              ? HoursLine(hours: hours, trip: _trip)
+                              : address.isNotEmpty
+                                  ? Text(address,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: muted)
+                                  : _asking
+                                      ? const Align(
+                                          alignment: Alignment.centerLeft,
+                                          child: SizedBox(
+                                            width: 170,
+                                            height: 12,
+                                            child: Shimmer(radius: 6),
+                                          ),
+                                        )
+                                      : Text(point, style: muted),
+                        ),
+                      ],
                     ),
                   ),
-                  if (meta.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Text(
-                        meta,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w500,
-                          color: t.textMuted,
-                        ),
-                      ),
-                    ),
-                  if (place.kind != 'poi' && !isBuilding && address.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Text(
-                        address,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 13, color: t.textMuted),
-                      ),
-                    ),
-                  if (hours != null)
-                    _Reveal(
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 5),
-                        child: _StatusLine(hours: hours),
-                      ),
-                    ),
+                  const SizedBox(width: 8),
+                  LuxRoundButton(
+                    icon: Symbols.close_rounded,
+                    tooltip: S.of('close'),
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
                 ],
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 240),
-          curve: Curves.easeOutCubic,
-          child: Row(
-            children: [
-              for (var i = 0; i < actions.length; i++) ...[
-                if (i > 0) const SizedBox(width: 8),
-                Expanded(child: actions[i]),
-              ],
+              const SizedBox(height: 14),
+              GoButtons(
+                place: place,
+                from: widget.from,
+                onTime: (s) => setState(() => _trip = s),
+                onTo: () {
+                  Navigator.of(context).pop();
+                  widget.onRoute(_place);
+                },
+                onFrom: () {
+                  Navigator.of(context).pop();
+                  widget.onFrom(_place);
+                },
+              ),
             ],
           ),
         ),
-        if (_wiki != null && _wiki!.hasAny)
-          _Reveal(
-            child: Padding(
-              padding: const EdgeInsets.only(top: 14),
-              child: _WikiCard(
-                wiki: _wiki!,
-                onOpen: _wiki!.pageUrl == null
-                    ? null
-                    : () => _launch(_wiki!.pageUrl!),
-              ),
-            ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 42,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            itemCount: actions.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 8),
+            itemBuilder: (_, i) => actions[i],
           ),
+        ),
+        PhotoStrip(
+          photos: row,
+          loading: _awaiting,
+          onTap: _openPhoto,
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
         if (isBuilding &&
             ((_bld?.levels ?? 0) > 0 || (_bld?.heightM ?? 0) > 0)) ...[
           const SizedBox(height: 12),
@@ -806,23 +991,33 @@ class _PlaceSheetState extends State<PlaceSheet> {
             ],
           ),
         ],
-        AnimatedSize(
-          duration: const Duration(milliseconds: 320),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (det?.openingHours != null)
+              if (hours != null || det?.openingHours != null)
                 _Reveal(
                   child: Padding(
                     padding: const EdgeInsets.only(top: 14),
-                    child: _HoursCard(
-                      hours: hours,
-                      raw: det!.openingHours!,
+                    child: _Group(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 8),
+                        child: hours != null
+                            ? HoursCard(hours: hours)
+                            : Text('${pt('hours')}: ${plainHours(det!.openingHours!)}',
+                                style: muted),
+                      ),
                     ),
                   ),
                 ),
+        if (_wiki != null && _wiki!.hasAny)
+          _Reveal(
+            child: Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: _WikiCard(
+                wiki: _wiki!,
+                onOpen: _wiki!.pageUrl == null
+                    ? null
+                    : () => _launch(_wiki!.pageUrl!),
+              ),
+            ),
+          ),
               if (amenities.isNotEmpty)
                 _Reveal(
                   child: Padding(
@@ -857,9 +1052,6 @@ class _PlaceSheetState extends State<PlaceSheet> {
                   ),
                 ),
               ),
-            ],
-          ),
-        ),
         const SizedBox(height: 14),
         Row(
           children: [
@@ -906,34 +1098,6 @@ class _PlaceSheetState extends State<PlaceSheet> {
             ),
           ],
         ),
-        if (widget.onPlan != null) ...[
-          const SizedBox(height: 12),
-          SizedBox(
-            height: 46,
-            child: OutlinedButton.icon(
-              style: OutlinedButton.styleFrom(
-                foregroundColor: t.onBackground,
-                side: BorderSide(color: t.outline.withValues(alpha: 0.7)),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-              ),
-              onPressed: () {
-                Navigator.of(context).pop();
-                widget.onPlan!(place);
-              },
-              icon: Icon(Symbols.alt_route_rounded,
-                  size: 19, color: t.primary),
-              label: Text(
-                S.of('planRoute'),
-                style: const TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
-        ],
         const SizedBox(height: 10),
         Row(
           children: [
@@ -961,6 +1125,9 @@ class _PlaceSheetState extends State<PlaceSheet> {
               ),
             ),
           ],
+        ),
+            ],
+          ),
         ),
       ],
     );
@@ -990,288 +1157,6 @@ class _PlaceSheetState extends State<PlaceSheet> {
     );
   }
 
-  Widget _hero() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(20),
-      child: SizedBox(
-        height: 200,
-        child: Stack(
-          children: [
-            PageView.builder(
-              itemCount: _photos.length,
-              onPageChanged: (i) => setState(() {
-                _photoPage = i.clamp(0, _photos.length - 1);
-              }),
-              itemBuilder: (context, i) {
-                final url = _photos[i];
-                return GestureDetector(
-                  onTap: () => _openPhoto(url),
-                  child: _CachedPhoto(
-                  key: ValueKey(url),
-                  url: url,
-                  onDead: () {
-                    if (!mounted) return;
-                    setState(() {
-                      _photos = List.of(_photos)..remove(url);
-                      if (_photoPage >= _photos.length) {
-                        _photoPage = (_photos.length - 1).clamp(0, 1 << 30);
-                      }
-                    });
-                  },
-                ),
-                );
-              },
-            ),
-            const Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              height: 56,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [Color(0x00000000), Color(0x66000000)],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            if (StreetPhotos.isStreet(_photos[_photoPage.clamp(0, _photos.length - 1)]))
-              Positioned(
-                left: 10,
-                top: 10,
-                child: IgnorePointer(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(Symbols.threesixty_rounded,
-                          size: 15,
-                          color: Colors.white,
-                          shadows: [Shadow(blurRadius: 4)]),
-                      const SizedBox(width: 4),
-                      Text(
-                        _photos[_photoPage.clamp(0, _photos.length - 1)]
-                                .contains('&s=mly')
-                            ? 'Mapillary'
-                            : 'Panoramax',
-                        style: TextStyle(
-                          fontSize: 10.5,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.white.withValues(alpha: 0.9),
-                          shadows: const [Shadow(blurRadius: 4)],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            if (_photos.length > 8)
-              Positioned(
-                right: 10,
-                bottom: 10,
-                child: IgnorePointer(
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.5),
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      '${_photoPage + 1}/${_photos.length}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            if (_photos.length > 1 && _photos.length <= 8)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 10,
-                child: IgnorePointer(
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      for (var i = 0; i < _photos.length && i < 8; i++)
-                        AnimatedContainer(
-                          duration: const Duration(milliseconds: 200),
-                          margin: const EdgeInsets.symmetric(horizontal: 3),
-                          width: i == _photoPage ? 16 : 6,
-                          height: 6,
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(
-                                alpha: i == _photoPage ? 0.95 : 0.55),
-                            borderRadius: BorderRadius.circular(3),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _CachedPhoto extends StatefulWidget {
-  const _CachedPhoto({
-    super.key,
-    required this.url,
-    required this.onDead,
-  });
-
-  final String url;
-  final VoidCallback onDead;
-
-  @override
-  State<_CachedPhoto> createState() => _CachedPhotoState();
-}
-
-class _CachedPhotoState extends State<_CachedPhoto> {
-  Uint8List? _bytes;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    final b = await PhotoCache.I.get(widget.url);
-    if (!mounted) return;
-    if (b == null) {
-      // A dead URL is silently removed from the carousel by the parent.
-      widget.onDead();
-      return;
-    }
-    setState(() => _bytes = b);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final b = _bytes;
-    if (b == null) {
-      // Real photo incoming — the glowing placeholder lives INSIDE the
-      // section, never instead of it.
-      return const _ShimmerBox(height: double.infinity, radius: 0);
-    }
-    return Image.memory(
-      b,
-      fit: BoxFit.cover,
-      gaplessPlayback: true,
-      errorBuilder: (_, __, ___) {
-        // Decoding failed although the download succeeded — same rule:
-        // drop the page instead of showing a broken icon.
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onDead();
-        });
-        return const SizedBox.shrink();
-      },
-    );
-  }
-}
-
-class _ShimmerBox extends StatefulWidget {
-  const _ShimmerBox({
-    required this.height,
-    required this.radius,
-  });
-
-  final double height;
-  final double radius;
-
-  @override
-  State<_ShimmerBox> createState() => _ShimmerBoxState();
-}
-
-class _ShimmerBoxState extends State<_ShimmerBox>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 1500),
-  )..repeat();
-
-  @override
-  void dispose() {
-    _c.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    final glow = t.primary.withValues(alpha: 0.16);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.radius),
-      child: Container(
-        height: widget.height,
-        color: t.surfaceAlt,
-        child: AnimatedBuilder(
-          animation: _c,
-          builder: (context, _) => LayoutBuilder(
-            builder: (context, box) {
-              // The sweep travels from -40% to +140% of the width.
-              final w = box.maxWidth;
-              final dx = -0.4 * w + 1.8 * w * _c.value;
-              return Stack(
-                fit: StackFit.expand,
-                children: [
-                  Container(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.centerLeft,
-                        end: Alignment.centerRight,
-                        colors: [
-                          glow.withValues(alpha: 0.0),
-                          glow,
-                          Colors.white.withValues(alpha: t.isDark ? 0.06 : 0.55),
-                          glow,
-                          glow.withValues(alpha: 0.0),
-                        ],
-                        stops: const [0.0, 0.32, 0.5, 0.68, 1.0],
-                      ),
-                    ),
-                  ),
-                  Positioned(
-                    left: dx,
-                    top: 0,
-                    bottom: 0,
-                    width: w * 0.7,
-                    child: IgnorePointer(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.centerLeft,
-                            end: Alignment.centerRight,
-                            colors: [
-                              Colors.transparent,
-                              Colors.white.withValues(
-                                  alpha: t.isDark ? 0.10 : 0.75),
-                              Colors.transparent,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              );
-            },
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// v6: THE WIKI CARD — what Wikipedia / Wikidata know about the place:
@@ -1546,62 +1431,6 @@ class _Reveal extends StatelessWidget {
   }
 }
 
-const _kOpen = Color(0xFF2FB869);
-const _kClosed = Color(0xFFE5484D);
-
-bool _allDay(OpeningHours h) => h.week
-    .every((d) => d.length == 1 && d[0].$1 == 0 && d[0].$2 >= 1440);
-
-class _StatusLine extends StatelessWidget {
-  const _StatusLine({required this.hours});
-  final OpeningHours hours;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    final s = hours.statusAt(DateTime.now());
-    final today = DateTime.now().weekday - 1;
-    final String head;
-    String? tail;
-    if (_allDay(hours)) {
-      head = pt('open24');
-    } else if (s.open) {
-      head = pt('open');
-      if (s.changeAt != null) {
-        tail = pt('until', {'t': OpeningHours.hhmm(s.changeAt!)});
-      }
-    } else {
-      head = pt('closed');
-      if (s.changeAt != null) {
-        final tm = OpeningHours.hhmm(s.changeAt!);
-        tail = s.changeDay == today
-            ? pt('opensAt', {'t': tm})
-            : pt('opensDay', {
-                'd': pt('d${s.changeDay}').toLowerCase(),
-                't': tm,
-              });
-      }
-    }
-    final c = s.open ? _kOpen : _kClosed;
-    return Text.rich(
-      TextSpan(
-        children: [
-          TextSpan(
-            text: head,
-            style: TextStyle(color: c, fontWeight: FontWeight.w700),
-          ),
-          if (tail != null)
-            TextSpan(
-              text: ' · $tail',
-              style: TextStyle(color: t.textMuted),
-            ),
-        ],
-      ),
-      style: const TextStyle(fontSize: 13.5),
-    );
-  }
-}
-
 class _Group extends StatelessWidget {
   const _Group({required this.child, this.title});
   final Widget child;
@@ -1631,128 +1460,6 @@ class _Group extends StatelessWidget {
             const SizedBox(height: 10),
           ],
           child,
-        ],
-      ),
-    );
-  }
-}
-
-class _HoursCard extends StatefulWidget {
-  const _HoursCard({required this.hours, required this.raw});
-  final OpeningHours? hours;
-  final String raw;
-
-  @override
-  State<_HoursCard> createState() => _HoursCardState();
-}
-
-class _HoursCardState extends State<_HoursCard> {
-  bool _open = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    final h = widget.hours;
-    final today = DateTime.now().weekday - 1;
-    final summary = h == null
-        ? widget.raw
-        : (_allDay(h) ? pt('open24') : (h.dayText(today) ?? pt('dayOff')));
-    return _Group(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: h == null || _allDay(h)
-                ? null
-                : () => setState(() => _open = !_open),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Row(
-                children: [
-                  Icon(Symbols.schedule_rounded, size: 20, color: t.primary),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          pt('hours'),
-                          style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          summary,
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (h != null && !_allDay(h))
-                    AnimatedRotation(
-                      turns: _open ? 0.5 : 0,
-                      duration: const Duration(milliseconds: 220),
-                      child: Icon(Symbols.expand_more_rounded,
-                          color: t.textMuted),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          AnimatedSize(
-            duration: const Duration(milliseconds: 260),
-            curve: Curves.easeOutCubic,
-            alignment: Alignment.topCenter,
-            child: !_open || h == null
-                ? const SizedBox(width: double.infinity)
-                : Padding(
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: Column(
-                      children: [
-                        for (var d = 0; d < 7; d++) _dayRow(t, h, d, today),
-                      ],
-                    ),
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _dayRow(LuxTheme t, OpeningHours h, int d, int today) {
-    final txt = h.dayText(d);
-    final isToday = d == today;
-    return Container(
-      margin: const EdgeInsets.only(top: 2),
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: isToday ? t.primary.withValues(alpha: 0.12) : null,
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(
-              pt('d$d'),
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
-                color: isToday ? t.primary : t.onBackground,
-              ),
-            ),
-          ),
-          Text(
-            txt ?? pt('dayOff'),
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: isToday ? FontWeight.w700 : FontWeight.w500,
-              color: txt == null ? _kClosed : (isToday ? t.primary : t.onBackground),
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
         ],
       ),
     );
@@ -1814,67 +1521,6 @@ class _DetailRow extends StatelessWidget {
             else if (link)
               Icon(Symbols.chevron_right_rounded, size: 20, color: t.textMuted),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ActionBtn extends StatelessWidget {
-  const _ActionBtn({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.primary = false,
-    this.active = false,
-    this.activeColor,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final bool primary, active;
-  final Color? activeColor;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    final fg = primary
-        ? t.onPrimary
-        : (active ? (activeColor ?? t.primary) : t.primary);
-    final bg = primary
-        ? t.primary
-        : (active
-            ? (activeColor ?? t.primary).withValues(alpha: 0.16)
-            : t.surfaceAlt);
-    return Material(
-      color: bg,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(16),
-        onTap: onTap,
-        child: SizedBox(
-          height: 62,
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(icon, size: 23, color: fg, fill: primary || active ? 1 : 0),
-              const SizedBox(height: 4),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: fg,
-                  ),
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );

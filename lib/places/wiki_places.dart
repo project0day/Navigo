@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 
 import '../core/app_state.dart';
+import 'search_text.dart';
 
 class WikiPlaces {
   WikiPlaces(this._client);
@@ -71,7 +72,7 @@ class WikiPlaces {
         lat: (c['lat'] as num).toDouble(),
         lon: (c['lon'] as num).toDouble(),
         category: switch (type) {
-          'city' => 'city',
+          'city' when isTown(about) => 'city',
           'airport' => 'airport',
           'railwaystation' => 'station',
           _ => 'attraction',

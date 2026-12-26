@@ -675,10 +675,15 @@ class StreetPhotos {
   }
 
   /// Up to [max] picture URLs; panoramas carry a `#pmx=<x>` crop hint.
-  Future<List<String>> near(double lat, double lon, {int max = 3}) async {
+  /// [onPart] gets the pictures of a source as soon as it answers.
+  Future<List<String>> near(double lat, double lon,
+      {int max = 3, void Function(List<String> urls)? onPart}) async {
     final key = '${lat.toStringAsFixed(5)},${lon.toStringAsFixed(5)}';
     final hit = _cache[key];
-    if (hit != null) return hit;
+    if (hit != null) {
+      onPart?.call(hit);
+      return hit;
+    }
     final q = '/api/search?place_position=$lon,$lat'
         '&place_distance=3-35&place_fov_tolerance=35&limit=12';
     final mlyF = useMly
@@ -689,10 +694,14 @@ class StreetPhotos {
         : await _first([for (final h in _hosts) '$h$q'],
             accept: (j) => ((j['features'] as List?) ?? const []).isNotEmpty);
     final out = body == null ? <String>[] : _pick(body, lat, lon, max);
+    if (out.isNotEmpty) onPart?.call(List.of(out));
     if (out.length < max) {
-      final more = await mlyF.timeout(const Duration(seconds: 6),
-          onTimeout: () => const []);
-      out.addAll(more.take(max - out.length));
+      final more = (await mlyF.timeout(const Duration(seconds: 10),
+              onTimeout: () => const []))
+          .take(max - out.length)
+          .toList();
+      if (more.isNotEmpty) onPart?.call(more);
+      out.addAll(more);
     }
     if (out.isEmpty) return const [];
     if (_cache.length > 64) _cache.clear();

@@ -15,6 +15,7 @@ class PlaceDetails {
     this.street = '',
     this.name,
     this.openingHours,
+    this.country,
     this.phone,
     this.website,
     this.cuisine,
@@ -40,6 +41,9 @@ class PlaceDetails {
 
   final String? name;
   final String? openingHours;
+
+  /// Two small letters, for public holidays.
+  final String? country;
   final String? phone;
   final String? website;
 
@@ -62,6 +66,9 @@ class PlaceDetails {
   /// v6.1: true when the Nominatim object did NOT match the tapped name —
   /// all personal fields were dropped (they belonged to another object).
   final bool identityStripped;
+
+  /// The point answered with something else than the place itself.
+  bool get isNeighbour => identityStripped || (name ?? '').isEmpty;
 
   bool get hasAny =>
       address.isNotEmpty ||
@@ -111,6 +118,7 @@ class PlaceMedia {
 
   /// v6.1: session cache — re-tapping the same place costs ZERO network.
   static final Map<String, PlaceBundle> _cache = {};
+  static final Map<String, PlaceDetails> _named = {};
 
   static Future<void> _nomQueue = Future<void>.value();
   static DateTime _lastNom = DateTime.fromMillisecondsSinceEpoch(0);
@@ -280,6 +288,79 @@ class PlaceMedia {
     );
   }
 
+  static PlaceDetails _read(Map<String, dynamic> j) {
+    final addr = (j['address'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final where = Address.osm(addr);
+    final address =
+        [where.street, where.town].where((e) => e.isNotEmpty).join(', ');
+    final extra =
+        (j['extratags'] as Map?)?.cast<String, dynamic>() ?? const {};
+    String? pick(String a, String b) {
+      final v = (extra[a] ?? extra[b]) as String?;
+      return (v == null || v.isEmpty) ? null : v;
+    }
+
+    final osmName = (j['name'] as String?)?.trim();
+    final addrType = (j['addresstype'] as String?)?.trim() ?? '';
+    final cuisineRaw = pick('cuisine', 'cuisine:*');
+    return PlaceDetails(
+      address: address, street: where.street,
+      name: osmName,
+      openingHours: pick('opening_hours', 'opening_hours'),
+      country: addr['country_code'] as String?,
+      phone: pick('phone', 'contact:phone'),
+      website: pick('website', 'contact:website'),
+      cuisine: (cuisineRaw == null || cuisineRaw.isEmpty)
+          ? null
+          : cuisineRaw.split(';').first.trim(),
+      wheelchair: pick('wheelchair', 'wheelchair:description'),
+      osmType: j['osm_type'] as String?,
+      osmId: (j['osm_id'] as num?)?.toInt(),
+      wikidata: pick('wikidata', 'wikidata'),
+      imageTag: pick('image', 'image'),
+      commonsTag: pick('wikimedia_commons', 'wikimedia_commons'),
+      wikiTag: pick('wikipedia', 'wikipedia'),
+      addrType: addrType,
+      tags: {
+        for (final e in extra.entries)
+          if (e.value is String) e.key: e.value as String,
+      },
+    );
+  }
+
+  /// The place itself by name, when the point answered with a neighbour.
+  Future<PlaceDetails?> byName(double lat, double lon, String name,
+      {String locale = 'ru'}) {
+    final key = '${lat.toStringAsFixed(5)}|${lon.toStringAsFixed(5)}|$name';
+    final hit = _named[key];
+    if (hit != null) return Future.value(hit);
+    return politely<PlaceDetails?>(() async {
+      const d = 0.0012;
+      final url = Uri.https('nominatim.openstreetmap.org', '/search', {
+        'q': name,
+        'format': 'jsonv2',
+        'limit': '3',
+        'bounded': '1',
+        'viewbox': '${lon - d},${lat + d},${lon + d},${lat - d}',
+        'addressdetails': '1',
+        'extratags': '1',
+        'accept-language': locale,
+      });
+      try {
+        final res = await _client
+            .get(url, headers: _ua)
+            .timeout(const Duration(seconds: 7));
+        if (res.statusCode != 200) return null;
+        for (final j in (jsonDecode(res.body) as List).cast<Map>()) {
+          final own = (j['name'] as String?)?.trim() ?? '';
+          if (own.isEmpty || !WikiService.nameMatches(name, own)) continue;
+          return _named[key] = _read(j.cast<String, dynamic>());
+        }
+      } catch (_) {}
+      return null;
+    });
+  }
+
   Future<PlaceDetails> _detailsUncached(
     double lat,
     double lon, {
@@ -304,13 +385,6 @@ class PlaceMedia {
       final address =
           [where.street, where.town].where((e) => e.isNotEmpty).join(', ');
 
-      final extra =
-          (j['extratags'] as Map?)?.cast<String, dynamic>() ?? const {};
-      String? pick(String a, String b) {
-        final v = (extra[a] ?? extra[b]) as String?;
-        return (v == null || v.isEmpty) ? null : v;
-      }
-
       final osmName = (j['name'] as String?)?.trim();
       final tap = tappedName?.trim() ?? '';
 
@@ -328,29 +402,7 @@ class PlaceMedia {
         return PlaceDetails(address: address, street: where.street, identityStripped: true);
       }
 
-      final cuisineRaw = pick('cuisine', 'cuisine:*');
-      return PlaceDetails(
-        address: address, street: where.street,
-        name: osmName,
-        openingHours: pick('opening_hours', 'opening_hours:url'),
-        phone: pick('phone', 'contact:phone'),
-        website: pick('website', 'contact:website'),
-        cuisine: (cuisineRaw == null || cuisineRaw.isEmpty)
-            ? null
-            : cuisineRaw.split(';').first.trim(),
-        wheelchair: pick('wheelchair', 'wheelchair:description'),
-        osmType: j['osm_type'] as String?,
-        osmId: (j['osm_id'] as num?)?.toInt(),
-        wikidata: pick('wikidata', 'wikidata'),
-        imageTag: pick('image', 'image'),
-        commonsTag: pick('wikimedia_commons', 'wikimedia_commons'),
-        wikiTag: pick('wikipedia', 'wikipedia'),
-        addrType: addrType,
-        tags: {
-          for (final e in extra.entries)
-            if (e.value is String) e.key: e.value as String,
-        },
-      );
+      return _read(j);
     } catch (_) {
       return const PlaceDetails();
     }

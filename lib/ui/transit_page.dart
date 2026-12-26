@@ -8,14 +8,16 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
 import '../route/nav_phrases.dart';
 import '../route/transit_model.dart';
 import 'page_parts.dart';
+import 'place_parts.dart';
 import 'ride_hud.dart';
 import 'route_panel.dart';
 import 'widgets.dart';
 
-String _vehicle(TransitMode m) => S.of(switch (m) {
+String vehicleName(TransitMode m) => S.of(switch (m) {
       TransitMode.bus => 'trBus',
       TransitMode.subway => 'trMetro',
       TransitMode.tram => 'trTram',
@@ -25,8 +27,13 @@ String _vehicle(TransitMode m) => S.of(switch (m) {
     });
 
 /// A walk that leads nowhere is not worth a line.
-bool _shown(TransitLeg l) =>
+bool isShownLeg(TransitLeg l) =>
     !l.isWalk || l.distanceM >= 40 || l.durationSec >= 90;
+
+/// Guidance makes sense shortly before the departure only.
+bool isSoon(TransitItinerary? plan) =>
+    plan != null &&
+    plan.depart.difference(DateTime.now()) < const Duration(hours: 3);
 
 class TransitPreviewCard extends StatelessWidget {
   const TransitPreviewCard({
@@ -36,7 +43,17 @@ class TransitPreviewCard extends StatelessWidget {
     required this.onClose,
     required this.onPick,
     required this.onModeChanged,
+    required this.canStart,
+    required this.onEdit,
+    required this.onWhen,
+    required this.onSort,
   });
+
+  /// The trip begins where the device is.
+  final bool canStart;
+  final VoidCallback onEdit;
+  final ValueChanged<TransitWhen> onWhen;
+  final ValueChanged<TransitSort> onSort;
 
   final AppState state;
   final VoidCallback onStart;
@@ -45,7 +62,9 @@ class TransitPreviewCard extends StatelessWidget {
   final ValueChanged<TravelMode> onModeChanged;
 
   void _steps(BuildContext context) =>
-      openLuxPage(context, TransitStepsPage(onStart: onStart));
+      openLuxPage(context, TransitStepsPage(onStart: _soon ? onStart : null));
+
+  bool get _soon => canStart && isSoon(state.transitPlan);
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +72,7 @@ class TransitPreviewCard extends StatelessWidget {
     final all = state.transitOptions;
     final quick = all.isEmpty
         ? null
-        : all.reduce((a, b) => b.arrive.isBefore(a.arrive) ? b : a);
+        : sortTrips(all, TransitSort.fast, state.transitWhen).first;
     final lazy =
         all.isEmpty ? null : all.reduce((a, b) => b.walkSec < a.walkSec ? b : a);
     return GlassCard(
@@ -63,30 +82,44 @@ class TransitPreviewCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Expanded(
-                child: Text(
-                  state.destination?.name ?? '',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    color: t.onBackground,
-                  ),
-                ),
-              ),
+              Expanded(child: RouteEnds(state: state, onEdit: onEdit)),
               IconButton(
                 onPressed: onClose,
                 icon: Icon(Symbols.close_rounded, color: t.textMuted),
               ),
             ],
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: 10),
           ModeRow(mode: state.mode, onPick: onModeChanged),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 38,
+            child: ListView(
+              scrollDirection: Axis.horizontal,
+              children: [
+                WhenPill(value: state.transitWhen, onPick: onWhen),
+                if (all.length > 1)
+                  for (final (by, name) in const [
+                    (TransitSort.fast, 'sortFast'),
+                    (TransitSort.changes, 'sortChanges'),
+                    (TransitSort.walk, 'sortWalk'),
+                  ])
+                    Padding(
+                      padding: const EdgeInsets.only(left: 8),
+                      child: LuxChoice(
+                        label: pt(name),
+                        active: state.transitSort == by,
+                        onTap: () => onSort(by),
+                      ),
+                    ),
+              ],
+            ),
+          ),
           const SizedBox(height: 10),
           ConstrainedBox(
             constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(context).height * 0.32),
+                maxHeight: MediaQuery.sizeOf(context).height *
+                    (_soon ? 0.28 : 0.23)),
             child: ListView.separated(
               shrinkWrap: true,
               padding: EdgeInsets.zero,
@@ -110,6 +143,20 @@ class TransitPreviewCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
+          if (!_soon) ...[
+            PreviewNote(pt(canStart ? 'laterTrip' : 'farStart')),
+          ],
+          if (state.transitPlan case final plan?)
+            ArrivalNote(
+                hours: state.destHours, arrival: plan.arrive.toLocal()),
+          if (state.routeStops.isNotEmpty) PreviewNote(pt('stopsCar')),
+          if (!_soon)
+            PrimaryButton(
+              label: S.of('trSteps'),
+              icon: Symbols.format_list_bulleted_rounded,
+              onTap: () => _steps(context),
+            )
+          else
           Row(
             children: [
               Expanded(
@@ -161,6 +208,207 @@ class TransitPreviewCard extends StatelessWidget {
   }
 }
 
+String _dayName(DateTime d) {
+  final now = DateTime.now();
+  final days = DateTime.utc(d.year, d.month, d.day)
+      .difference(DateTime.utc(now.year, now.month, now.day))
+      .inDays;
+  if (days == 0) return pt('today');
+  if (days == 1) return pt('tomorrow');
+  return '${pt('d${d.weekday - 1}')}, ${_two(d.day)}.${_two(d.month)}';
+}
+
+String _two(int n) => n.toString().padLeft(2, '0');
+
+/// The time of the trip; a tap changes it.
+class WhenPill extends StatelessWidget {
+  const WhenPill({super.key, required this.value, required this.onPick});
+  final TransitWhen value;
+  final ValueChanged<TransitWhen> onPick;
+
+  @override
+  Widget build(BuildContext context) {
+    final at = value.at;
+    final now = DateTime.now();
+    final day = at == null || (at.day == now.day && at.month == now.month)
+        ? ''
+        : '${_dayName(at)}, ';
+    return LuxChoice(
+      icon: Symbols.schedule_rounded,
+      label: at == null
+          ? pt('whenNow')
+          : pt(value.arrive ? 'arriveBy' : 'leaveAt',
+              {'t': '$day${_two(at.hour)}:${_two(at.minute)}'}),
+      active: at != null,
+      more: true,
+      onTap: () async {
+        final w = await showLuxSheet<TransitWhen>(
+          context: context,
+          tag: 'when',
+          scrollable: false,
+          builder: (_) => _WhenSheet(value),
+        );
+        if (w != null) onPick(w);
+      },
+    );
+  }
+}
+
+class _WhenSheet extends StatefulWidget {
+  const _WhenSheet(this.value);
+  final TransitWhen value;
+
+  @override
+  State<_WhenSheet> createState() => _WhenSheetState();
+}
+
+class _WhenSheetState extends State<_WhenSheet> {
+  static const _step = 5, _days = 30;
+
+  late int _kind = widget.value.at == null ? 0 : (widget.value.arrive ? 2 : 1);
+  late final DateTime _today;
+  late final FixedExtentScrollController _day, _hour, _min;
+  late int _d, _h, _m;
+
+  @override
+  void initState() {
+    super.initState();
+    final now = DateTime.now();
+    _today = DateTime(now.year, now.month, now.day);
+    var at = widget.value.at ?? now;
+    if (at.isBefore(now)) at = now;
+    // Up to the next step of the wheel.
+    at = at.add(Duration(minutes: (_step - at.minute % _step) % _step));
+    _d = DateTime.utc(at.year, at.month, at.day)
+        .difference(DateTime.utc(now.year, now.month, now.day))
+        .inDays
+        .clamp(0, _days - 1);
+    _h = at.hour;
+    _m = at.minute ~/ _step;
+    _day = FixedExtentScrollController(initialItem: _d);
+    _hour = FixedExtentScrollController(initialItem: _h);
+    _min = FixedExtentScrollController(initialItem: _m);
+  }
+
+  @override
+  void dispose() {
+    _day.dispose();
+    _hour.dispose();
+    _min.dispose();
+    super.dispose();
+  }
+
+  DateTime _date(int i) => DateTime(_today.year, _today.month, _today.day + i);
+
+  void _done() {
+    final d = _date(_d);
+    Navigator.of(context).pop(_kind == 0
+        ? const TransitWhen()
+        : TransitWhen(
+            DateTime(d.year, d.month, d.day, _h, _m * _step), _kind == 2));
+  }
+
+  Widget _wheel(LuxTheme t, FixedExtentScrollController c, int count,
+          String Function(int) text, ValueChanged<int> onPick,
+          {bool loop = false}) =>
+      ListWheelScrollView.useDelegate(
+        controller: c,
+        itemExtent: 42,
+        diameterRatio: 1.7,
+        overAndUnderCenterOpacity: 0.38,
+        physics: const FixedExtentScrollPhysics(),
+        onSelectedItemChanged: (i) => onPick(i % count),
+        childDelegate: loop
+            ? ListWheelChildLoopingListDelegate(
+                children: [for (var i = 0; i < count; i++) _cell(t, text(i))])
+            : ListWheelChildListDelegate(
+                children: [for (var i = 0; i < count; i++) _cell(t, text(i))]),
+      );
+
+  Widget _cell(LuxTheme t, String text) => Center(
+        child: Text(
+          text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w700,
+            color: t.onBackground,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        LuxSeg<int>(
+          value: _kind,
+          onChanged: (k) => setState(() => _kind = k),
+          options: [
+            (0, pt('whenNow'), null),
+            (1, pt('whenLeave'), null),
+            (2, pt('whenArrive'), null),
+          ],
+        ),
+        AnimatedSize(
+          duration: const Duration(milliseconds: 240),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: _kind == 0
+              ? const SizedBox(width: double.infinity, height: 16)
+              : SizedBox(
+                  height: 216,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Container(
+                        height: 44,
+                        decoration: BoxDecoration(
+                          color: t.surfaceAlt,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 5,
+                            child: _wheel(t, _day, _days,
+                                (i) => _dayName(_date(i)), (i) => _d = i),
+                          ),
+                          Expanded(
+                            flex: 2,
+                            child: _wheel(
+                                t, _hour, 24, _two, (i) => _h = i,
+                                loop: true),
+                          ),
+                          _cell(t, ':'),
+                          Expanded(
+                            flex: 2,
+                            child: _wheel(t, _min, 60 ~/ _step,
+                                (i) => _two(i * _step), (i) => _m = i,
+                                loop: true),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+        PrimaryButton(
+          label: S.of('done'),
+          icon: Symbols.check_rounded,
+          onTap: _done,
+        ),
+      ],
+    );
+  }
+}
+
 class _Option extends StatelessWidget {
   const _Option({
     required this.it,
@@ -180,7 +428,7 @@ class _Option extends StatelessWidget {
     final t = luxThemeOf(context);
     final first = it.legs.where((l) => !l.isWalk).firstOrNull;
     final wait = it.depart.difference(DateTime.now()).inMinutes;
-    final legs = it.legs.where(_shown).toList();
+    final legs = it.legs.where(isShownLeg).toList();
     return Material(
       color: selected ? t.primary.withValues(alpha: 0.1) : t.surfaceAlt,
       shape: RoundedRectangleBorder(
@@ -213,15 +461,18 @@ class _Option extends StatelessWidget {
                           ),
                         ),
                         const SizedBox(width: 9),
-                        Text(
-                          '${rideClock(it.depart)} – ${rideClock(it.arrive)}',
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: t.textMuted,
+                        Expanded(
+                          child: Text(
+                            '${rideClock(it.depart)} – ${rideClock(it.arrive)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w600,
+                              color: t.textMuted,
+                            ),
                           ),
                         ),
-                        const Spacer(),
                         if (tag != null) _Tag(tag!, kLuxGreen),
                       ],
                     ),
@@ -342,7 +593,7 @@ class LineChip extends StatelessWidget {
           const SizedBox(width: 4),
           Flexible(
             child: Text(
-              leg.line.isEmpty ? _vehicle(leg.mode) : leg.line,
+              leg.line.isEmpty ? vehicleName(leg.mode) : leg.line,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -376,15 +627,21 @@ class TransitStepsPage extends StatelessWidget {
     final rides = legs.where((l) => !l.isWalk).length;
     var number = 0;
     final rows = <Widget>[
-      _end(t, Symbols.my_location_rounded, S.of('trHere'),
-          rideClock(plan.depart), t.primary),
+      _end(
+          t,
+          st.routeOrigin == null
+              ? Symbols.my_location_rounded
+              : Symbols.trip_origin_rounded,
+          st.routeOrigin?.name ?? S.of('trHere'),
+          rideClock(plan.depart),
+          t.primary),
     ];
     var seen = 0;
     for (var i = 0; i < legs.length; i++) {
       final leg = legs[i];
       if (!leg.isWalk) seen++;
       final change = leg.isWalk && seen > 0 && seen < rides;
-      if (!change && !_shown(leg)) continue;
+      if (!change && !isShownLeg(leg)) continue;
       if (!leg.isWalk && i > 0 && !legs[i - 1].isWalk) {
         rows.add(_stay(t, leg, ++number));
       }
@@ -682,7 +939,7 @@ class _RideStepState extends State<_RideStep> {
         children: [
           Row(
             children: [
-              Text('${S.of('trTake')} ${_vehicle(leg.mode)}',
+              Text('${S.of('trTake')} ${vehicleName(leg.mode)}',
                   style: TransitStepsPage._title(t)),
               const SizedBox(width: 8),
               Flexible(child: LineChip(leg: leg, big: true)),

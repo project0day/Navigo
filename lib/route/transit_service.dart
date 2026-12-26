@@ -7,6 +7,13 @@ import 'package:http/http.dart' as http;
 import 'route_track.dart';
 import 'transit_model.dart';
 
+/// The servers answered, there is just no way to go.
+class NoTrips implements Exception {
+  const NoTrips();
+  @override
+  String toString() => 'no trips';
+}
+
 class TransitService {
   TransitService({http.Client? client}) : _client = client ?? http.Client();
   final http.Client _client;
@@ -28,10 +35,10 @@ class TransitService {
     required double toLat,
     required double toLon,
     String toLabel = '',
-    DateTime? when,
+    TransitWhen when = const TransitWhen(),
     int count = 6,
   }) async {
-    final t = (when ?? DateTime.now()).toUtc();
+    final t = (when.at ?? DateTime.now()).toUtc();
     // MOTIS needs an explicit Z-suffixed ISO instant — toIso8601String()
     // + split('.') would drop the 'Z' and the API answers HTTP 400.
     final time =
@@ -42,7 +49,9 @@ class TransitService {
       '?fromPlace=${fromLat.toStringAsFixed(6)},${fromLon.toStringAsFixed(6)}'
       '&toPlace=${toLat.toStringAsFixed(6)},${toLon.toStringAsFixed(6)}'
       '&time=${Uri.encodeComponent(time)}'
-      '&minItineraries=$count',
+      '&minItineraries=$count'
+      '&maxDirectTime=3600'
+      '${when.arrive ? '&arriveBy=true' : ''}',
     );
     final res = await _client.get(url, headers: _ua).timeout(
           const Duration(seconds: 25),
@@ -50,8 +59,19 @@ class TransitService {
     if (res.statusCode != 200) {
       throw Exception('Transitus HTTP ${res.statusCode}');
     }
-    final doc = jsonDecode(res.body) as Map<String, dynamic>;
-    final raw = (doc['itineraries'] as List?) ?? const [];
+    final out = readTrips(
+        jsonDecode(res.body) as Map<String, dynamic>, toLabel, when);
+    if (out.isEmpty) throw const NoTrips();
+    return out.take(count).toList();
+  }
+
+  List<TransitItinerary> readTrips(
+      Map<String, dynamic> doc, String toLabel, TransitWhen when) {
+    final raw = [
+      ...(doc['itineraries'] as List?) ?? const [],
+      // Close by, walking beats every bus and comes in a list of its own.
+      ...(doc['direct'] as List?) ?? const [],
+    ];
     final out = <TransitItinerary>[];
     for (final it in raw) {
       try {
@@ -61,11 +81,7 @@ class TransitService {
         // One malformed itinerary must not kill the whole list.
       }
     }
-    if (out.isEmpty) {
-      throw Exception('no itineraries');
-    }
-    out.sort((a, b) => a.arrive.compareTo(b.arrive));
-    return out.take(count).toList();
+    return sortTrips(out, TransitSort.fast, when);
   }
 
   TransitItinerary? _itinerary(Map<String, dynamic> it, String toLabel) {
