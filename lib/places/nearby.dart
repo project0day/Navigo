@@ -5,11 +5,13 @@ import '../core/app_state.dart';
 import '../core/geo_math.dart';
 import '../route/overpass.dart';
 import 'place_text.dart';
+import 'station_facts.dart';
 
 /// Category key and the OSM filter behind it.
 const Map<String, String> kNearby = {
   'fuel': '["amenity"="fuel"]',
   'parking': '["amenity"="parking"]["access"!~"private|no|permit"]',
+  'toilets': '["amenity"="toilets"]["access"!~"private|no|customers"]',
   'supermarket': '["shop"="supermarket"]',
   'cafe': '["amenity"="cafe"]',
   'restaurant': '["amenity"~"^(restaurant|fast_food)\$"]',
@@ -41,7 +43,20 @@ class Nearby {
     return found;
   }
 
-  static List<LuxPlace> parse(Map body, String key, double lat, double lon) {
+  /// Everything of one kind within [metres], for its names.
+  Future<List<LuxPlace>?> all(
+      String key, double lat, double lon, int metres) async {
+    final body = await _api.query(
+      '[out:json][timeout:20];nwr${kNearby[key]}'
+      '(around:$metres,${lat.toStringAsFixed(4)},${lon.toStringAsFixed(4)});'
+      'out tags center 400;',
+      minGap: const Duration(seconds: 1),
+    );
+    return body is Map ? parse(body, key, lat, lon, max: 400) : null;
+  }
+
+  static List<LuxPlace> parse(Map body, String key, double lat, double lon,
+      {int max = 30}) {
     final out = <LuxPlace>[];
     for (final e in (body['elements'] as List? ?? const []).cast<Map>()) {
       final at = e['center'] as Map? ?? e;
@@ -54,7 +69,12 @@ class Nearby {
       final name = tags['name'] ?? tags['brand'] ?? tags['operator'];
       out.add(LuxPlace(
         name: name is String && name.isNotEmpty ? name : pt(key),
-        subtitle: street,
+        subtitle: [
+          ...stationFacts(key, {
+            for (final t in tags.entries) '${t.key}': '${t.value}',
+          }),
+          if (street.isNotEmpty) street,
+        ].join(' · '),
         lat: a,
         lon: b,
         category: key,
@@ -62,6 +82,6 @@ class Nearby {
       ));
     }
     out.sort((a, b) => a.distanceKm!.compareTo(b.distanceKm!));
-    return out.take(30).toList();
+    return out.take(max).toList();
   }
 }

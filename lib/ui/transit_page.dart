@@ -6,10 +6,12 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/desk.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../places/place_text.dart';
 import '../route/nav_phrases.dart';
+import '../route/nav_notifications.dart';
 import '../route/transit_model.dart';
 import 'page_parts.dart';
 import 'place_parts.dart';
@@ -63,6 +65,18 @@ class TransitPreviewCard extends StatelessWidget {
 
   void _steps(BuildContext context) =>
       openLuxPage(context, TransitStepsPage(onStart: _soon ? onStart : null));
+
+  Future<void> _remind(TransitItinerary plan, bool on) async {
+    if (on) {
+      await Desk.forget();
+      return state.setRemind('');
+    }
+    final to = state.destination;
+    if (to == null) return;
+    await NavNotifications.askNotify();
+    await Desk.remind(plan, to);
+    await state.setRemind(Desk.keyOf(plan));
+  }
 
   bool get _soon => canStart && isSoon(state.transitPlan);
 
@@ -150,6 +164,26 @@ class TransitPreviewCard extends StatelessWidget {
             ArrivalNote(
                 hours: state.destHours, arrival: plan.arrive.toLocal()),
           if (state.routeStops.isNotEmpty) PreviewNote(pt('stopsCar')),
+          if (state.transitPlan case final plan? when Desk.canRemind(plan))
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: () {
+                final on = state.remindKey == Desk.keyOf(plan);
+                final at = plan.depart
+                    .toLocal()
+                    .subtract(const Duration(minutes: Desk.lead));
+                return SizedBox(
+                  height: 40,
+                  child: LuxChoice(
+                    icon: Symbols.notifications_active_rounded,
+                    label: pt(on ? 'remindOn' : 'remind',
+                        {'t': '${_two(at.hour)}:${_two(at.minute)}'}),
+                    active: on,
+                    onTap: () => _remind(plan, on),
+                  ),
+                );
+              }(),
+            ),
           if (!_soon)
             PrimaryButton(
               label: S.of('trSteps'),

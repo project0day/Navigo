@@ -2,15 +2,18 @@ library;
 
 import 'dart:async';
 
+import 'fuel_parts.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
+import '../core/geo_math.dart';
 import '../core/lux_theme.dart';
 import '../core/place_icons.dart';
 import '../core/strings.dart';
 import '../places/geocoding.dart';
+import '../places/fuel.dart';
 import '../places/nearby.dart';
 import '../places/pin_names.dart';
 import '../places/place_text.dart';
@@ -24,7 +27,9 @@ Future<LuxPlace?> openPlaceSearch(BuildContext context,
         String query = '',
         String? hint,
         bool withDevice = false,
-        ValueChanged<PastTrip>? onTrip}) =>
+        ValueChanged<PastTrip>? onTrip,
+        String? kind,
+        LuxPlace? around}) =>
     Navigator.of(context).push<LuxPlace>(
       MaterialPageRoute(
         fullscreenDialog: true,
@@ -34,6 +39,8 @@ Future<LuxPlace?> openPlaceSearch(BuildContext context,
           hint: hint,
           withDevice: withDevice,
           onTrip: onTrip,
+          kind: kind,
+          around: around,
         ),
       ),
     );
@@ -46,7 +53,13 @@ class PlaceSearchPage extends StatefulWidget {
     this.hint,
     this.withDevice = false,
     this.onTrip,
+    this.kind,
+    this.around,
   });
+
+  /// Opens on places of this kind near [around].
+  final String? kind;
+  final LuxPlace? around;
 
   /// Lists the past trips; the page closes when one is chosen.
   final ValueChanged<PastTrip>? onTrip;
@@ -87,7 +100,9 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       if (!mounted) return;
       unawaited(PinNames.resolve(context.read<AppState>(), _geo));
       _askTimes();
-      if (widget.query.isEmpty) {
+      if (widget.kind != null) {
+        _showKind(widget.kind!);
+      } else if (widget.query.isEmpty) {
         _focus.requestFocus();
       } else {
         _searchRemote(widget.query.trim(), submitted: true);
@@ -120,7 +135,11 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   }
 
   /// My position decides the ranking — a fix first, the visible map second.
-  LuxCam? _anchor(AppState state) => state.lastGps ?? widget.camera;
+  LuxCam? _anchor(AppState state) {
+    final a = widget.around;
+    if (a != null) return LuxCam(lat: a.lat, lon: a.lon, zoom: 15);
+    return state.lastGps ?? widget.camera;
+  }
 
   void _onChanged(String q) {
     _timer?.cancel();
@@ -145,6 +164,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     final token = ++_token;
     setState(() {
       _kind = key;
+      _stations = const [];
       _remote = [];
       _busy = true;
     });
@@ -155,6 +175,10 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       if (!mounted || token != _token) return;
       if (town != null) at = LuxCam(lat: town.lat, lon: town.lon, zoom: 13);
     }
+    if (key == 'fuel' && at != null) {
+      if (await _showFuel(at.lat, at.lon, token)) return;
+      if (!mounted || token != _token) return;
+    }
     final res =
         at == null ? null : await _nearby.find(key, at.lat, at.lon);
     if (!mounted || token != _token) return;
@@ -162,6 +186,71 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       _remote = res ?? [];
       _busy = false;
     });
+  }
+
+  List<FuelStation> _stations = const [];
+  bool _cheap = false;
+
+  /// Stations with their prices. False where the feed has none.
+  Future<bool> _showFuel(double lat, double lon, int token) async {
+    var all = await FuelPrices.I.near(lat, lon) ?? const <FuelStation>[];
+    if (all.length < 6 && FuelPrices.covers(lat, lon)) {
+      all = await FuelPrices.I.near(lat, lon, km: 30) ?? all;
+    }
+    if (!mounted || token != _token) return true;
+    if (all.isEmpty) return false;
+    List<LuxPlace> rows(List<LuxPlace> named) => [
+          for (final s in all)
+            LuxPlace(
+              name: _brandAt(named, s) ?? pt('fuel'),
+              subtitle: s.address,
+              lat: s.lat,
+              lon: s.lon,
+              category: 'fuel',
+              distanceKm: distanceM(lat, lon, s.lat, s.lon) / 1000,
+            ),
+        ];
+    setState(() {
+      _stations = all;
+      _remote = rows(const []);
+      _busy = false;
+    });
+    // The feed has no brands, the map does.
+    final named = await _nearby.all('fuel', lat, lon,
+        (distanceM(lat, lon, all.last.lat, all.last.lon) + 200).ceil());
+    if (!mounted || token != _token || named == null) return true;
+    setState(() => _remote = rows(named));
+    return true;
+  }
+
+  static String? _brandAt(List<LuxPlace> named, FuelStation s) {
+    String? best;
+    var bestD = 150.0;
+    for (final p in named) {
+      final d = distanceM(s.lat, s.lon, p.lat, p.lon);
+      if (d < bestD && p.name != pt('fuel')) {
+        best = p.name;
+        bestD = d;
+      }
+    }
+    return best;
+  }
+
+  double? _priceOf(LuxPlace p, String fuel) =>
+      FuelPrices.closest(_stations, p.lat, p.lon)?.prices[fuel]?.eur;
+
+  /// Only stations that sell the fuel, in the chosen order.
+  List<LuxPlace> _fuelRows(String fuel) {
+    final out = [
+      for (final p in _remote) if (_priceOf(p, fuel) != null) p,
+    ];
+    if (_cheap) {
+      out.sort((a, b) {
+        final c = _priceOf(a, fuel)!.compareTo(_priceOf(b, fuel)!);
+        return c != 0 ? c : a.distanceKm!.compareTo(b.distanceKm!);
+      });
+    }
+    return out;
   }
 
   Future<void> _searchRemote(String q, {bool submitted = false}) async {
@@ -238,7 +327,8 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     final q = _ctrl.text.trim();
     final searching = q.length >= 2;
     final local = _kind == null ? _local(state, q) : const <LuxPlace>[];
-    final remote = _remote
+    final priced = _kind == 'fuel' && _stations.isNotEmpty;
+    final remote = (priced ? _fuelRows(state.fuel) : _remote)
         .where((p) => !local.any((l) => l.lat == p.lat && l.lon == p.lon))
         .toList();
     final kind = searching && _kind == null ? kindIn(q) : null;
@@ -294,6 +384,12 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
             ),
             if (!searching || _kind != null)
               _KindChips(selected: _kind, onTap: _showKind),
+            if (priced)
+              FuelBar(
+                state: state,
+                cheap: _cheap,
+                onCheap: (v) => setState(() => _cheap = v),
+              ),
             Expanded(
               child: nothing
                   ? _EmptyState(query: q)
@@ -356,6 +452,25 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
           color: t.primary,
           title: S.of('myLocation'),
           onTap: () => _pick(devicePlace(state)),
+        ),
+      if (state.car case final car?)
+        _line(
+          icon: Symbols.directions_car_rounded,
+          color: const Color(0xFF2F7DE1),
+          title: pt('myCar'),
+          sub: car.subtitle,
+          onTap: () => _pick(car),
+          trailing: state.lastGps == null
+              ? null
+              : Text(
+                  state.formatDistance(distanceM(state.lastGps!.lat,
+                      state.lastGps!.lon, car.lat, car.lon)),
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: t.textMuted,
+                  ),
+                ),
         ),
     ];
     final trips = widget.onTrip == null ? const <PastTrip>[] : state.trips;
@@ -544,13 +659,34 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
         : p.distanceKm != null
             ? _distance(p.distanceKm!)
             : null;
+    final price = _kind == 'fuel' && !saved
+        ? _priceOf(p, context.read<AppState>().fuel)
+        : null;
     return _line(
       icon: icon,
       color: color,
       title: title,
-      sub: sub,
+      sub: price != null && addr.isNotEmpty ? addr : sub,
       onTap: () => _pick(p),
-      trailing: right == null
+      trailing: price != null
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  FuelStation.text(price),
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w800,
+                    color: t.primary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (right != null)
+                  Text(right,
+                      style: TextStyle(fontSize: 12.5, color: t.textMuted)),
+              ],
+            )
+          : right == null
           ? null
           : Text(
               right,

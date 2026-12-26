@@ -8,6 +8,8 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../core/strings.dart';
 import '../places/place_text.dart';
+import '../route/route_service.dart' show RouteKind;
+import 'climb_view.dart';
 import '../route/transit_model.dart';
 import 'page_parts.dart';
 import 'place_parts.dart';
@@ -235,9 +237,13 @@ class RoutePreviewCard extends StatelessWidget {
     this.onPickAlt,
     required this.onEdit,
     required this.onSteps,
+    this.onParking,
   });
 
   final VoidCallback onEdit, onSteps;
+
+  /// Lists car parks around the destination.
+  final VoidCallback? onParking;
 
   final AppState state;
   final VoidCallback onStart;
@@ -333,11 +339,49 @@ class RoutePreviewCard extends StatelessWidget {
           if (state.mode == TravelMode.car) ...[
             const SizedBox(height: 10),
             _AvoidRow(state: state, onChanged: () => onModeChanged(state.mode)),
+            if (onParking != null) ...[
+              const SizedBox(height: 8),
+              Material(
+                color: t.surfaceAlt,
+                borderRadius: BorderRadius.circular(12),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: onParking,
+                  child: Padding(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                    child: Row(
+                      children: [
+                        Icon(Symbols.local_parking_rounded,
+                            size: 19, color: t.primary),
+                        const SizedBox(width: 9),
+                        Expanded(
+                          child: Text(
+                            pt('parkNear'),
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              color: t.onBackground,
+                            ),
+                          ),
+                        ),
+                        Icon(Symbols.chevron_right_rounded,
+                            size: 20, color: t.textMuted),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
+
+          if (state.mode != TravelMode.car && state.routeLine.length > 1)
+            ClimbView(state: state, line: state.routeLine),
 
           if (state.routeAlts.length > 1) ...[
             const SizedBox(height: 10),
             Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 for (var i = 0; i < state.routeAlts.length && i < 3; i++) ...[
                   if (i > 0) const SizedBox(width: 8),
@@ -482,11 +526,16 @@ class _AltChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
     final state = context.read<AppState>();
-    final label = alt.label == 'short'
-        ? S.of('altShortest')
-        : alt.label == 'tollFree'
-            ? S.of('altTollFree')
-            : S.of('altFastest');
+    final label = switch (alt.kind) {
+      RouteKind.fast => S.of('altFastest'),
+      RouteKind.free => S.of('altTollFree'),
+      RouteKind.freeShort || RouteKind.short => S.of('altShortest'),
+      RouteKind.lessToll => pt('lessToll'),
+      RouteKind.flat => pt('flatWay'),
+      RouteKind.other => pt('otherWay'),
+    };
+    final paid = alt.tollM >= 300 || alt.hasToll;
+    final free = !paid && state.routeAlts.any((a) => a.tollM >= 300);
     return Material(
       color: selected ? t.primary.withValues(alpha: 0.14) : t.surfaceAlt,
       borderRadius: BorderRadius.circular(14),
@@ -507,6 +556,17 @@ class _AltChip extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: selected ? t.primary : t.textMuted,
+                ),
+              ),
+              const SizedBox(height: 1),
+              Text(
                 state.formatDuration(alt.seconds),
                 maxLines: 1,
                 style: TextStyle(
@@ -517,11 +577,26 @@ class _AltChip extends StatelessWidget {
               ),
               const SizedBox(height: 1),
               Text(
-                '$label · ${state.formatDistance(alt.meters)}',
+                state.formatDistance(alt.meters),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                style: TextStyle(fontSize: 12, color: t.textMuted),
               ),
+              if (paid || free) ...[
+                const SizedBox(height: 3),
+                Text(
+                  paid
+                      ? pt('tollKm', {'d': state.formatDistance(alt.tollM)})
+                      : pt('tollNone'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: paid ? const Color(0xFFE07B00) : t.primary,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -798,6 +873,26 @@ class ArrivalSummaryCard extends StatelessWidget {
               ),
             ],
           ),
+          if (state.mode == TravelMode.car && state.car != null) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Icon(Symbols.directions_car_rounded,
+                    size: 19, fill: 1, color: t.primary),
+                const SizedBox(width: 9),
+                Expanded(
+                  child: Text(
+                    pt('carKept'),
+                    style: TextStyle(fontSize: 13.5, color: t.onBackground),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => state.setCar(null),
+                  child: Text(S.of('cancel')),
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
           Row(
             children: [

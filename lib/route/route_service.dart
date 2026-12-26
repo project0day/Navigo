@@ -11,7 +11,10 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 import '../core/app_state.dart';
+import 'elevation.dart';
 import 'offline_router.dart';
+import 'route_choice.dart';
+import 'route_track.dart';
 
 /// One lane before a maneuver.
 class Lane {
@@ -56,6 +59,9 @@ class RouteStep {
   }
 }
 
+/// What a car route is offered as.
+enum RouteKind { fast, free, freeShort, lessToll, short, flat, other }
+
 class LuxRoute {
   const LuxRoute({
     required this.line,
@@ -63,6 +69,8 @@ class LuxRoute {
     required this.seconds,
     required this.steps,
     this.hasToll = false,
+    this.tollM = 0,
+    this.kind = RouteKind.fast,
     this.hasHighway = false,
     this.hasFerry = false,
     this.missedAvoid = false,
@@ -80,6 +88,26 @@ class LuxRoute {
 
   /// Computed on the device: no street names, no lanes.
   final bool offline;
+
+  /// Metres on toll roads.
+  final double tollM;
+  final RouteKind kind;
+
+  LuxRoute as(RouteKind kind) => _copy(kind: kind);
+
+  LuxRoute _copy({RouteKind? kind, bool? missedAvoid}) => LuxRoute(
+        line: line,
+        meters: meters,
+        seconds: seconds,
+        steps: steps,
+        hasToll: hasToll,
+        tollM: tollM,
+        kind: kind ?? this.kind,
+        hasHighway: hasHighway,
+        hasFerry: hasFerry,
+        missedAvoid: missedAvoid ?? this.missedAvoid,
+        offline: offline,
+      );
 }
 
 /// Roads to stay away from, car only.
@@ -88,12 +116,28 @@ class RouteOptions {
     this.avoidTolls = false,
     this.avoidMotorways = false,
     this.avoidFerries = false,
+    this.shorter = false,
+    this.flatter = false,
   });
   final bool avoidTolls;
   final bool avoidMotorways;
   final bool avoidFerries;
 
-  bool get any => avoidTolls || avoidMotorways || avoidFerries;
+  /// Weighs the distance, not only the time.
+  final bool shorter;
+
+  /// Goes around hills by bike and on foot.
+  final bool flatter;
+
+  bool get any =>
+      avoidTolls || avoidMotorways || avoidFerries || shorter || flatter;
+
+  RouteOptions but({bool? avoidTolls, bool? shorter}) => RouteOptions(
+        avoidTolls: avoidTolls ?? this.avoidTolls,
+        avoidMotorways: avoidMotorways,
+        avoidFerries: avoidFerries,
+        shorter: shorter ?? this.shorter,
+      );
 }
 
 List<String> _osrmBases(TravelMode mode) => switch (mode) {
@@ -180,31 +224,33 @@ class RouteService {
           alternatives: alternatives,
           heading: h,
         );
-    Future<List<LuxRoute>> valhalla(double? h) => _fetchValhalla(
+    Future<List<LuxRoute>> valhalla(double? h, [RouteOptions? o]) =>
+        _fetchValhalla(
           mode: mode,
           fromLat: fromLat,
           fromLon: fromLon,
           toLat: toLat,
           toLon: toLon,
           via: via,
-          options: options,
+          options: o ?? options,
           alternatives: alternatives,
           heading: h,
         );
 
+    if (mode == TravelMode.car && alternatives) {
+      final list = await _carChoice(options, osrm, valhalla);
+      if (list.isNotEmpty) return list;
+    }
     if (mode == TravelMode.car && options.any) {
       try {
-        return _sortAndDedup(await valhalla(heading));
+        return [
+          for (final r in _sortAndDedup(await valhalla(heading)))
+            options.avoidTolls && !isTollFree(r) ? r._copy(missedAvoid: true) : r,
+        ];
       } catch (_) {
         return [
           for (final r in _sortAndDedup(await osrm(null)))
-            LuxRoute(
-              line: r.line,
-              meters: r.meters,
-              seconds: r.seconds,
-              steps: r.steps,
-              missedAvoid: true,
-            ),
+            r._copy(missedAvoid: true),
         ];
       }
     }
@@ -213,6 +259,139 @@ class RouteService {
       () => valhalla(null),
       const Duration(milliseconds: 3500),
     ));
+  }
+
+  /// Every variant on one engine, so that times and tolls can be compared.
+  /// Empty when it does not answer.
+  Future<List<LuxRoute>> _carChoice(
+    RouteOptions options,
+    Future<List<LuxRoute>> Function(double?) osrm,
+    Future<List<LuxRoute>> Function(double?, [RouteOptions?]) valhalla,
+  ) async {
+    Future<List<LuxRoute>> quiet(Future<List<LuxRoute>> f, int seconds) => f
+        .timeout(Duration(seconds: seconds))
+        .then<List<LuxRoute>>((r) => r, onError: (_) => const <LuxRoute>[]);
+    final free = options.but(avoidTolls: true);
+    final asked = [
+      if (!options.avoidTolls) quiet(valhalla(null, options), 7),
+      quiet(valhalla(null, free), 7),
+      quiet(valhalla(null, free.but(shorter: true)), 7),
+    ];
+    final plain = options.any ? null : quiet(osrm(null), 7);
+    final got = await Future.wait(asked);
+    if (got.first.isEmpty) return const [];
+    final list = chooseCarRoutes([for (final l in got) ...l],
+        freeOnly: options.avoidTolls);
+    if (list.isEmpty) return const [];
+    final twin = plain == null
+        ? null
+        : (await plain).where((r) => sameRoad(r, list.first)).firstOrNull;
+    return [
+      if (twin == null)
+        list.first._copy(
+            missedAvoid: options.avoidTolls && !isTollFree(list.first))
+      else
+        _dressed(twin, list.first),
+      ...list.skip(1),
+    ];
+  }
+
+  /// The better described [plain] route with the time and tolls of [r].
+  static LuxRoute _dressed(LuxRoute plain, LuxRoute r) {
+    final k = plain.seconds <= 0 ? 1.0 : r.seconds / plain.seconds;
+    return LuxRoute(
+      line: plain.line,
+      meters: plain.meters,
+      seconds: r.seconds,
+      steps: [
+        for (final s in plain.steps)
+          RouteStep(
+            name: s.name,
+            maneuver: s.maneuver,
+            meters: s.meters,
+            seconds: s.seconds * k,
+            lat: s.lat,
+            lon: s.lon,
+            ref: s.ref,
+            toward: s.toward,
+            exit: s.exit,
+            lanes: s.lanes,
+          ),
+      ],
+      hasToll: r.hasToll,
+      tollM: r.tollM,
+      kind: r.kind,
+      hasHighway: r.hasHighway,
+      hasFerry: r.hasFerry,
+    );
+  }
+
+  /// True when both run over the same roads.
+  static bool sameRoad(LuxRoute a, LuxRoute b) {
+    if ((a.meters - b.meters).abs() > math.max(60, b.meters * 0.01)) {
+      return false;
+    }
+    final x = RouteTrack(a.line), y = RouteTrack(b.line);
+    const n = 60;
+    var off = 0;
+    for (var i = 0; i <= n; i++) {
+      final s = x.length * i / n;
+      final p = x.pointAt(s);
+      final at = y.length * i / n, room = 400 + y.length * 0.02;
+      final m = y.match(p[0], p[1],
+          from: at - room, to: at + room, maxOffset: 30);
+      if (m == null) off++;
+    }
+    return off <= 1;
+  }
+
+  /// Seconds each stop adds to the trip. A stop is given by the metre of the
+  /// route next to it and its place. Null when there is no answer.
+  Future<List<double?>?> detours(TravelMode mode, RouteTrack track, double from,
+      List<(double, double, double)> stops) async {
+    final span = switch (mode) {
+      TravelMode.car => 9000.0,
+      TravelMode.bike => 2000.0,
+      _ => 700.0,
+    };
+    final pts = <String>[];
+    for (final (s, lat, lon) in stops) {
+      final a = track.pointAt(math.max(from, s - span));
+      final b = track.pointAt(math.min(track.length, s + span));
+      for (final p in [a, [lat, lon], b]) {
+        pts.add('${p[1].toStringAsFixed(6)},${p[0].toStringAsFixed(6)}');
+      }
+    }
+    for (final base in _osrmBases(mode)) {
+      try {
+        final res = await _client
+            .get(
+              Uri.parse('$base/table/v1/driving/${pts.join(';')}'
+                  '?annotations=duration'),
+              headers: {'User-Agent': 'Navigo/3.0 (Android)'},
+            )
+            .timeout(const Duration(seconds: 8));
+        if (res.statusCode != 200) continue;
+        return readDetours(jsonDecode(res.body) as Map, stops.length);
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  static List<double?> readDetours(Map body, int count) {
+    final d = body['durations'] as List;
+    double? at(int a, int b) => ((d[a] as List)[b] as num?)?.toDouble();
+    return [
+      for (var i = 0; i < count; i++)
+        () {
+          final there = at(3 * i, 3 * i + 1);
+          final on = at(3 * i + 1, 3 * i + 2);
+          final plain = at(3 * i, 3 * i + 2);
+          return there == null || on == null || plain == null
+              ? null
+              : math.max(0.0, there + on - plain);
+        }(),
+    ];
   }
 
   /// Runs [backup] when [first] fails or is slow; the first answer wins.
@@ -246,6 +425,39 @@ class RouteService {
       second();
     });
     return done.future;
+  }
+
+  /// Adds a way around the hills when there are hills to avoid.
+  Future<List<LuxRoute>> withFlat(
+      List<LuxRoute> list, TravelMode mode, List<LuxPlace> via) async {
+    if (list.isEmpty || list.first.offline) return list;
+    try {
+      final best = list.first;
+      final (climb, flats) = await (
+        Elevation.I.of(best.line),
+        _fetchValhalla(
+          mode: mode,
+          fromLat: best.line.first[0],
+          fromLon: best.line.first[1],
+          toLat: best.line.last[0],
+          toLon: best.line.last[1],
+          via: via,
+          options: const RouteOptions(flatter: true),
+          alternatives: false,
+        ),
+      ).wait.timeout(const Duration(seconds: 5));
+      final flat = flats.first;
+      if (climb == null || climb.up < 35 || flat.seconds > best.seconds * 1.6) {
+        return list;
+      }
+      final low = await Elevation.I
+          .of(flat.line)
+          .timeout(const Duration(seconds: 4));
+      if (low == null || low.up > climb.up * 0.7) return list;
+      return [...list.take(2), flat.as(RouteKind.flat)];
+    } catch (_) {
+      return list;
+    }
   }
 
   /// The single best route.
@@ -482,7 +694,8 @@ class RouteService {
     final costingOptions = <String, dynamic>{};
     if (mode == TravelMode.car) {
       costingOptions['auto'] = {
-        if (options.avoidTolls) 'use_tolls': 0,
+        if (options.avoidTolls) ...{'use_tolls': 0, 'exclude_tolls': true},
+        if (options.shorter) 'use_distance': 0.6,
         if (options.avoidMotorways) 'use_highways': 0.3,
         if (options.avoidFerries) 'use_ferries': 0,
       };
@@ -500,11 +713,16 @@ class RouteService {
         {'lat': toLat, 'lon': toLon, 'type': 'break'},
       ],
       'costing': _valhallaCosting(mode),
-      if (costingOptions.isNotEmpty) 'costing_options': costingOptions,
+      if (options.flatter && mode != TravelMode.car)
+        'costing_options': {
+          _valhallaCosting(mode): {'use_hills': 0},
+        }
+      else if (costingOptions.isNotEmpty) 'costing_options': costingOptions,
       'directions_type': 'detailed',
-      'alternatives': alternatives && via.isEmpty ? 2 : 0,
+      'turn_lanes': true,
+      'alternates': alternatives && via.isEmpty ? 2 : 0,
     });
-    final res = await _client
+    var res = await _client
         .post(
           Uri.parse(kValhallaUrl),
           headers: {
@@ -514,6 +732,19 @@ class RouteService {
           body: payload,
         )
         .timeout(const Duration(seconds: 12));
+    // Not a way without tolls at all: as few as possible then.
+    if (res.statusCode == 400 && options.avoidTolls) {
+      res = await _client
+          .post(
+            Uri.parse(kValhallaUrl),
+            headers: {
+              'Content-Type': 'application/json',
+              'User-Agent': 'Navigo/3.0 (Android)',
+            },
+            body: payload.replaceFirst(',"exclude_tolls":true', ''),
+          )
+          .timeout(const Duration(seconds: 12));
+    }
     if (res.statusCode != 200) {
       throw Exception('Valhalla HTTP ${res.statusCode}');
     }
@@ -555,6 +786,7 @@ class RouteService {
 
     // 2) Flatten maneuvers into the app's step model.
     final steps = <RouteStep>[];
+    var tollM = 0.0;
     for (final legRaw in legs) {
       final leg = legRaw as Map<String, dynamic>;
       final shape = decodePolyline6(leg['shape'] as String);
@@ -563,13 +795,20 @@ class RouteService {
         final idx = (m['begin_shape_index'] as num?)?.toInt() ?? 0;
         final lat = idx < shape.length ? shape[idx][0] : line.first[0];
         final lon = idx < shape.length ? shape[idx][1] : line.first[1];
-        final names = (m['street_names'] as List?)?.cast<String>() ?? const [];
+        if (m['toll'] == true) {
+          tollM += ((m['length'] as num?)?.toDouble() ?? 0) * 1000;
+        }
+        final all = (m['street_names'] as List?)?.cast<String>() ?? const [];
+        final refs = all.where(_isRef).toList();
+        final names = all.where((n) => !_isRef(n)).toList();
         steps.add(
           RouteStep(
             name: names.isNotEmpty ? names.first : '',
+            ref: refs.isNotEmpty ? refs.first : '',
             maneuver: _valhallaKey(m),
             toward: _valhallaSign(m, 'exit_toward_elements'),
             exit: _valhallaSign(m, 'exit_number_elements'),
+            lanes: _valhallaLanes(m['lanes']),
             meters: ((m['length'] as num?)?.toDouble() ?? 0) * 1000,
             seconds: ((m['time'] as num?)?.toDouble() ?? 0),
             lat: lat,
@@ -611,11 +850,39 @@ class RouteService {
           ? (summary['time'] as num?)?.toDouble() ?? meters / 12.5
           : seconds,
       steps: steps,
+      tollM: tollM,
       hasToll: summary['has_toll'] == true,
       hasHighway: summary['has_highway'] == true,
       hasFerry: summary['has_ferry'] == true,
     );
   }
+
+  static final _refLike = RegExp(r'^[A-ZА-Я]{1,3}[ -]?\d{1,4}[A-Za-z]?$');
+  static bool _isRef(String s) => _refLike.hasMatch(s);
+
+  static const _laneDirs = {
+    2: 'straight',
+    4: 'sharp left',
+    8: 'left',
+    16: 'slight left',
+    32: 'slight right',
+    64: 'right',
+    128: 'sharp right',
+    256: 'uturn',
+  };
+
+  static List<Lane> _valhallaLanes(Object? raw) => [
+        if (raw is List)
+          for (final l in raw.whereType<Map>())
+            Lane(
+              [
+                for (final d in _laneDirs.entries)
+                  if (((l['directions'] as num? ?? 0).toInt() & d.key) != 0)
+                    d.value,
+              ],
+              l['active'] != null || l['valid'] != null,
+            ),
+      ];
 
   static String _valhallaSign(Map<String, dynamic> m, String key) {
     final list = (m['sign'] as Map?)?[key];

@@ -4,8 +4,6 @@ library;
 
 import 'dart:convert';
 
-import 'package:http/http.dart' as http;
-
 import '../core/app_state.dart';
 import '../core/strings.dart';
 import 'carto/carto_style.dart';
@@ -20,7 +18,6 @@ class StylePack {
     required this.styleString,
     this.poiLayerIds = const [],
     this.vector = false,
-    this.fallback = false,
   });
 
   /// URL of a hosted style, or an inline JSON document (starts with '{').
@@ -31,9 +28,6 @@ class StylePack {
 
   /// Vector style: POI tap and the buildings toggle are meaningful.
   final bool vector;
-
-  /// Simplified raster mode (after a failed primary load).
-  final bool fallback;
 }
 
 StylePack packFor(MapStyle type) {
@@ -49,9 +43,6 @@ StylePack packFor(MapStyle type) {
     vector: true,
   );
 }
-
-StylePack get fallbackPack =>
-    StylePack(styleString: _fallbackDoc(), fallback: true);
 
 /// The image-id namespace of one basemap's chips («a-food» -> «a-food~dark»).
 ///
@@ -80,45 +71,3 @@ dynamic _tagIconRef(dynamic v, String tag) {
   return v;
 }
 
-/// Pre-flight probe of a hosted URL; inline documents always pass.
-Future<bool> probeStyle(
-  String styleString, {
-  Duration timeout = const Duration(seconds: 6),
-}) async {
-  if (styleString.startsWith('{')) return true;
-  try {
-    final res = await http
-        .get(Uri.parse(styleString))
-        .timeout(timeout, onTimeout: () => http.Response('', 408));
-    return res.statusCode == 200 && res.bodyBytes.isNotEmpty;
-  } catch (_) {
-    return false;
-  }
-}
-
-String _fallbackDoc() => jsonEncode({
-  'version': 8,
-  'name': 'Navigo Simple',
-  'sources': {
-    'osm': {
-      'type': 'raster',
-      'tiles': ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-      'tileSize': 256,
-      'maxzoom': 19,
-      'attribution': '© OpenStreetMap contributors',
-    },
-  },
-  'layers': [
-    {
-      'id': 'bg',
-      'type': 'background',
-      'paint': {'background-color': '#f4f1ec'},
-    },
-    {
-      'id': 'osm-raster',
-      'type': 'raster',
-      'source': 'osm',
-      'paint': {'raster-opacity': 1},
-    },
-  ],
-});

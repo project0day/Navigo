@@ -22,10 +22,16 @@ import '../places/pin_names.dart';
 import '../places/place_text.dart';
 import '../places/street_photos.dart';
 import '../places/place_hours.dart';
+import '../places/fuel.dart';
+import '../places/opinions.dart';
 import '../places/place_media.dart';
+import '../places/site_picture.dart';
+import '../places/station_facts.dart';
 import '../places/wiki.dart';
 import '../route/nav_notifications.dart';
+import 'fuel_parts.dart';
 import 'go_buttons.dart';
+import 'opinion_parts.dart';
 import 'place_editor.dart';
 import 'place_parts.dart';
 import 'street_view.dart';
@@ -384,6 +390,21 @@ class _PlaceSheetState extends State<PlaceSheet> {
         widget.place.kind == 'poi' || widget.place.kind == 'place';
     final tappedName = guarded ? widget.place.name : '';
 
+    if (st.onlineInfoOn && _kindKey == 'fuel') {
+      FuelPrices.I.at(widget.place.lat, widget.place.lon).then((s) {
+        if (mounted && s != null) setState(() => _fuel = s);
+      });
+    }
+    if (st.onlineInfoOn && _reviewed) {
+      OpinionService()
+          .of(widget.place.lat, widget.place.lon, widget.place.name, _kindKey)
+          .then((o) {
+        if (!mounted || o.isEmpty) return;
+        _log('opinions ${o.reviews.length}');
+        setState(() => _opinions = o);
+        _queuePhotos([for (final r in o.reviews) ...r.photos], rank: 2);
+      });
+    }
     if (_awaiting) {
       _patience = Timer(const Duration(seconds: 4), _stopWaiting);
     }
@@ -445,6 +466,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
             }
           }
         });
+        if (!byName) unawaited(_askSite(det));
         if (byName) {
           _askByName(tappedName, st.locale.languageCode);
         }
@@ -497,6 +519,35 @@ class _PlaceSheetState extends State<PlaceSheet> {
   }
 
   OpeningHours? _hours;
+  FuelStation? _fuel;
+  Opinions? _opinions;
+
+  static const _tables = {
+    'restaurant', 'fast_food', 'cafe', 'bar', 'bakery', 'ice_cream', 'hotel',
+    'museum', 'castle', 'attraction', 'theatre',
+  };
+
+  /// Kinds of places people write about.
+  bool get _reviewed =>
+      !_isGenericName(widget.place.name) &&
+      (_tables.contains(_kindKey) ||
+          const {
+            'shop', 'supermarket', 'mall', 'cinema', 'pharmacy', 'doctors',
+            'dentist', 'sport', 'park', 'veterinary',
+          }.contains(_kindKey));
+
+  Future<void> _askSite(PlaceDetails d) async {
+    final site = d.website;
+    if (site == null || !_reviewed) return;
+    final u = await SitePicture().of(site);
+    if (u != null && mounted) _queuePhotos([u], rank: 1);
+  }
+
+  String get _kindKey {
+    final p = widget.place;
+    final c = p.kind == 'poi' ? p.subtitle : p.category;
+    return c == null || c.isEmpty ? '' : categoryKey(c);
+  }
 
   Future<void> _askByName(String name, String locale) async {
     final p = widget.place;
@@ -504,6 +555,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
         await PlaceMedia().byName(p.lat, p.lon, name, locale: locale);
     if (!mounted || d == null) return;
     _log('by name');
+    unawaited(_askSite(d));
     setState(() {
       _det = d;
       _hours = PlaceHours.put(p.lat, p.lon, d);
@@ -715,6 +767,8 @@ class _PlaceSheetState extends State<PlaceSheet> {
     final email = tags['email'] ?? tags['contact:email'];
     final insta = tags['contact:instagram'] ?? tags['instagram'];
     final amenities = amenitiesOf(tags);
+    final facts = stationFacts(_kindKey, tags);
+    final isCar = state.isCar(place);
     final dist = _distanceText(state);
 
     final category = place.kind == 'poi'
@@ -822,6 +876,27 @@ class _PlaceSheetState extends State<PlaceSheet> {
           }
         },
       ),
+      if (isCar || place.kind == 'pin' || _kindKey == 'parking')
+        PillAction(
+          icon: Symbols.directions_car_rounded,
+          label: pt(isCar ? 'carGone' : 'carHere'),
+          color: isCar ? t.primary : null,
+          onTap: () {
+            if (isCar) {
+              state.setCar(null);
+              Navigator.of(context).pop();
+              return;
+            }
+            state.setCar(LuxPlace(
+              name: pt('myCar'),
+              subtitle: address.isNotEmpty ? address : _name,
+              lat: place.lat,
+              lon: place.lon,
+              icon: 'car',
+              category: 'parking',
+            ));
+          },
+        ),
       PillAction(
         icon: Symbols.ios_share_rounded,
         label: pt('share'),
@@ -991,6 +1066,33 @@ class _PlaceSheetState extends State<PlaceSheet> {
             ],
           ),
         ],
+              if (_fuel != null)
+                _Reveal(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _Group(
+                      title: pt('fuelPrices'),
+                      child: FuelCard(station: _fuel!, mine: state.fuel),
+                    ),
+                  ),
+                ),
+              if (facts.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 14),
+                  child: Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final f in facts)
+                        _InfoChip(
+                          icon: _kindKey == 'charging'
+                              ? Symbols.ev_station_rounded
+                              : Symbols.local_parking_rounded,
+                          label: f,
+                        ),
+                    ],
+                  ),
+                ),
               if (hours != null || det?.openingHours != null)
                 _Reveal(
                   child: Padding(
@@ -1003,6 +1105,26 @@ class _PlaceSheetState extends State<PlaceSheet> {
                             : Text('${pt('hours')}: ${plainHours(det!.openingHours!)}',
                                 style: muted),
                       ),
+                    ),
+                  ),
+                ),
+              if (_opinions?.hygiene case final level?)
+                _Reveal(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _Group(
+                      child: HygieneRow(
+                          level: level, at: _opinions!.checked!),
+                    ),
+                  ),
+                ),
+              if (_opinions?.reviews.isNotEmpty ?? false)
+                _Reveal(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _Group(
+                      title: pt('reviews'),
+                      child: ReviewsCard(opinions: _opinions!),
                     ),
                   ),
                 ),

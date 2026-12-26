@@ -1,8 +1,13 @@
 package com.navigo.navigo
 
 import kotlin.math.PI
+import kotlin.math.asinh
 import kotlin.math.atan
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sinh
+import kotlin.math.tan
 
 /**
  * Some surveys come as they were shot, under a pale haze. [black] is what the
@@ -153,6 +158,42 @@ object SatPlan {
         val lon = lon(x + 0.5, z)
         val lat = lat(y + 0.5, z)
         return sources.filter { z in it.minZoom..it.maxZoom && it.has(lon, lat) }
+    }
+
+    /**
+     * Tiles likely to be looked at next: one step closer in the middle of the
+     * view, then around it, then one step back. [box] is west, south, east,
+     * north. Empty when the view is too wide to guess.
+     */
+    fun ahead(zoom: Double, box: DoubleArray): List<Triple<Int, Int, Int>> {
+        val z = (zoom + 1).roundToInt().coerceIn(3, 20)
+        fun x(lon: Double, z: Int) = (lon + 180) / 360 * (1 shl z)
+        fun y(lat: Double, z: Int) =
+            (1 - asinh(tan(lat * PI / 180)) / PI) / 2 * (1 shl z)
+        fun area(z: Int, grow: Double): List<Triple<Int, Int, Int>> {
+            val x0 = x(box[0], z)
+            val x1 = x(box[2], z)
+            val y0 = y(box[3], z)
+            val y1 = y(box[1], z)
+            val dx = (x1 - x0) * grow
+            val dy = (y1 - y0) * grow
+            val cx = (x0 + x1) / 2 - 0.5
+            val cy = (y0 + y1) / 2 - 0.5
+            val last = (1 shl z) - 1
+            val out = mutableListOf<Triple<Int, Int, Int>>()
+            for (i in floor(x0 - dx).toInt()..floor(x1 + dx).toInt()) {
+                for (j in floor(y0 - dy).toInt()..floor(y1 + dy).toInt()) {
+                    if (i in 0..last && j in 0..last) out += Triple(z, i, j)
+                }
+            }
+            return out.sortedBy { hypot(it.second - cx, it.third - cy) }
+        }
+
+        val now = area(z, 0.0)
+        if (now.isEmpty() || now.size > 60) return emptyList()
+        val next = if (z < 20) area(z + 1, -0.22).take(40) else emptyList()
+        val around = area(z, 0.3).filter { it !in now }.take(30)
+        return next + around + area(z - 1, 0.2).take(16)
     }
 
     /**

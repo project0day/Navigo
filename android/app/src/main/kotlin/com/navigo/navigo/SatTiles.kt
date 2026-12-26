@@ -10,6 +10,10 @@ import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.net.ConnectivityManager
+import android.os.Handler
+import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.util.LruCache
@@ -18,7 +22,11 @@ import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import okhttp3.Cache
+import okhttp3.CacheControl
 import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -28,6 +36,7 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.maplibre.android.MapLibre
+import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.module.http.HttpRequestUtil
 import org.maplibre.android.offline.OfflineManager
 
@@ -35,7 +44,7 @@ import org.maplibre.android.offline.OfflineManager
  * Answers the map's requests for satellite tiles with the best picture there
  * is: national aerial surveys where they reach, the world imagery elsewhere.
  */
-class SatTiles private constructor(cache: File) : Interceptor {
+class SatTiles private constructor(private val app: Context) : Interceptor {
 
     companion object {
         private const val WORLD =
@@ -52,15 +61,23 @@ class SatTiles private constructor(cache: File) : Interceptor {
         private const val KEPT_BYTES = 600L * 1024 * 1024
         private const val REACH_DAYS = 14
 
+        private var one: SatTiles? = null
+
+        fun watch(map: MapLibreMap) {
+            one?.follow(map)
+        }
+
         /** Without it the map still shows the world imagery. */
         fun install(context: Context) {
             try {
                 // The map's network code reads the app's name from here.
                 MapLibre.getInstance(context)
+                val tiles = SatTiles(context.applicationContext)
+                one = tiles
                 HttpRequestUtil.setOkHttpClient(
                     OkHttpClient.Builder()
                         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 20 })
-                        .addInterceptor(SatTiles(context.cacheDir))
+                        .addInterceptor(tiles)
                         .build()
                 )
             } catch (e: Throwable) {
@@ -82,7 +99,22 @@ class SatTiles private constructor(cache: File) : Interceptor {
         }
     }
 
+    private val cache = app.cacheDir
+
+    /** Survey tiles as they came: other zooms are built from them again. */
     private val web = OkHttpClient.Builder()
+        .cache(Cache(File(cache, "sat_web"), 150L * 1024 * 1024))
+        .addNetworkInterceptor { chain ->
+            val res = chain.proceed(chain.request())
+            val days = if (res.isSuccessful) 30 else if (res.code == 404) 7 else 0
+            if (days == 0) res
+            else res.newBuilder()
+                .removeHeader("Pragma")
+                .removeHeader("Expires")
+                .removeHeader("Vary")
+                .header("Cache-Control", "public, max-age=${days * 86_400}")
+                .build()
+        }
         .connectTimeout(6, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
         .callTimeout(10, TimeUnit.SECONDS)
@@ -118,7 +150,7 @@ class SatTiles private constructor(cache: File) : Interceptor {
         }
     }
 
-    private val recent = object : LruCache<String, Tile>(6 * 1024 * 1024) {
+    private val recent = object : LruCache<String, Tile>(24 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Tile) = value.bytes.size
     }
 
@@ -131,7 +163,8 @@ class SatTiles private constructor(cache: File) : Interceptor {
         val x = p[2]
         if (z == null || x == null || y == null) return chain.proceed(req)
         val tile = try {
-            best(z, x, y, chain)
+            best(z, x, y) { chain.call().isCanceled() }
+                .also { served.put("$z/$x/$y", true) }
         } catch (e: IOException) {
             if (chain.call().isCanceled()) throw e
             // The map gives up for good on any other kind of failure.
@@ -150,14 +183,14 @@ class SatTiles private constructor(cache: File) : Interceptor {
             .build()
     }
 
-    private fun best(z: Int, x: Int, y: Int, chain: Interceptor.Chain): Tile? {
+    private fun best(z: Int, x: Int, y: Int, gone: () -> Boolean): Tile? {
         val key = "$z/$x/$y"
         recent.get(key)?.let { return it }
         var whole = true
         var top: Bitmap? = farView(z, x, y)
         if (top != null && !top.hasAlpha()) return keep(key, Tile(jpeg(top), true))
         for (s in SatPlan.sources(z, x, y)) {
-            if (chain.call().isCanceled()) throw IOException("Canceled")
+            if (gone()) throw IOException("Canceled")
             if (isDown(s)) {
                 whole = false
                 continue
@@ -175,10 +208,10 @@ class SatTiles private constructor(cache: File) : Interceptor {
             if (top == null) top = bmp else under(top, bmp)
             if (holes == 0) return keep(key, Tile(jpeg(top), whole))
         }
-        if (top == null && z > WORLD_MAX) return quarter(z, x, y, chain)?.let { keep(key, it) }
+        if (top == null && z > WORLD_MAX) return quarter(z, x, y, gone)?.let { keep(key, it) }
         val base = world(z, x, y)
         if (base == null) {
-            val up = if (z > 1) quarter(z, x, y, chain) else null
+            val up = if (z > 1) quarter(z, x, y, gone) else null
             if (top == null) return up?.let { keep(key, it) }
             up?.let { u -> decode(u.bytes)?.let { under(top, it) } }
             return keep(key, Tile(jpeg(top), whole))
@@ -186,6 +219,55 @@ class SatTiles private constructor(cache: File) : Interceptor {
         if (top == null) return keep(key, Tile(base, whole))
         decode(base)?.let { under(top, it) }
         return keep(key, Tile(jpeg(top), whole))
+    }
+
+    // ── Tiles fetched before they are asked for ──
+
+    /** Asked for by the map or fetched ahead in this session. */
+    private val served = LruCache<String, Boolean>(20_000)
+    private val turn = AtomicInteger()
+    private val main = Handler(Looper.getMainLooper())
+    private val quiet = Executors.newFixedThreadPool(3) { job ->
+        Thread({
+            Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+            job.run()
+        }, "sat-ahead")
+    }
+
+    private fun follow(map: MapLibreMap) {
+        map.addOnCameraMoveListener { turn.incrementAndGet() }
+        map.addOnCameraIdleListener {
+            val mine = turn.incrementAndGet()
+            main.postDelayed({ if (turn.get() == mine) ahead(map, mine) }, 600)
+        }
+    }
+
+    /** Only while the map rests, and never on paid traffic. */
+    private fun ahead(map: MapLibreMap, mine: Int) {
+        try {
+            if (map.style?.getLayer("sat-near") == null) return
+            val net = app.getSystemService(ConnectivityManager::class.java)
+            if (net == null || net.isActiveNetworkMetered) return
+            val b = map.projection.visibleRegion.latLngBounds
+            val box = doubleArrayOf(
+                b.longitudeWest, b.latitudeSouth, b.longitudeEast, b.latitudeNorth,
+            )
+            for ((z, x, y) in SatPlan.ahead(map.cameraPosition.zoom, box)) {
+                val key = "$z/$x/$y"
+                if (served.get(key) != null) continue
+                quiet.execute {
+                    if (turn.get() != mine || served.get(key) != null) return@execute
+                    try {
+                        if (best(z, x, y) { turn.get() != mine } != null) {
+                            served.put(key, true)
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("SatTiles", "ahead", e)
+        }
     }
 
     private fun keep(key: String, t: Tile) =
@@ -294,16 +376,25 @@ class SatTiles private constructor(cache: File) : Interceptor {
     private fun picture(s: SatSource, z: Int, x: Int, y: Int): ByteArray? {
         val url = s.url(z, x, y)
         val expected = z > PROBE || s.id == "fr"
-        val bytes = get(url) ?: (if (expected) get(url) else null) ?: return null
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        if (o.outWidth <= 0) throw IOException("not a picture, ${bytes.size} bytes")
+        var bytes = get(url) ?: (if (expected) get(url, true) else null) ?: return null
+        if (!isPicture(bytes)) bytes = get(url, true) ?: return null
+        if (!isPicture(bytes)) throw IOException("not a picture, ${bytes.size} bytes")
         return bytes
     }
 
+    private fun isPicture(b: ByteArray): Boolean {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        return o.outWidth > 0
+    }
+
     /** Null when the server has no such tile. */
-    private fun get(url: String): ByteArray? =
-        web.newCall(Request.Builder().url(url).build()).execute().use {
+    private fun get(url: String, again: Boolean = false): ByteArray? =
+        web.newCall(
+            Request.Builder().url(url).apply {
+                if (again) cacheControl(CacheControl.FORCE_NETWORK)
+            }.build()
+        ).execute().use {
             when {
                 it.isSuccessful -> it.body.bytes()
                 it.code == 404 || it.code == 400 || it.code == 204 -> null
@@ -316,8 +407,8 @@ class SatTiles private constructor(cache: File) : Interceptor {
         else get("$WORLD/$z/$y/$x")?.takeIf { it.size != NO_DATA_BYTES }
 
     /** The part of the tile above, enlarged. */
-    private fun quarter(z: Int, x: Int, y: Int, chain: Interceptor.Chain): Tile? {
-        val up = best(z - 1, x shr 1, y shr 1, chain) ?: return null
+    private fun quarter(z: Int, x: Int, y: Int, gone: () -> Boolean): Tile? {
+        val up = best(z - 1, x shr 1, y shr 1, gone) ?: return null
         return enlarge(up.bytes, x, y)?.let { Tile(it, up.whole) }
     }
 

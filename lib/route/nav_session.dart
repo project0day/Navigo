@@ -228,6 +228,7 @@ class NavSession {
         math.min(f.accuracy, 50) * 0.5;
 
     TrackMatch? m;
+    final blind = _blindFrom;
     if (!_placed) {
       m = track.match(f.lat, f.lon,
               to: 600, heading: heading, maxOffset: limit * 2) ??
@@ -238,6 +239,24 @@ class NavSession {
         _startS = m.s;
         _began = f.time;
         _next = _firstAfter(_s);
+      }
+    } else if (blind != null) {
+      // Out of a tunnel: the guess may be ahead of the car or behind it.
+      m = track.match(f.lat, f.lon,
+          from: blind - 80,
+          to: math.max(_s, blind) * 1.0 + (_s - blind) * 0.6 + 400,
+          heading: heading,
+          maxOffset: limit);
+      if (m != null) {
+        _blindFrom = null;
+        if (m.s < _s) {
+          _s = m.s;
+          final i = math.max(_firstAfter(_s), 0);
+          if (i < _next) {
+            _next = i;
+            _stage = 2;
+          }
+        }
       }
     } else {
       final reach = math.max(150.0, _speed * dt * 2.5 + 100);
@@ -287,6 +306,24 @@ class NavSession {
     _cb.onProgress();
     if (_arrived) return;
     if (remainM < (_car ? 25 : 15) || _nearEnd(f)) return _finish();
+    _speak();
+  }
+
+  double? _blindFrom;
+
+  /// Goes on without a position, at the last speed, up to [until] metres.
+  void coast(DateTime now, double until) {
+    final l = _last;
+    if (l == null || _arrived || !_placed) return;
+    final dt = (now.difference(l).inMilliseconds / 1000).clamp(0.0, 5.0);
+    _last = now;
+    _blindFrom ??= _s;
+    final end = math.min(until, track.length - 60);
+    _s = math.max(_s, math.min(end, _s + _speed * dt));
+    _offFixes = 0;
+    _offSince = null;
+    _advance();
+    _cb.onProgress();
     _speak();
   }
 

@@ -19,6 +19,7 @@ import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import org.maplibre.android.MapLibre
 
 private const val FILE_CODE = 4710
 
@@ -104,6 +105,17 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         handler.removeCallbacks(releaseMap)
         super.onResume()
+        // A map that failed to load out of sight waits minutes before it asks
+        // again; now it asks at once, and once more when the network is up.
+        for (wait in longArrayOf(200, 2_500, 8_000)) handler.postDelayed(askAgain, wait)
+    }
+
+    private val askAgain = Runnable {
+        if (stopped) return@Runnable
+        runCatching {
+            MapLibre.setConnected(true)
+            MapLibre.setConnected(null)
+        }
     }
 
     private var fileResult: MethodChannel.Result? = null
@@ -232,6 +244,14 @@ class MainActivity : FlutterActivity() {
             return
         }
         requestBackgroundLocation()
+    }
+
+    fun askNotify() {
+        if (Build.VERSION.SDK_INT >= 33 && missing(Manifest.permission.POST_NOTIFICATIONS)) {
+            ActivityCompat.requestPermissions(
+                this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4703
+            )
+        }
     }
 
     private fun missing(p: String) =

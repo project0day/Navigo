@@ -11,6 +11,8 @@ import '../core/strings.dart';
 import '../route/maneuver_text.dart';
 import '../route/route_service.dart';
 import '../route/speed_cameras.dart';
+import '../places/place_text.dart';
+import '../route/nav_notifications.dart';
 import 'ride_hud.dart';
 import 'route_panel.dart';
 import 'widgets.dart';
@@ -531,6 +533,18 @@ class _NavHudState extends State<NavHud> {
                       '${S.of('elapsed')} $_elapsed',
                       style: TextStyle(fontSize: 13.5, color: t.textMuted),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: S.of('share'),
+                    onPressed: () => NavNotifications.shareText(
+                      S.of('share'),
+                      pt('tripNote', {
+                        'p': st.destination?.name ?? '',
+                        't': _arrival,
+                      }),
+                    ),
+                    icon: Icon(Symbols.ios_share_rounded,
+                        size: 20, color: t.primary),
                   ),
                   TextButton.icon(
                     onPressed: widget.onOverview,

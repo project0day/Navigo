@@ -69,6 +69,9 @@ class NavNotifications {
   /// the screen locked.
   static Future<void> requestPermissions() => _call('requestPermissions');
 
+  /// Notifications only.
+  static Future<void> askNotify() => _call('askNotify');
+
   /// A plain notification. The first call starts the foreground service.
   static Future<void> update({required String title, required String text}) =>
       _call('show', {'title': title, 'text': text});

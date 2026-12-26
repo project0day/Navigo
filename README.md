@@ -1,14 +1,14 @@
 # Navigo
 
-![Release APK](https://github.com/Vincentdiligent/Navigo/actions/workflows/release.yml/badge.svg)
+![Release APK](https://github.com/project0day/Navigo/actions/workflows/release.yml/badge.svg)
 
 Navigo is an offline-friendly navigator for Android, built with Flutter and
 MapLibre GL. It is designed around one idea: a map should stay calm — smooth
 pan and zoom, labels that do not jump around, and a badge only where a badge
 means something.
 
-Everything runs on free, keyless services. No API key, no account, no paid
-dependency.
+Everything runs on free services and open data. There is nothing to sign up
+for and nothing to pay.
 
 ## Screens
 
@@ -38,30 +38,27 @@ motorway grid down to individual POI chips.
 
 ## Features
 
-- **Two map themes in the Apple Maps school** — Atlas for day and Onyx for
-  night, written from scratch as inline style documents: own road hierarchy,
-  own label ladder, own POI system of round category chips drawn at runtime.
-- **Automatic day and night** from the NOAA solar position, no network needed.
-- **Offline regions** for 56 countries and 90+ regions, three detail levels,
-  download progress, installed list, delete.
-- **Turn-by-turn navigation** with a foreground service, a lock-screen
-  notification carrying the next maneuver, ETA and distance, and voice
-  guidance that also works fully offline through on-device neural TTS.
-- **Driving assist** — speed limits and fixed speed cameras read from
-  OpenStreetMap through the Overpass API, cached per route, with two-stage
-  alerts by voice and haptics.
-- **Routing over several backends** — OSRM and Valhalla, with avoidances for
-  tolls, motorways and ferries, plus toll and ferry badges on the summary.
-- **Public transport** — lines, route colours and real-time flags from
-  Transitous, which aggregates official GTFS feeds.
-- **Places** — search, opening information, Wikipedia knowledge and Wikimedia
-  Commons photos, with images cached on the device.
-- **Saved places** — home, work and starred spots, stored locally.
-- **Five languages** — English, Spanish, German, French and Russian, offline
-  region names included.
-- **Resilient loading** — a style is probed before use, with a watchdog and a
-  raster fallback, so a tile outage degrades instead of going blank.
-- The map always reopens exactly where it was closed.
+- **Its own map style.** Atlas for day and Onyx for night are built in code:
+  own road hierarchy, own label ladder, own category chips drawn at runtime.
+  Buildings are flat or 3D. The map turns dark in the evening and in tunnels.
+- **Guidance.** Voice, lanes, speed limits, exact camera warnings with a
+  switch, a lock-screen notification and a small window. In a tunnel the
+  marker keeps moving without satellites.
+- **Tolls, free or short.** Long trips show the fastest, the toll-free and the
+  shorter way side by side, with the toll distance. Rerouting keeps the choice.
+- **Stops on the way.** Fuel with prices, charging, food, toilets and parking
+  along the road ahead, each with the minutes it adds.
+- **Public transport, bike and foot.** Live delays, a reminder to leave,
+  heights of the route and a flatter way when there is one.
+- **Places.** Search, opening hours, photos, open reviews, lists of places,
+  street panoramas and recent aerial imagery.
+- **Offline.** Downloaded areas, routing inside them, French addresses and
+  on-device voices.
+- **Home, work and car** on the launcher icon and in a widget with travel
+  times. Monthly distance, time and fuel.
+- **Five languages:** English, Spanish, German, French and Russian.
+- **Private.** No account, no ads, no tracking. Saved places and trips stay on
+  the phone; route points and searches go to the services that answer them.
 
 ## Build
 
@@ -80,8 +77,8 @@ compiles an APK, but it cannot be published as an upgradeable release.
 
 ## Releases
 
-Push a tag such as `v6.9.0` and GitHub Actions builds both ABIs and publishes
-them to [Releases](https://github.com/Vincentdiligent/Navigo/releases). The
+Push a tag such as `v6.10.0` and GitHub Actions builds both ABIs and publishes
+them to [Releases](https://github.com/project0day/Navigo/releases). The
 **Run workflow** button produces the same APKs as a downloadable artifact
 without publishing.
 
@@ -106,30 +103,20 @@ before downloading regions.
 
 ## Data sources and licenses
 
-- Map data © [OpenStreetMap](https://www.openstreetmap.org/copyright)
-  contributors (ODbL). Vector tiles and the Liberty style by
-  [OpenFreeMap](https://openfreemap.org) (keyless). Positron and Dark Matter
-  styles © CARTO.
-- Atlas and Onyx styles adapt
-  `dddevid/MapLibre-GL-JS-AppleMaps-Style` (MIT). Apple Maps is a trademark of
-  Apple Inc.; this project is independent and not affiliated with Apple.
-- Satellite imagery: Esri World Imagery (Esri, Maxar, Earthstar Geographics).
-  Relief: OpenTopoMap (CC-BY-SA). Simplified fallback: the public
-  OpenStreetMap raster tile servers, under their tile usage policy.
-- Routing: OSRM demo server (FOSSGIS e.V.) and Valhalla at
-  `routing.openstreetmap.de`. Roadworks and closures via the Overpass API
-  (overpass-api.de and mirrors). Speed limits and camera positions are
-  community OpenStreetMap tags — they can be incomplete or outdated, and
-  nothing here is a substitute for the signs on the road.
-- Geocoding: Nominatim, whose 1 request/s usage policy is enforced by an
-  in-app serial gate. Place details and media from the Wikimedia Commons,
-  Wikipedia and Wikidata APIs under their free licenses; the app sends an
-  identifying User-Agent as the Wikimedia policy requires.
-- Public transport: Transitous (`api.transitous.org`) aggregating official
-  GTFS feeds.
-- Offline speech: sherpa-onnx (Apache-2.0) with Piper `vits` models pulled on
-  demand from Hugging Face; the bundled espeak-ng phonemizer tables in
-  `assets/tts/` are GPL-3.0, and each voice keeps its own license.
+- Map: © [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors
+  (ODbL), vector tiles by [OpenFreeMap](https://openfreemap.org).
+- Map style: Atlas and Onyx, developed from an MIT-licensed style by dddevid.
+- Aerial imagery: IGN, Esri, Vantor, Earthstar Geographics, swisstopo, PDOK,
+  PNOA (CC BY 4.0), basemap.at.
+- Routing: OSRM and Valhalla (FOSSGIS e.V.), BRouter on the device (MIT).
+- Places: Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata,
+  Wikimedia Commons, Mangrove, Alim'confiance. Street panoramas: Panoramax,
+  Mapillary. Fuel prices: data.economie.gouv.fr. Transport: Transitous.
+- Voice: sherpa-onnx (Apache-2.0) with Piper models downloaded on demand. The
+  espeak-ng tables in `assets/tts/` are GPL-3.0; every voice keeps its licence.
+
+Speed limits, cameras and opening hours come from open data and can be
+incomplete. The signs on the road always come first.
 
 ## License
 

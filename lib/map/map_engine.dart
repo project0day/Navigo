@@ -24,7 +24,6 @@ import '../core/strings.dart';
 import '../places/street_cover.dart';
 import '../places/street_coverage.dart';
 import '../places/street_photos.dart';
-import 'carto/carto_style.dart';
 import 'carto/place_translit.dart';
 import 'poi_chips.dart';
 import 'sprites.dart';
@@ -216,6 +215,7 @@ class MapEngine {
     final list = want.take(6).toList();
 
     Future<void> show() async {
+      await calm();
       final got = [for (final t in list) ?StreetCover.I.peek(t.$1, t.$2)];
       final key = '${StreetPhotos.useMly}${StreetPhotos.usePmx}'
           '${got.map((t) => '${t.x}/${t.y}').join(',')}';
@@ -238,10 +238,12 @@ class MapEngine {
     for (var i = 0; i < list.length; i += 2) {
       if (gen != _streetGen || !_streetOn) return;
       await Future.wait([
-        for (final t in list.skip(i).take(2))
-          StreetCover.I.tile(t.$1, t.$2).then((_) => show()),
+        for (final t in list.skip(i).take(2)) StreetCover.I.tile(t.$1, t.$2),
       ]);
+      // Each redraw takes all tiles anew: once for the middle, once for all.
+      if (i == 0) await show();
     }
+    await show();
   }
 
   /// Where a point is on a map view of [size], in logical pixels, from the
@@ -278,9 +280,19 @@ class MapEngine {
   /// v5.4: the live camera (trackCameraPosition is enabled on the widget).
   CameraPosition? get cameraPosition => _momentum ?? _c?.cameraPosition;
   CameraPosition? _momentum;
+  final Stopwatch _still = Stopwatch()..start();
+
+  /// Waits until the map has stopped, so that heavy work costs no frames.
+  Future<void> calm() async {
+    final t = Stopwatch()..start();
+    while (_still.elapsedMilliseconds < 220 && t.elapsedMilliseconds < 4000) {
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+    }
+  }
 
   /// A camera step of the native zoom momentum.
   void onMomentum(List<double> v) {
+    _still.reset();
     placeNames.cancel();
     _momentum = CameraPosition(
         target: LatLng(v[0], v[1]), zoom: v[2], bearing: v[3], tilt: v[4]);
@@ -348,25 +360,17 @@ class MapEngine {
   /// recolor that finishes generating AFTER the map booted hot-swaps in.
   /// v6.7: the DRAWN theme is `state.renderedStyle` — AUTO-NIGHT's shade
   /// changes what the basemap looks like without touching the saved pick.
-  String styleJson(AppState state, {bool fallback = false}) {
+  String styleJson(AppState state) {
     final sig =
-        '${state.renderedStyle.name}|${S.current.languageCode}|$fallback';
+        '${state.renderedStyle.name}|${S.current.languageCode}';
     if (sig == _cachedSig && _cachedDoc.isNotEmpty) return _cachedDoc;
     _cachedSig = sig;
-    final pack = fallback ? fallbackPack : packFor(state.renderedStyle);
+    final pack = packFor(state.renderedStyle);
     _poiLayers = pack.poiLayerIds;
     _vector = pack.vector;
     _cachedDoc = pack.styleString;
     return _cachedDoc;
   }
-
-  Future<void> prepareLayers(AppState state, {required bool fallback}) async {
-    _vector = (fallback ? fallbackPack : packFor(state.renderedStyle)).vector;
-  }
-
-  /// Pre-flight probe of the vector tile service: on a dead network the
-  /// basemap starts in simplified raster mode instead of a blank screen.
-  Future<bool> probePrimary(AppState state) => probeStyle(kCartoTiles);
 
   /// Called by the widget when the style finished (re)loading.
   ///
@@ -418,6 +422,7 @@ class MapEngine {
 
   /// Camera moving: hold back label work.
   void onCameraMove() {
+    _still.reset();
     _momentum = null;
     placeNames.cancel();
   }
@@ -473,7 +478,7 @@ class MapEngine {
 
   // ── Overlay layers ─────────────────────────────────────────────────────
   /// Idempotent install (v5): a repeated onStyleLoaded (style reload,
-  /// watchdog fallback switch) used to throw "source already exists" and
+  /// new view) used to throw "source already exists" and
   /// break the whole load chain. Remove stale ids first, ignore errors.
   Future<void> _installOverlays(AppState state) async {
     final c = _c;

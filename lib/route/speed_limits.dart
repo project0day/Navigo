@@ -15,7 +15,8 @@ import 'overpass.dart';
 import 'route_track.dart';
 
 class _Piece {
-  _Piece(this.from, this.to, this.way, this.limit);
+  _Piece(this.from, this.to, this.way, this.limit, [this.tunnel = false]);
+  final bool tunnel;
   final double from, to;
   final int way;
   int? limit;
@@ -31,11 +32,36 @@ class SpeedLimits {
   final Overpass _op;
   final http.Client _client;
   List<_Piece> _pieces = const [];
+
+  /// Stretches under ground, from and to in metres of the route.
+  List<(double, double)> tunnels = const [];
   int _gen = 0;
 
   void clear() {
     _gen++;
     _pieces = const [];
+    tunnels = const [];
+  }
+
+  (double, double)? tunnelAt(double s) {
+    for (final t in tunnels) {
+      if (s >= t.$1 && s <= t.$2) return t;
+    }
+    return null;
+  }
+
+  /// Joins the pieces of one tunnel and leaves out short bridges.
+  static List<(double, double)> joinTunnels(List<_Piece> pieces) {
+    final out = <(double, double)>[];
+    for (final p in pieces) {
+      if (!p.tunnel) continue;
+      if (out.isNotEmpty && p.from - out.last.$2 < 70) {
+        out.last = (out.last.$1, p.to);
+      } else {
+        out.add((p.from, p.to));
+      }
+    }
+    return [for (final t in out) if (t.$2 - t.$1 >= 110) t];
   }
 
   /// Limit in km/h at [s] metres of the route, null when unknown.
@@ -74,6 +100,7 @@ class SpeedLimits {
       }
       if (gen != _gen) return;
       _pieces = List.of(out);
+      tunnels = joinTunnels(out);
       a = b;
     }
     await _fillGaps(gen);
@@ -83,7 +110,7 @@ class SpeedLimits {
       if (p.limit != null) known += p.to - p.from;
     }
     DLog.w('limits',
-        '${_pieces.length} pieces, known ${(100 * known / math.max(1, track.length)).round()}%');
+        '${_pieces.length} pieces, ${tunnels.length} tunnels, known ${(100 * known / math.max(1, track.length)).round()}%');
   }
 
   Future<List<_Piece>> _trace(RouteTrack track, int a, int b) async {
@@ -109,6 +136,7 @@ class SpeedLimits {
                   'edge.speed_limit',
                   'edge.length',
                   'edge.way_id',
+                  'edge.tunnel',
                 ],
                 'action': 'include',
               },
@@ -141,7 +169,7 @@ class SpeedLimits {
       final end = s + (m['length'] as num? ?? 0).toDouble() * k;
       final v = (m['speed_limit'] as num?)?.toInt();
       out.add(_Piece(s, end, (m['way_id'] as num? ?? 0).toInt(),
-          v == null || v < 5 || v > 160 ? null : v));
+          v == null || v < 5 || v > 160 ? null : v, m['tunnel'] == true));
       s = end;
     }
     return out;

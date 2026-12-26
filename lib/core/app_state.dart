@@ -9,7 +9,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../route/route_service.dart' show Lane;
+import '../route/route_service.dart' show Lane, RouteKind;
+import 'trip_log.dart';
 import '../route/speed_cameras.dart';
 import '../route/transit_model.dart';
 import '../route/transit_session.dart' show RidePhase;
@@ -21,7 +22,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '6.9.0';
+const String kAppVersion = '6.10.0';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -344,7 +345,19 @@ class AppState extends ChangeNotifier {
   bool nightShade = false;
 
   /// The theme the basemap must draw right now.
-  MapStyle get renderedStyle => nightShade ? MapStyle.dark : mapStyle;
+  MapStyle get renderedStyle =>
+      nightShade || inTunnel && mapStyle == MapStyle.light
+          ? MapStyle.dark
+          : mapStyle;
+
+  /// Driving under ground: everything turns dark until the exit.
+  bool inTunnel = false;
+
+  void setTunnel(bool on) {
+    if (inTunnel == on) return;
+    inTunnel = on;
+    notifyListeners();
+  }
 
   bool onlineInfoOn = true;
 
@@ -593,6 +606,9 @@ class AppState extends ChangeNotifier {
   CamAlert? camAlert;
 
   /// True when the transport profile is active.
+  /// What the chosen car route was picked for; reroutes keep to it.
+  RouteKind tripKind = RouteKind.fast;
+
   bool get isTransit => mode == TravelMode.transit;
 
   /// True when the current road limit is exceeded (Google-Maps tolerance:
@@ -621,6 +637,7 @@ class AppState extends ChangeNotifier {
     if (i < 0 || i >= routeAlts.length || i == selectedAlt) return null;
     selectedAlt = i;
     final a = routeAlts[i];
+    tripKind = a.kind;
     routeMeters = a.meters;
     routeSeconds = a.seconds;
     routeLine = a.line;
@@ -642,7 +659,8 @@ class AppState extends ChangeNotifier {
   }
 
   /// v5.1: exactly two app looks (light / dark) — no system-follow option.
-  LuxTheme get effectiveTheme => theme;
+  LuxTheme get effectiveTheme =>
+      inTunnel && !theme.isDark ? luxThemeById('night') : theme;
 
   // ── Persistence ───────────────────────────────────────────────────────
   Future<void> _load() async {
@@ -706,6 +724,8 @@ class AppState extends ChangeNotifier {
     onlineInfoOn = _prefs.getBool('lux.onlineInfo') ?? true;
     home = _place('lux.home');
     work = _place('lux.work');
+    car = _place('lux.car');
+    fuel = _prefs.getString('lux.fuel') ?? fuel;
     favorites
       ..clear()
       ..addAll(
@@ -736,6 +756,15 @@ class AppState extends ChangeNotifier {
         (jsonDecode(_prefs.getString('lux.trips') ?? '[]') as List)
             .whereType<Map<String, dynamic>>()
             .map(PastTrip.fromJson),
+      );
+    } catch (_) {}
+    per100 = _prefs.getDouble('lux.per100') ?? per100;
+    remindKey = _prefs.getString('lux.remind') ?? '';
+    try {
+      tripLog.addAll(
+        (jsonDecode(_prefs.getString('lux.log') ?? '[]') as List)
+            .whereType<Map<String, dynamic>>()
+            .map(TripRec.fromJson),
       );
     } catch (_) {}
     lastCamera = _cam('lux.cam');
@@ -939,6 +968,56 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  final List<TripRec> tripLog = [];
+
+  /// Litres the own car burns on 100 km.
+  double per100 = 6.5;
+
+  Future<void> setPer100(double v) async {
+    per100 = v.clamp(2.0, 25.0);
+    notifyListeners();
+    await _prefs.setDouble('lux.per100', per100);
+  }
+
+  void logTrip(double meters, double seconds) {
+    if (meters < 300 || seconds < 30 || isTransit) return;
+    tripLog.add(TripRec(
+        DateTime.now(), meters, seconds, mode, destination?.name ?? ''));
+    if (tripLog.length > 1500) tripLog.removeRange(0, tripLog.length - 1500);
+    _prefs.setString(
+        'lux.log', jsonEncode([for (final t in tripLog) t.toJson()]));
+  }
+
+  /// The departure the reminder is set for, see Desk.keyOf.
+  String remindKey = '';
+
+  Future<void> setRemind(String key) async {
+    remindKey = key;
+    notifyListeners();
+    await _prefs.setString('lux.remind', key);
+  }
+
+  /// Where the car was left.
+  LuxPlace? car;
+
+  Future<void> setCar(LuxPlace? p) async {
+    if (p == null && car == null) return;
+    car = p;
+    await _savePlace('lux.car', p);
+    notifyListeners();
+  }
+
+  bool isCar(LuxPlace p) => car != null && _samePlace(car!, p);
+
+  /// The fuel this driver buys, a key of kFuels.
+  String fuel = 'e10';
+
+  Future<void> setFuel(String key) async {
+    fuel = key;
+    notifyListeners();
+    await _prefs.setString('lux.fuel', key);
+  }
+
   static bool _samePlace(LuxPlace a, LuxPlace b) =>
       (a.lat - b.lat).abs() < 1e-5 && (a.lon - b.lon).abs() < 1e-5;
 
@@ -1043,6 +1122,7 @@ class AppState extends ChangeNotifier {
       'stops': [for (final s in routeStops) s.toJson()],
       'mode': mode.name,
       'nav': navigating,
+      'kind': tripKind.name,
       't': DateTime.now().millisecondsSinceEpoch,
     }));
   }
@@ -1080,6 +1160,7 @@ class AppState extends ChangeNotifier {
     routeError = null;
     routeAlts = alts;
     selectedAlt = preferredAlt.clamp(0, alts.isEmpty ? 0 : alts.length - 1);
+    tripKind = alts.isEmpty ? RouteKind.fast : alts[selectedAlt].kind;
     incidentsCount = 0; // re-probed after the line is drawn
     _saveTrip(false);
     notifyListeners();
@@ -1168,6 +1249,7 @@ class AppState extends ChangeNotifier {
     tripSeconds = navStartedAt == null
         ? 0
         : DateTime.now().difference(navStartedAt!).inSeconds.toDouble();
+    logTrip(tripMeters, tripSeconds);
     notifyListeners();
   }
 
@@ -1354,7 +1436,8 @@ class RouteAlt {
     required this.meters,
     required this.seconds,
     required this.line,
-    this.label,
+    this.kind = RouteKind.fast,
+    this.tollM = 0,
     this.hasToll = false,
     this.hasHighway = false,
     this.hasFerry = false,
@@ -1362,8 +1445,10 @@ class RouteAlt {
   final double meters, seconds;
   final List<List<double>> line;
 
-  /// Optional engine hint: 'fast' | 'short' (index 0 is the fastest one).
-  final String? label;
+  final RouteKind kind;
+
+  /// Metres on toll roads.
+  final double tollM;
 
   /// Badges (from the Valhalla summary; OSRM leaves them false).
   final bool hasToll, hasHighway, hasFerry;

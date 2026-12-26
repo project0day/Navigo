@@ -27,7 +27,10 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
     private val nav = MethodChannel(messenger, "navigo/nav")
     private val links = MethodChannel(messenger, "navigo/links")
     private val navCam = NavCam(engine)
-    private val zoom = ZoomFling(engine, navCam::onMap).also { navCam.onTakeOver = it::halt }
+    private val zoom = ZoomFling(engine) {
+        navCam.onMap(it)
+        SatTiles.watch(it)
+    }.also { navCam.onTakeOver = it::halt }
 
     private var screenOn = false
     private var linksReady = false
@@ -40,6 +43,7 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
     init {
         SatTiles.install(context)
         RoadsChannel(context, engine)
+        Desk.attach(context, messenger)
         nav.setMethodCallHandler(::onNav)
         links.setMethodCallHandler { call, result ->
             if (call.method != "take") return@setMethodCallHandler result.notImplemented()
@@ -90,6 +94,7 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
         try {
             when (call.method) {
                 "requestPermissions" -> window?.requestNavPermissions()
+                "askNotify" -> window?.askNotify()
                 "show" -> NavService.show(context, call.arguments<Map<String, Any?>>()!!)
                 "stop" -> {
                     NavService.stop(context)

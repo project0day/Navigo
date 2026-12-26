@@ -69,6 +69,17 @@ class SatPlanTest {
         }
     }
 
+    @Test fun looksOneStepAhead() {
+        val box = doubleArrayOf(4.825, 45.74, 4.845, 45.77)
+        val list = SatPlan.ahead(14.0, box)
+        assertTrue(list.size in 20..90)
+        assertEquals(list.size, list.toSet().size)
+        assertEquals(setOf(14, 15, 16), list.map { it.first }.toSet())
+        assertEquals(16, list.first().first)
+        assertEquals(emptyList<Any>(), SatPlan.ahead(14.0, doubleArrayOf(3.0, 45.0, 5.0, 47.0)))
+        assertTrue(SatPlan.ahead(20.5, doubleArrayOf(4.835, 45.76, 4.8352, 45.7603)).all { it.first <= 20 })
+    }
+
     @Test fun onlyTheMissingPartIsCleared() {
         assertEquals(256 * 256, cleared("empty"))
         assertEquals(0, cleared("city"))

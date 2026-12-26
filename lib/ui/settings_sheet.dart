@@ -16,6 +16,8 @@ import '../route/voice.dart';
 import 'offline_page.dart';
 import 'voice_page.dart';
 import 'widgets.dart' show LuxRoundButton, LuxSeg, luxThemeOf;
+import 'about_page.dart';
+import 'trips_page.dart';
 
 Future<void> openSettings(BuildContext context) => Navigator.of(context).push(
   PageRouteBuilder(
@@ -275,7 +277,7 @@ class SettingsPage extends StatelessWidget {
             ),
             const SizedBox(height: 26),
 
-            _SectionTitle(S.of('secAbout')),
+            _SectionTitle(pt('secApp')),
             _Card(
               children: [
                 _Row(
@@ -299,6 +301,14 @@ class SettingsPage extends StatelessWidget {
                       (true, S.of('appDark'), Symbols.dark_mode_rounded),
                     ],
                   ),
+                ),
+                _Row(
+                  icon: Symbols.query_stats_rounded,
+                  tint: const Color(0xFF2F7DE1),
+                  title: pt('myTrips'),
+                  subtitle: pt('myTripsRow'),
+                  chevron: true,
+                  onTap: () => openTrips(context),
                 ),
                 _Row(
                   icon: Symbols.download_for_offline_rounded,
@@ -333,11 +343,17 @@ class SettingsPage extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 26),
-            Text(
-              '${S.of('appName')} $kAppVersion\n'
-              '${S.of('mapData')}\n${S.of('satelliteCredit')}\n${S.of('routingBy')}',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 12, height: 1.6, color: t.textMuted),
+            _Card(
+              children: [
+                _Row(
+                  icon: Symbols.info_rounded,
+                  tint: const Color(0xFF2FA24F),
+                  title: S.of('secAbout'),
+                  subtitle: '${S.of('appName')} $kAppVersion',
+                  chevron: true,
+                  onTap: () => openAbout(context),
+                ),
+              ],
             ),
           ],
         ),

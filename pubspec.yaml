@@ -1,8 +1,8 @@
 name: navigo
-description: "Navigo v5 — bulletproof hosted cartography (pre-flight style probe, auto-recovery, idempotent overlays), sectioned settings bottom sheet with a full-screen theme picker, offline regions manager (countries & regions), bottom-sheet-first UI, camera memory across restarts and racing multi-backend routing."
+description: "Navigo: a calm Android navigator with its own map style, voice guidance and offline maps."
 publish_to: 'none'
 
-version: 6.9.0+11813
+version: 6.10.0+11900
 
 environment:
   sdk: ^3.9.2
@@ -68,3 +68,4 @@ flutter:
   # unpacks it into its own support dir on first offline speech.
   assets:
     - assets/tts/espeak-ng-data.zip
+    - assets/brand/icon.png
