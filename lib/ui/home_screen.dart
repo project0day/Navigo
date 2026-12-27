@@ -26,6 +26,9 @@ import '../core/geo_math.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../core/suncalc.dart';
+import '../map/carto/carto_style.dart' show kClosest;
+import '../map/direct_map.dart';
+import '../map/last_map.dart';
 import '../map/location_stream.dart';
 import '../map/map_catalog.dart';
 import '../map/map_engine.dart';
@@ -37,7 +40,9 @@ import '../route/route_track.dart';
 import 'about_page.dart';
 import 'map_mark.dart';
 import 'nav_hud.dart';
+import '../places/flyby_alarm.dart';
 import '../places/geocoding.dart';
+import '../places/live_traffic.dart';
 import '../places/traffic.dart';
 import '../places/photo_cache.dart';
 import '../places/place_store.dart';
@@ -51,6 +56,7 @@ import '../route/nav_notifications.dart';
 import '../route/nav_session.dart';
 import '../route/overpass.dart';
 import '../route/route_service.dart';
+import '../route/official_radars.dart';
 import '../route/speed_cameras.dart';
 import '../route/speed_limits.dart';
 import '../route/sun_glare.dart';
@@ -77,7 +83,7 @@ import 'route_steps_page.dart';
 import 'saved_sheet.dart';
 import 'search_page.dart';
 import 'settings_sheet.dart';
-import 'overhead_page.dart' show SkySpot, SkySpots, SpotKind;
+import 'overhead_page.dart' show OverheadPage, SkySpot, SkySpots, SpotKind;
 import 'sky_page.dart';
 import 'street_view.dart';
 import 'transit_page.dart';
@@ -132,6 +138,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Full routes behind the variant chips, so guidance starts on the one
   /// that was picked.
   List<LuxRoute> _variants = const [];
+
+  /// Traffic asked for while the variants were compared, by their lines.
+  Map<List<List<double>>, RouteTraffic> _live = Map.identity();
+  DateTime _askedAt = DateTime(0);
   DateTime _variantsAt = DateTime(0);
 
   NavFix? _lastFix;
@@ -300,6 +310,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         lon = me.lon;
         zoom0 = cam.zoom.clamp(2.0, 19.0).toDouble();
         _restoredCamera = true;
+        _shot = LastMap.take(LastMap.key(_styleSig(state), cam));
+        _wakeShot = _shot != null;
+        DLog.w('cover', 'last picture=$_wakeShot');
       }
     } catch (_) {}
     WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
@@ -323,7 +336,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     DLog.w('life', '${state.name} cover=$_scrimUp shot=${_shot != null}');
-    if (state == AppLifecycleState.inactive) _grabShot();
+    if (state == AppLifecycleState.inactive) _grabShot(exact: true);
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
@@ -343,6 +356,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // v5.8: on resume — re-check the auto-night (the sun does not wait).
     if (state == AppLifecycleState.resumed && mounted) {
       _checkAutoNight(context.read<AppState>());
+      Timer(const Duration(seconds: 2), () {
+        if (mounted) unawaited(FlybyAlarm.plan(context.read<AppState>()));
+      });
       if (_lifeWasPaused) {
         _lifeWasPaused = false;
         _checkMapAlive();
@@ -450,6 +466,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     location.listen(_take);
     Timer(const Duration(seconds: 20), () {
+      if (mounted) unawaited(FlybyAlarm.plan(state));
       if (mounted && nav == null) unawaited(PlaceIndex.build());
     });
     Timer(const Duration(seconds: 20), () {
@@ -485,6 +502,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       CameraStore.documentsDir = dir.path;
     } catch (_) {}
     await cameras.load();
+    await OfficialRadars.I.load();
+    Timer(const Duration(seconds: 30), () => unawaited(OfficialRadars.I.refresh()));
     // v6.1: bound the photo disk cache (the place-card pipeline) once.
     // ignore: discarded_futures
     PhotoCache.I.prune();
@@ -527,6 +546,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           state.navPhase == NavPhase.navigating ||
           state.navPhase == NavPhase.rerouting;
       if (navActive || state.puckKind == PuckKind.dot) return;
+      // The next reading after the map has stopped turns the arrow.
+      if (engine.moving) return;
       final prev = _lastAppliedHeading;
       var delta = (h - (prev ?? h + 999)).abs();
       if (delta > 180) delta = 360 - delta;
@@ -850,7 +871,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final covered = state.navPhase != NavPhase.idle;
     final extras = '${state.linesOn}|${state.airOn}|${state.fireOn}|'
-        '${state.trafficOn}|$covered';
+        '${state.trafficOn}|${state.streetOn}|$covered';
     if (_appliedExtras != extras) {
       _appliedExtras = extras;
       unawaited(engine.extras.set(
@@ -858,6 +879,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         air: state.airOn,
         fire: state.fireOn,
         traffic: state.trafficOn,
+        street: state.streetOn,
         hidden: covered,
       ));
     }
@@ -866,8 +888,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // ignore: unawaited_futures
       engine.applyBuildingsMode(state.buildingsMode);
     }
-    final styleSig =
-        '${state.renderedStyle.name}|${S.current.languageCode}';
+    final styleSig = _styleSig(state);
     _ensureWatchdog(styleSig);
     _syncPuck(state);
     final waiting = _loadedSig != styleSig;
@@ -962,6 +983,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // bottom-right control cluster.
             compassEnabled: false,
             attributionButtonMargins: const math.Point(-200, -200),
+            minMaxZoomPreference:
+                const ml.MinMaxZoomPreference(null, kClosest),
             trackCameraPosition: true,
             rotateGesturesEnabled: true,
             onMapClick: _onMapTap,
@@ -1013,7 +1036,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
 
           // First-launch boot screen while the hosted style loads.
-          if (!_everLoaded && waiting)
+          if (!_everLoaded && waiting && !_wakeShot)
             Positioned.fill(child: _MapBoot(theme: t)),
 
           // Subsequent style switches.
@@ -1216,7 +1239,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     const SizedBox(height: 6),
                   ],
                   MapMark(
-                    light: state.renderedStyle == MapStyle.light,
+                    light: !state.renderedStyle.isDark,
                     onTap: () => openLuxPage(context, const DataPage()),
                   ),
                 ],
@@ -1376,6 +1399,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   /// A place from another app: its card, or the route when it asked for one.
   Future<void> _openLink(String raw) async {
+    if (raw == FlybyAlarm.link) {
+      await openLuxPage<void>(context, OverheadPage(spots: _skySpots));
+      return;
+    }
     if (Desk.read(raw) case (final to, final mode)?) {
       final st = context.read<AppState>();
       if (st.navPhase == NavPhase.navigating ||

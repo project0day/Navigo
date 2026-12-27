@@ -355,8 +355,13 @@ class _PlaceSheetState extends State<PlaceSheet> {
   double? _trip;
 
   List<String> _photos = const [];
+  final _shown = ValueNotifier<List<String>>(const []);
 
   final Set<String> _queued = {};
+
+  /// Found but not loaded yet: the row asks for them as it is scrolled.
+  final List<String> _later = [];
+  int _loading = 0, _goal = 8;
 
   final Map<String, int> _photoRank = {};
 
@@ -466,7 +471,10 @@ class _PlaceSheetState extends State<PlaceSheet> {
             }
           }
         });
-        if (!byName) unawaited(_askSite(det));
+        if (!byName) {
+          _queuePhotos(PlaceMedia.picturesOf(det.tags), rank: 0);
+          unawaited(_askSite(det));
+        }
         if (byName) {
           _askByName(tappedName, st.locale.languageCode);
         }
@@ -539,8 +547,8 @@ class _PlaceSheetState extends State<PlaceSheet> {
   Future<void> _askSite(PlaceDetails d) async {
     final site = d.website;
     if (site == null || !_reviewed) return;
-    final u = await SitePicture().of(site);
-    if (u != null && mounted) _queuePhotos([u], rank: 1);
+    final got = await SitePicture().of(site);
+    if (mounted) _queuePhotos(got, rank: 1);
   }
 
   String get _kindKey {
@@ -555,6 +563,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
         await PlaceMedia().byName(p.lat, p.lon, name, locale: locale);
     if (!mounted || d == null) return;
     _log('by name');
+    _queuePhotos(PlaceMedia.picturesOf(d.tags), rank: 0);
     unawaited(_askSite(d));
     setState(() {
       _det = d;
@@ -573,6 +582,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
   @override
   void dispose() {
     _patience?.cancel();
+    _shown.dispose();
     super.dispose();
   }
 
@@ -633,12 +643,32 @@ class _PlaceSheetState extends State<PlaceSheet> {
     for (final u in urls) {
       final r = rank * 1000 + _photoRank.length;
       if (!_photoRank.containsKey(u) || _photoRank[u]! > r) _photoRank[u] = r;
-      if (_queued.contains(u)) continue;
-      _queued.add(u);
+      if (_queued.add(u)) _later.add(u);
+    }
+    _feed();
+  }
+
+  void _morePhotos() {
+    if (_later.isEmpty || _loading > 0) return;
+    _goal = _photos.length + 6;
+    _feed();
+  }
+
+  void _feed() {
+    _later.sort((x, y) => _rankOf(x).compareTo(_rankOf(y)));
+    final row = _photos.where((u) => !StreetPhotos.isStreet(u)).length;
+    for (final u in [..._later]) {
+      // Street pictures stand apart and never wait.
+      final street = StreetPhotos.isStreet(u);
+      if (!street && row + _loading >= _goal) continue;
+      _later.remove(u);
+      if (!street) _loading++;
       // ignore: discarded_futures
-      PhotoCache.I.get(u).then((b) {
+      PhotoCache.I.get(u).then((b) async {
+        final good = b != null && (street || await PhotoCache.worthy(b));
+        if (!street) _loading--;
         if (!mounted) return;
-        if (b == null) return; // dead URL — it was never shown at all
+        if (!good) return _feed();
         if (_photos.contains(u)) return;
         final ordered = [..._photos, u]..sort(
           (x, y) => _rankOf(x).compareTo(_rankOf(y)),
@@ -647,6 +677,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
           _log(StreetPhotos.isStreet(u) ? 'street' : 'photo');
         }
         setState(() => _photos = ordered);
+        _shown.value = ordered;
         _showStreet();
       });
     }
@@ -1039,6 +1070,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
           photos: row,
           loading: _awaiting,
           onTap: _openPhoto,
+          onNearEnd: _morePhotos,
         ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 18),
@@ -1271,8 +1303,9 @@ class _PlaceSheetState extends State<PlaceSheet> {
     Navigator.of(context).push(
       PageRouteBuilder(
         pageBuilder: (_, _, _) => _PhotoViewer(
-          photos: _photos.where((u) => streetRef(u) == null).toList(),
+          photos: _shown,
           start: url,
+          onNearEnd: _morePhotos,
         ),
         transitionsBuilder: (_, a, _, c) => FadeTransition(opacity: a, child: c),
       ),
@@ -1694,9 +1727,14 @@ class _AmenityChip extends StatelessWidget {
 }
 
 class _PhotoViewer extends StatefulWidget {
-  const _PhotoViewer({required this.photos, required this.start});
-  final List<String> photos;
+  const _PhotoViewer({
+    required this.photos,
+    required this.start,
+    required this.onNearEnd,
+  });
+  final ValueNotifier<List<String>> photos;
   final String start;
+  final VoidCallback onNearEnd;
 
   @override
   State<_PhotoViewer> createState() => _PhotoViewerState();
@@ -1705,16 +1743,37 @@ class _PhotoViewer extends StatefulWidget {
 class _PhotoViewerState extends State<_PhotoViewer> {
   late final PageController _pc;
   late int _i;
+  final List<String> _all = [];
+
+  /// Late pictures join at the end, so the open page never moves.
+  void _join() {
+    final more = [
+      for (final u in widget.photos.value)
+        if (streetRef(u) == null && !_all.contains(u)) u,
+    ];
+    if (more.isEmpty) return;
+    _all.addAll(more);
+    if (mounted) setState(() {});
+  }
+
+  void _turned(int i) {
+    setState(() => _i = i);
+    if (i >= _all.length - 3) widget.onNearEnd();
+  }
 
   @override
   void initState() {
     super.initState();
-    _i = widget.photos.indexOf(widget.start).clamp(0, widget.photos.length);
+    _all.addAll(widget.photos.value.where((u) => streetRef(u) == null));
+    widget.photos.addListener(_join);
+    _i = _all.indexOf(widget.start).clamp(0, _all.length);
+    if (_i >= _all.length - 3) widget.onNearEnd();
     _pc = PageController(initialPage: _i);
   }
 
   @override
   void dispose() {
+    widget.photos.removeListener(_join);
     _pc.dispose();
     super.dispose();
   }
@@ -1728,13 +1787,13 @@ class _PhotoViewerState extends State<_PhotoViewer> {
         children: [
           PageView.builder(
             controller: _pc,
-            itemCount: widget.photos.length,
-            onPageChanged: (i) => setState(() => _i = i),
+            itemCount: _all.length,
+            onPageChanged: _turned,
             itemBuilder: (_, i) => InteractiveViewer(
               maxScale: 4,
               child: Center(
                 child: FutureBuilder<Uint8List?>(
-                  future: PhotoCache.I.get(widget.photos[i]),
+                  future: PhotoCache.I.get(_all[i]),
                   builder: (_, snap) => snap.data == null
                       ? const CircularProgressIndicator(strokeWidth: 2)
                       : Image.memory(snap.data!, fit: BoxFit.contain),
@@ -1754,12 +1813,12 @@ class _PhotoViewerState extends State<_PhotoViewer> {
               ),
             ),
           ),
-          if (widget.photos.length > 1)
+          if (_all.length > 1)
             Positioned(
               right: 16,
               top: top + 18,
               child: Text(
-                '${_i + 1}/${widget.photos.length}',
+                '${_i + 1}/${_all.length}',
                 style: const TextStyle(
                   color: Colors.white,
                   fontWeight: FontWeight.w700,

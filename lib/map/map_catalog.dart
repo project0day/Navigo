@@ -1,10 +1,11 @@
-/// The three basemaps as the UI shows them: title and preview colors.
+/// The basemaps as the UI shows them: title and preview colors.
 library;
 
 import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
 
 class MapStyleInfo {
   const MapStyleInfo({
@@ -24,7 +25,7 @@ class MapStyleInfo {
   /// Preview palette (the real basemap values).
   final Color land, park, water, road;
 
-  String title() => S.of(titleKey);
+  String title() => style.plain ? pt(titleKey) : S.of(titleKey);
 }
 
 const List<MapStyleInfo> kMapStyleCatalog = [
@@ -45,6 +46,24 @@ const List<MapStyleInfo> kMapStyleCatalog = [
     park: Color(0xFF005C58),
     water: Color(0xFF1C3280),
     road: Color(0xFFA4AED0),
+  ),
+  MapStyleInfo(
+    style: MapStyle.white,
+    titleKey: 'mapWhite',
+    dark: false,
+    land: Color(0xFFF7F6F6),
+    park: Color(0xFFC3F1D5),
+    water: Color(0xFF90DAEE),
+    road: Color(0xFFABBCD6),
+  ),
+  MapStyleInfo(
+    style: MapStyle.black,
+    titleKey: 'mapBlack',
+    dark: true,
+    land: Color(0xFF1C2A40),
+    park: Color(0xFF144A57),
+    water: Color(0xFF00102E),
+    road: Color(0xFF47688A),
   ),
   MapStyleInfo(
     style: MapStyle.satellite,

@@ -94,6 +94,9 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableHcpp"
+            android:value="true" />
 
         <!-- v5.7: navigation foreground service (locked-screen guidance +
              the turn-by-turn notification). -->
@@ -108,6 +111,11 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/desk_widget"/>
+        </receiver>
+        <receiver android:name=".FlybyReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+            </intent-filter>
         </receiver>
         <receiver android:name=".LeaveReceiver" android:exported="false">
             <intent-filter>

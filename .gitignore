@@ -49,3 +49,8 @@ app.*.map.json
 # Built APKs are published through GitHub Releases, not the repository.
 *.apk
 *.aab
+
+# Addresses of our own services, passed with --dart-define-from-file.
+/keys.json
+/worker/.dev.vars
+/worker/.wrangler/

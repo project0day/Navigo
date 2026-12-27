@@ -141,11 +141,18 @@ class WikiService {
   Future<Map<String, dynamic>?> _getJson(
     String url, {
     Duration timeout = const Duration(seconds: 6),
+    bool again = true,
   }) async {
     try {
       final res = await _client
           .get(Uri.parse(url), headers: _ua)
           .timeout(timeout);
+      if (res.statusCode == 429 && again) {
+        final s = int.tryParse(res.headers['retry-after'] ?? '') ?? 2;
+        if (s > 5) return null;
+        await Future<void>.delayed(Duration(milliseconds: s * 1000 + 300));
+        return _getJson(url, timeout: timeout, again: false);
+      }
       if (res.statusCode != 200) return null;
       final j = jsonDecode(res.body);
       return j is Map<String, dynamic> ? j : null;
@@ -194,7 +201,7 @@ class WikiService {
       lang: lang,
       description: (desc == null || desc.isEmpty) ? null : desc,
       extract: (extract == null || extract.isEmpty) ? null : extract,
-      image: image,
+      image: image == null ? null : _plain(image),
       pageUrl: page,
       lat: lat,
       lon: lon,
@@ -343,7 +350,7 @@ class WikiService {
       if (!okMime) continue;
       final thumb =
           (ii.first['thumburl'] ?? ii.first['url']) as String?;
-      if (thumb != null && thumb.isNotEmpty) out[title] = thumb;
+      if (thumb != null && thumb.isNotEmpty) out[title] = _plain(thumb);
     }
     return out;
   }
@@ -352,51 +359,166 @@ class WikiService {
     r'(flag|blason|coat[\s_-]?of[\s_-]?arms|logo|logotype|locator|'
     r'(?<![a-z])(map|plans?|coupe|section|elevation|élévation|grundriss|'
     r'floor|diagram|schema|schéma|rdc|drawing|dessin)(?![a-z])|'
-    r'situation|blank|armorial|карта|план|герб|флаг|схема|чертёж)',
+    r'situation|blank|armorial|orthophoto|hydro|znieff|inondable|portrait|карта|план|герб|флаг|схема|чертёж)',
     caseSensitive: false,
   );
 
-  /// Pictures of an album on Commons, the most relevant first.
-  Future<List<String>> _album(String category) async {
+  static const _picProps = {
+    'prop': 'imageinfo|coordinates',
+    'iiprop': 'url|mime|size|extmetadata',
+    'iiextmetadatafilter': 'DateTimeOriginal',
+    'iiurlwidth': '960',
+    'colimit': '50',
+  };
+
+  Future<Map<String, dynamic>?> _commons(Map<String, String> q) => _getJson(
+        Uri.https('commons.wikimedia.org', '/w/api.php', {
+          'action': 'query',
+          'format': 'json',
+          'origin': '*',
+          ..._picProps,
+          ...q,
+        }).toString(),
+        timeout: const Duration(seconds: 8),
+      );
+
+  /// Photographs taken within [reachM] of the point.
+  Future<List<String>> _takenNear(double lat, double lon, int reachM,
+          [String words = '']) async =>
+      albumOf(await _commons({
+        'generator': 'search',
+        'gsrsearch': '$words nearcoord:${reachM}m,'
+                '${lat.toStringAsFixed(4)},${lon.toStringAsFixed(4)} '
+                'filetype:bitmap'
+            .trim(),
+        'gsrnamespace': '6',
+        'gsrlimit': '40',
+      }));
+
+  /// Pictures of an album on Commons. The search takes Orléans and Orleans
+  /// for one word, so the album is read by its exact title, and the albums
+  /// inside it only count when taken on the spot.
+  Future<List<String>> _album(
+      String category, double lat, double lon, int reachM) async {
     final name = category
         .replaceFirst(RegExp(r'^category:', caseSensitive: false), '')
         .replaceAll('_', ' ')
         .replaceAll('"', '')
         .trim();
     if (name.isEmpty) return const [];
-    Future<List<String>> ask(String word) async {
-      final j = await _getJson(
-        'https://commons.wikimedia.org/w/api.php'
-        '?action=query&format=json&origin=*&generator=search'
-        '&gsrsearch=${Uri.encodeComponent('$word:"$name" filetype:bitmap')}'
-        '&gsrnamespace=6&gsrlimit=30'
-        '&prop=imageinfo&iiprop=url%7Cmime%7Csize&iiurlwidth=960',
-        timeout: const Duration(seconds: 8),
-      );
-      return albumOf(j);
-    }
-
-    final own = await ask('incategory');
-    if (own.length >= 4) return own;
-    return {...own, ...await ask('deepcat')}.toList();
+    final own = albumOf(
+      await _commons({
+        'generator': 'categorymembers',
+        'gcmtitle': 'Category:$name',
+        'gcmtype': 'file',
+        'gcmlimit': '50',
+      }),
+      lat: lat,
+      lon: lon,
+      reachM: math.max(reachM, 3000),
+    );
+    if (own.length >= 10) return own;
+    return {
+      ...own,
+      ...await _takenNear(lat, lon, reachM, 'deepcat:"$name"'),
+    }.toList();
   }
 
-  /// Usable photographs of a Commons answer in the order of the search.
-  static List<String> albumOf(Map<String, dynamic>? j) {
+  static const _homeLang = {
+    'Q142': 'fr', 'Q183': 'de', 'Q40': 'de', 'Q29': 'es', 'Q96': 'es',
+    'Q414': 'es', 'Q159': 'ru', 'Q184': 'ru',
+  };
+
+  /// The pictures of the articles about a place, in the order of the text.
+  Future<List<String>> _articlePictures(
+      Map<String, String> articles, double lat, double lon, int reachM) async {
+    final lists = await Future.wait([
+      for (final e in articles.entries)
+        _getJson('https://${e.key}.wikipedia.org/api/rest_v1/page/media-list/'
+            '${Uri.encodeComponent(e.value)}'),
+    ]);
+    final files = <String>{
+      for (final j in lists)
+        for (final i in (j?['items'] as List?) ?? const [])
+          if (i is Map && i['type'] == 'image')
+            '${i['title']}'.replaceAll('_', ' ').split(':').skip(1).join(':'),
+    }.where((f) => _jpeg.hasMatch(f) && !_junkFile.hasMatch(f)).take(50);
+    if (files.isEmpty) return const [];
+    final j = await _commons({'titles': files.map((f) => 'File:$f').join('|')});
+    return albumOf(
+      j,
+      lat: lat,
+      lon: lon,
+      reachM: reachM,
+      names: articles.values.toSet(),
+      order: files.toList(),
+    );
+  }
+
+  /// One picture has one address, whoever has named it.
+  static String _plain(String url) {
+    final i = url.indexOf('?');
+    return i > 0 && url.contains('wikimedia.org/') ? url.substring(0, i) : url;
+  }
+
+  static final RegExp _jpeg = RegExp(r'\.jpe?g$', caseSensitive: false);
+  static final RegExp _past =
+      RegExp(r'(?<!\d)(1[0-8]\d\d|19[0-6]\d)(?!\d)');
+
+  /// Every word of one of [names] stands in the file title.
+  static bool _names(Iterable<String> names, String title) {
+    final words = _tokens(title);
+    return names.any((n) {
+      final a = _tokens(n.split(RegExp(r'[(,]')).first);
+      return a.isNotEmpty && a.every(words.contains);
+    });
+  }
+
+  /// Usable photographs of a Commons answer in the order of the search, or
+  /// of [order]. A picture taken further than [reachM] is of another place;
+  /// one that does not tell where has to carry one of [names], if given.
+  static List<String> albumOf(
+    Map<String, dynamic>? j, {
+    double? lat,
+    double? lon,
+    int reachM = 0,
+    Set<String>? names,
+    List<String>? order,
+  }) {
+    int at(Map<String, dynamic> p) {
+      if (order == null) return (p['index'] as num?)?.toInt() ?? 99;
+      final i = order.indexOf('${p['title']}'.split(':').skip(1).join(':'));
+      return i < 0 ? 99 : i;
+    }
+
     final pages = [
       for (final p in (j?['query']?['pages'] as Map?)?.values ?? const [])
         if (p is Map<String, dynamic>) p,
-    ]..sort((a, b) =>
-        ((a['index'] as num?) ?? 99).compareTo((b['index'] as num?) ?? 99));
+    ]..sort((a, b) {
+        final d = at(a) - at(b);
+        return d != 0 ? d : '${a['title']}'.compareTo('${b['title']}');
+      });
     final wide = <String>[], tall = <String>[];
     for (final p in pages) {
-      if (_junkFile.hasMatch('${p['title']}')) continue;
+      final title = '${p['title']}';
+      if (_junkFile.hasMatch(title) || _past.hasMatch(title)) continue;
       final ii = (p['imageinfo'] as List?)?.firstOrNull;
       if (ii is! Map || ii['mime'] != 'image/jpeg') continue;
       final w = (ii['width'] as num?) ?? 0, h = (ii['height'] as num?) ?? 0;
       final u = (ii['thumburl'] ?? ii['url']) as String?;
       if (u == null || u.isEmpty || w < 640 || h == 0 || w / h > 3) continue;
-      (w >= h ? wide : tall).add(u);
+      final meta = ii['extmetadata'];
+      final shot = meta is Map ? '${meta['DateTimeOriginal']?['value']}' : '';
+      if (_past.hasMatch(shot)) continue;
+      final spot = (p['coordinates'] as List?)?.firstOrNull;
+      if (spot is Map && lat != null && lon != null && reachM > 0) {
+        final far = _meters(lat, lon, (spot['lat'] as num).toDouble(),
+            (spot['lon'] as num).toDouble());
+        if (far > reachM) continue;
+      } else if (names != null && !_names(names, title)) {
+        continue;
+      }
+      (w >= h ? wide : tall).add(_plain(u));
     }
     return [...wide, ...tall];
   }
@@ -454,7 +576,7 @@ class WikiService {
       if (mime != 'image/jpeg' && mime != 'image/png') continue;
       final thumb =
           (ii.first['thumburl'] ?? ii.first['url']) as String?;
-      if (thumb != null && thumb.isNotEmpty) out.add(thumb);
+      if (thumb != null && thumb.isNotEmpty) out.add(_plain(thumb));
     }
     return out;
   }
@@ -484,10 +606,7 @@ class WikiService {
   }) async {
     final placeName = (name ?? '').trim();
     final cls = (category ?? '').toLowerCase();
-    final isCityLike = const [
-      'city', 'town', 'village', 'municipality', 'borough', 'suburb',
-      'quarter', 'hamlet',
-    ].any(addrType?.toLowerCase().contains ?? (String _) => false);
+    final isCityLike = settled(cls) || settled(addrType);
     final isLandmark = const [
       'monument', 'memorial', 'attraction', 'castle', 'fort', 'museum',
       'historic', 'church', 'cathedral', 'tower', 'palace', 'artwork',
@@ -520,13 +639,8 @@ class WikiService {
 
     // 1 ── EXACT image sources: OSM image / wikimedia_commons first.
     String? imageFile;
-    String? imageUrl;
-    if (imageTag != null && imageTag.isNotEmpty) {
-      if (imageTag.toLowerCase().startsWith('file:')) {
-        imageFile = imageTag;
-      } else if (imageTag.startsWith('http')) {
-        imageUrl = imageTag;
-      }
+    if (imageTag != null && imageTag.toLowerCase().startsWith('file:')) {
+      imageFile = imageTag;
     }
     if (imageFile == null && commonsTag != null && commonsTag.isNotEmpty) {
       if (commonsTag.toLowerCase().startsWith('file:')) {
@@ -540,7 +654,18 @@ class WikiService {
     String? emblemFile;
     int? population;
 
-    final ent = await entF;
+    var ent = await entF;
+    if (ent == null) {
+      sum = await _pageByPlace(
+        lat: lat,
+        lon: lon,
+        name: placeName,
+        langOrder: langOrder,
+        isCityLike: isCityLike,
+        isLandmark: isLandmark,
+      );
+      if (sum?.qid != null) ent = await _entityFull(sum!.qid!);
+    }
     if (ent != null) {
       // P18 photo of the entity; flag/coat of arms may be a file name OR a
       // link to the «flag of X» item (P163 → Q… → P18); P94 is the legacy
@@ -571,7 +696,6 @@ class WikiService {
       }
     }
 
-    if (imageUrl != null) onPhotos?.call([imageUrl], 0);
     if (imageFile != null) files.add(imageFile);
     final thumbsF = _fileThumbs(files, 960);
     final exactKey = imageFile == null
@@ -583,7 +707,7 @@ class WikiService {
     }).catchError((_) {});
 
     // 2 ── The wiki PAGE: sitelinks (exact) → geosearch (strict) → search.
-    if (ent != null) {
+    if (sum == null && ent != null) {
       for (final l in langOrder) {
         final link = ent.sitelinks['${l}wiki']?['title'] as String?;
         if (link != null && link.isNotEmpty) {
@@ -618,22 +742,46 @@ class WikiService {
       onPhotos?.call([pageImage], 1);
     }
 
-    // 3 ── the album of the place, found by its tag, entity or article.
-    final page = ent == null && sum?.qid != null && !isCityLike
-        ? await _entityFull(sum!.qid!)
-        : ent;
+    // 3 ── the album of the place, found by its tag, entity or article,
+    // and the pictures of the articles.
     final tagged = commonsTag != null &&
             commonsTag.toLowerCase().startsWith('category:')
         ? commonsTag
         : null;
-    final named = page == null ? null : _bestClaim(page.claims, 'P373');
+    final named = ent == null ? null : _bestClaim(ent.claims, 'P373');
     final album = tagged ?? (named is String ? named : null);
-    if (album != null && !isCityLike) {
-      final got = await _album(album);
-      if (got.isNotEmpty) onPhotos?.call(got.take(12).toList(), 2);
+    final reach = isCityLike
+        ? _cityReach[cls] ?? _cityReach[addrType?.toLowerCase()] ?? 2500
+        : math.max(500, reachOf(category));
+    void take(List<String> got) {
+      if (got.isNotEmpty) onPhotos?.call(got, 2);
       photos.addAll(got);
     }
+
+    if (album != null && !isCityLike) {
+      take(await _album(album, lat, lon, reach));
+    }
     photos.addAll(await commonsF);
+    final articles = <String, String>{};
+    if (photos.length < 10) {
+      final land = ent == null ? null : _bestClaim(ent.claims, 'P17');
+      final home = _homeLang[land is Map ? land['id'] : null] ?? 'en';
+      for (final l in {home, 'en', 'fr', 'de'}) {
+        final t = ent?.sitelinks['${l}wiki']?['title'];
+        if (t is String && articles.length < 2) articles[l] = t;
+      }
+      if (articles.isEmpty && sum != null) articles[sum.lang] = sum.title;
+      if (articles.isNotEmpty) {
+        take(await _articlePictures(articles, lat, lon, reach));
+      }
+    }
+    if (isCityLike && photos.length < 16) {
+      // A small place is all within reach; a town has to be named.
+      final word = reach <= 3000
+          ? ''
+          : 'intitle:"${articles.values.firstOrNull ?? placeName}"';
+      take(await _takenNear(lat, lon, math.min(reach, 5000), word));
+    }
 
     // 4 ── Resolve File: titles → thumb URLs (ONE batched call) and the
     // flag/emblem thumbs — both branches were independent, now parallel.
@@ -655,10 +803,9 @@ class WikiService {
       final t = thumbs[imageFile.startsWith('File:') ? imageFile : 'File:$imageFile'];
       if (t != null) photos.insert(0, t);
     }
-    if (imageUrl != null) photos.insert(0, imageUrl);
     if (pageImage != null && !_junkFile.hasMatch(Uri.tryParse(pageImage)?.path ?? pageImage)) {
       photos.removeWhere((p) => p == pageImage);
-      photos.insert(imageUrl != null || imageFile != null ? 1 : 0, pageImage);
+      photos.insert(photos.isNotEmpty && imageFile != null ? 1 : 0, pageImage);
     }
 
     // Dedupe, cap the carousel.
@@ -666,7 +813,7 @@ class WikiService {
     final unique = <String>[];
     for (final p in photos) {
       if (seen.add(p)) unique.add(p);
-      if (unique.length >= 14) break;
+      if (unique.length >= 30) break;
     }
 
     final small = await smallF;
@@ -704,7 +851,7 @@ class WikiService {
       lon: lon,
       name: name.trim(),
       langOrder: <String>[locale, 'ru', 'fr', 'en'].toSet().toList(),
-      isCityLike: _cityWords.any(cls.contains),
+      isCityLike: settled(cls),
       isLandmark: [..._landmarkWords, ..._wideWords].any(cls.contains),
     );
     if (s == null) return null;
@@ -716,10 +863,16 @@ class WikiService {
     return w.hasAny ? w : null;
   }
 
-  static const _cityWords = [
-    'city', 'town', 'village', 'municipality', 'borough', 'suburb',
-    'quarter', 'hamlet',
-  ];
+  /// Metres around the label of a town, a village, a district.
+  static const _cityReach = {
+    'capital': 12000, 'city': 12000, 'municipality': 8000, 'town': 6000,
+    'borough': 4000, 'suburb': 3000, 'village': 2500, 'quarter': 1500,
+    'neighbourhood': 1200, 'hamlet': 1500, 'locality': 1500,
+    'isolated_dwelling': 1000,
+  };
+
+  static bool settled(String? cls) =>
+      _cityReach.containsKey((cls ?? '').trim().toLowerCase());
   static const _landmarkWords = [
     'monument', 'memorial', 'attraction', 'castle', 'fort', 'museum',
     'historic', 'church', 'cathedral', 'tower', 'palace', 'artwork',

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:navigo/map/transit_net.dart';
 import 'package:navigo/places/air.dart';
 import 'package:navigo/places/fires.dart';
+import 'package:navigo/places/wildfires.dart';
 
 const _deg = 1 / 111320;
 
@@ -89,6 +90,58 @@ void main() {
     expect((s.stops.single['properties'] as Map)['class'], 'tram');
   });
 
+  test('station signs', () {
+    String sign(String route, String ref, String network) =>
+        NetTile.signOf({'route': route, 'ref': ref, 'network': network});
+    expect(sign('subway', '6', 'Metro'), 'm');
+    expect(sign('subway', 'U5', 'VBB'), 'u');
+    expect(sign('train', 'A', 'RER'), 'rer');
+    expect(sign('light_rail', 'S7', 'S-Bahn Berlin'), 's');
+    expect(sign('train', 'J', 'Transilien'), '');
+    expect(sign('tram', 'B', 'TBM'), '');
+  });
+
+  test('signs of one station stand together', () {
+    Map<String, dynamic> node(int id, String name, double x) => {
+          'type': 'node',
+          'id': id,
+          'lat': 0.0,
+          'lon': x * _deg,
+          'tags': {'name': name},
+        };
+    Map<String, dynamic> line(int id, String ref, String route, String net) {
+      final r = _rel(id, ref, '#ED164B', [1], route: route);
+      (r['tags'] as Map)['network'] = net;
+      return r;
+    }
+
+    final s = _build([
+      line(1, 'U5', 'subway', 'VBB'),
+      line(2, 'S7', 'light_rail', 'S-Bahn Berlin'),
+      line(3, 'M4', 'tram', 'VBB'),
+      _way(1, [(0, 0), (500, 0)]),
+      node(901, 'U Alexanderplatz', 100),
+      node(902, 'S Alexanderplatz', 180),
+      node(903, 'Alexanderplatz', 150),
+    ]);
+    final p = [for (final f in s.stops) f['properties'] as Map];
+    expect(p, hasLength(2));
+    expect(p.first['m'], 's-u');
+    expect(p.first['f'], 's');
+    expect(p.first['name'], 'Alexanderplatz');
+    expect(p.last['class'], 'tram');
+    expect(p.last.containsKey('m'), isFalse);
+    expect(s.named, ['S Alexanderplatz', 'U Alexanderplatz']);
+  });
+
+  test('tiles of an earlier form are shown but renewed', () {
+    final t = NetTile.decode(
+        '{"w":{},"l":[],"s":[["Bir-Hakeim","metro",48.85,2.29]]}');
+    expect(t.old, isTrue);
+    expect(t.stops.single.mark, 'm');
+    expect(NetTile.decode(t.encode()).old, isFalse);
+  });
+
   test('line colours', () {
     expect(NetTile.hex('#abc'), '#AABBCC');
     expect(NetTile.hex('ED164B'), '#ED164B');
@@ -154,5 +207,34 @@ void main() {
     expect(f.single.power, 25);
     expect(f.single.seen, DateTime.utc(2026, 8, 10, 12, 30));
     expect(FireService.regionsFor(44.8, -0.6), ['Europe']);
+  });
+
+  test('wildfires: outline, age, share of ground, one badge per fire', () {
+    final now = DateTime.utc(2026, 12, 27);
+    String fire(String day, int ha) =>
+        '{"properties":{"FIREDATE":"$day 11:21:00","FINALDATE":"$day 11:21:00",'
+        '"PROVINCE":"Loiret","COMMUNE":"N.A.","AREA_HA":"$ha","CONIFER":"60",'
+        '"MIXED":"10","AGRIAREAS":"30"},"geometry":{"type":"Polygon",'
+        '"coordinates":[[[2,47],[2.1,47],[2.1,47.1],[2,47.1],[2,47]]]}}';
+    final got = WildfireService.parse(
+        'effis',
+        '{"features":[${fire('2026-12-20', 65)},${fire('2026-11-01', 90)},'
+            '${fire('2026-12-20', 4)}]}',
+        now);
+    expect(got, hasLength(1));
+    final f = got.single;
+    expect((f.name, f.ha, f.forest, f.fields), ('Loiret', 65, 70, 30));
+    expect(f.covers(47.05, 2.05), isTrue);
+    expect(f.covers(47.2, 2.05), isFalse);
+
+    String far(double lon) =>
+        '{"properties":{"iscurrent":"true","country":"X","fromdate":'
+        '"2026-12-12T00:00:00","datemodified":"2026-12-26T00:00:00",'
+        '"severitydata":{"severity":9000}},'
+        '"geometry":{"type":"Point","coordinates":[$lon,47]}}';
+    final big = WildfireService.parse(
+        'gdacs', '{"features":[${far(2)},${far(30)}]}', now);
+    expect(WildfireService.merge([...got, ...big]).map((w) => w.lon.round()),
+        [2, 30]);
   });
 }

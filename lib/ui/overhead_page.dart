@@ -6,13 +6,17 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_compass/flutter_compass.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:provider/provider.dart';
 
+import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/sky.dart';
 import '../core/strings.dart';
+import '../places/flyby_alarm.dart';
 import '../places/place_text.dart';
 import '../places/space.dart';
 import '../places/swarm.dart';
+import '../route/nav_notifications.dart';
 import 'sky_parts.dart';
 
 enum SpotKind { gps, last, home, map }
@@ -246,6 +250,7 @@ class _OverheadPageState extends State<OverheadPage> {
                           fontSize: 17, height: 1.4, color: Night.text),
                     ),
                   ),
+                const _Remind(),
                 if (next.length > 1) ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4, 24, 4, 4),
@@ -510,6 +515,58 @@ class _OverheadPageState extends State<OverheadPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Turns the reminder on or off and lets the phone know.
+Future<void> switchFlyby(AppState st, bool on) async {
+  if (on) await NavNotifications.askNotify();
+  await st.setFlyby(on);
+  await FlybyAlarm.plan(st, force: true);
+}
+
+class _Remind extends StatelessWidget {
+  const _Remind();
+
+  @override
+  Widget build(BuildContext context) {
+    final st = context.watch<AppState>();
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 16, 0, 0),
+      child: MergeSemantics(
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    pt('flyRemind'),
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: Night.text,
+                    ),
+                  ),
+                  Text(
+                    pt('flyRemindSub'),
+                    style: const TextStyle(
+                        fontSize: 13.5, height: 1.4, color: Night.muted),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Switch(
+              value: st.flybyOn,
+              activeThumbColor: Night.onWarm,
+              activeTrackColor: Night.warm,
+              onChanged: (v) => switchFlyby(st, v),
+            ),
+          ],
+        ),
       ),
     );
   }

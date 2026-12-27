@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:http/http.dart' as http;
 
@@ -73,6 +74,19 @@ class PhotoCache {
     if (b[0] == 0xFF && b[1] == 0xD8) return true;
     if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;
     return b[0] == 0x52 && b[1] == 0x49 && b[8] == 0x57 && b[9] == 0x45;
+  }
+
+  /// Emblems, stamps and strips are no photographs.
+  static Future<bool> worthy(Uint8List b) async {
+    try {
+      final d = await ui.ImageDescriptor.encoded(
+          await ui.ImmutableBuffer.fromUint8List(b));
+      final w = d.width, h = d.height;
+      d.dispose();
+      return w >= 300 && h >= 200 && w < h * 3.2 && h < w * 2.6;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<Uint8List?> get(String url, {bool fresh = false}) {

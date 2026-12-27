@@ -48,7 +48,7 @@ extension _HomeGuide on _HomeScreenState {
     DLog.w('nav', 'tunnel=$under at ${n.s.round()}m');
     final before = state.renderedStyle;
     final old = _shot;
-    if (state.mapStyle == MapStyle.light && !state.nightShade) {
+    if (!state.mapStyle.isDark && !state.nightShade) {
       await _grabShot();
     }
     _tunnelBusy = false;
@@ -95,7 +95,9 @@ extension _HomeGuide on _HomeScreenState {
       offline: _offline,
     );
     if (transitRide == null) {
-      state.updateProgress(n.remainM, n.remainS, n.traveled);
+      final pace = state.traffic.pace;
+      state.updateProgress(n.remainM,
+          pace == null ? n.remainS : n.plannedS * pace, n.traveled);
       unawaited(engine.drawTraveled(state.traveledLine));
       _updateCarNotification(state);
     }
@@ -359,6 +361,8 @@ extension _HomeGuide on _HomeScreenState {
       driven: driven,
     );
     unawaited(engine.drawRoute(r.line));
+    // What was found on the old line does not fit the new one.
+    state.setTraffic(RouteTraffic(const [], const [], 0, pace: state.traffic.pace));
     unawaited(engine.drawJams(const []));
     unawaited(engine.drawEvents(const []));
     unawaited(_probeTraffic(r));

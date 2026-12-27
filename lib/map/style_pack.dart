@@ -35,6 +35,8 @@ StylePack packFor(MapStyle type) {
   final doc = switch (type) {
     MapStyle.light => cartoStyle(dark: false, lang: lang),
     MapStyle.dark => cartoStyle(dark: true, lang: lang),
+    MapStyle.white => cartoStyle(dark: false, plain: true, lang: lang),
+    MapStyle.black => cartoStyle(dark: true, plain: true, lang: lang),
     MapStyle.satellite => cartoStyle(dark: true, lang: lang, satellite: true),
   };
   return StylePack(

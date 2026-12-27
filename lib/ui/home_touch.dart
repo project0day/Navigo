@@ -184,6 +184,12 @@ extension _HomeTouch on _HomeScreenState {
       if (state.streetLayer && await _openStreetAt(coords)) {
         return;
       }
+      if (engine.extras.wildfireAt(coords.latitude, coords.longitude,
+          _metresFor(coords.latitude, 24)) case final wild?) {
+        _sheetBusy = false;
+        await showWildfire(context, wild);
+        return;
+      }
       if (engine.extras.fireAt(coords.latitude, coords.longitude,
           _metresFor(coords.latitude, 24)) case final fire?) {
         _sheetBusy = false;
@@ -193,7 +199,7 @@ extension _HomeTouch on _HomeScreenState {
       if (engine.extras.eventAt(coords.latitude, coords.longitude,
           _metresFor(coords.latitude, 24)) case final event?) {
         _sheetBusy = false;
-        await showRoadEvent(context, event);
+        await showRoadEvent(context, event, engine.extras);
         return;
       }
       if (state.car case final car?) {

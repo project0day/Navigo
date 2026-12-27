@@ -163,6 +163,34 @@ class PlaceMedia {
   static final Map<String, PlaceBundle> _cache = {};
   static final Map<String, PlaceDetails> _named = {};
 
+  static final _pmxFile = RegExp(
+      r'^(https://[^/]*panoramax[^/]*)/(?:main-pictures|images)/(.+)\.jpe?g$');
+  static final _uuid = RegExp(r'^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+
+  /// Pictures people tied to this very object on the map.
+  static List<String> picturesOf(Map<String, String> tags) {
+    final out = <String>{};
+    for (final e in tags.entries) {
+      final what = e.key.split(':').first;
+      for (final v in e.value.split(';').map((v) => v.trim())) {
+        if (what == 'panoramax' && _uuid.hasMatch(v)) {
+          out.add('https://api.panoramax.xyz/api/pictures/$v/sd.jpg');
+        }
+        if (what != 'image' || !v.startsWith('http')) continue;
+        final m = _pmxFile.firstMatch(v);
+        if (m == null) {
+          out.add(v);
+        } else if (m[1]!.contains('storage')) {
+          out.add('${m[1]}/derivates/${m[2]}/sd.jpg');
+        } else {
+          final id = m[2]!.split('/');
+          out.add('${m[1]}/api/pictures/${id.take(4).join()}-${id.last}/sd.jpg');
+        }
+      }
+    }
+    return out.toList();
+  }
+
   static Future<void> _nomQueue = Future<void>.value();
   static DateTime _lastNom = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -202,7 +230,7 @@ class PlaceMedia {
       );
     }
     PlaceWiki? kept(int days) {
-      final j = PlaceStore.get('w2|$key', age: Duration(days: days));
+      final j = PlaceStore.get('w3|$key', age: Duration(days: days));
       return j is Map<String, dynamic> ? PlaceWiki.fromJson(j) : null;
     }
 
@@ -215,11 +243,7 @@ class PlaceMedia {
     }
     // The tile class of the TAP — «city» means the user tapped a city
     // label (translations of settlement names must not be stripped).
-    final tapCls = (category ?? '').toLowerCase();
-    final tappedCityLike = const [
-      'city', 'town', 'village', 'hamlet', 'borough', 'suburb',
-      'quarter', 'neighbourhood', 'municipality', 'capital',
-    ].any(tapCls.contains);
+    final tappedCityLike = WikiService.settled(category);
     if (known == null && onWiki != null && name.trim().length >= 3) {
       _wiki
           .quickPage(
@@ -260,7 +284,7 @@ class PlaceMedia {
       final det = r[0] as PlaceDetails;
       final wiki = r[1] as PlaceWiki?;
       if (known == null && wiki != null && wiki.hasAny) {
-        PlaceStore.put('w2|$key', wiki.toJson());
+        PlaceStore.put('w3|$key', wiki.toJson());
       }
       // No answer is not an answer: it is asked for again.
       if (det.address.isEmpty) return;

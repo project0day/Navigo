@@ -14,8 +14,6 @@ import '../places/place_text.dart';
 import '../places/space.dart';
 import '../places/swarm.dart';
 import '../places/world.dart';
-import 'overhead_page.dart';
-import 'page_parts.dart';
 import 'sky_parts.dart';
 
 const _rad = math.pi / 180;
@@ -36,10 +34,8 @@ class EarthPage extends StatefulWidget {
     super.key,
     required this.lat,
     required this.lon,
-    required this.spots,
     this.me,
   });
-  final SkySpots spots;
   final double lat, lon;
   final (double, double)? me;
 
@@ -83,10 +79,19 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
   double _nearMix = 0;
   String _nearKey = '';
   Timer? _nearWait;
-  late final AnimationController _nearIn = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 350),
-  )..addListener(() => setState(() => _nearMix = _nearIn.value));
+  late final AnimationController _nearIn =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 350),
+      )..addListener(() {
+        _nearMix = _nearIn.value;
+        _moved.value++;
+      });
+
+  /// The globe alone is drawn anew when it moves, not the page.
+  final _moved = ValueNotifier(0);
+  final _bar = GlobalKey();
+  ui.Image? _lines;
 
   late final AnimationController _ease;
   (double, double, double) _fromView = (0, 0, 1), _toView = (0, 0, 1);
@@ -100,11 +105,10 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
         final k = Curves.easeInOutCubic.transform(_ease.value);
         final (a, o, z) = _fromView;
         final (a1, o1, z1) = _toView;
-        setState(() {
-          _lat = a + (a1 - a) * k;
-          _lon = turnDeg(0, o + turnDeg(0, o1 - o) * k);
-          _zoom = z * math.pow(z1 / z, k);
-        });
+        _lat = a + (a1 - a) * k;
+        _lon = turnDeg(0, o + turnDeg(0, o1 - o) * k);
+        _zoom = z * math.pow(z1 / z, k);
+        _moved.value++;
       });
     final rec = ui.PictureRecorder();
     Canvas(rec);
@@ -122,7 +126,11 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
 
   Future<void> _load() async {
     World.load().then((w) {
-      if (mounted) setState(() => _world = w);
+      if (!mounted) return;
+      setState(() {
+        _world = w;
+        _lines = w.draw(const (-180, -90, 180, 90), 4096, 2048, 1.7);
+      });
     }, onError: (Object e) => DLog.w('sky', 'world $e'));
     Space.I.crafts().then((s) {
       if (mounted) setState(() => _crafts = s);
@@ -185,7 +193,8 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
           return;
         }
         final old = _near;
-        setState(() => _near = _Near(box, a, b));
+        final lines = _world?.draw(box, a.width, a.height, 2.6);
+        setState(() => _near = _Near(box, a, b, lines));
         old?.dispose();
         _nearIn.forward(from: 0);
       } catch (e) {
@@ -359,6 +368,8 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
   void dispose() {
     _ease.dispose();
     _nearIn.dispose();
+    _moved.dispose();
+    _lines?.dispose();
     _nearWait?.cancel();
     _near?.dispose();
     _swarm?.close();
@@ -393,7 +404,8 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
     final dt = (t - _spunAt).inMicroseconds / 1e6;
     _spunAt = t;
     if (dt <= 0 || dt > 0.1) return;
-    setState(() => _turn(_vx * dt, _vy * dt, _radius));
+    _turn(_vx * dt, _vy * dt, _radius);
+    _moved.value++;
     final k = math.exp(-dt / 0.55);
     _vx *= k;
     _vy *= k;
@@ -412,9 +424,10 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
           final w = box.maxWidth, h = box.maxHeight;
           final base = math.min(w * 0.54, h * 0.33);
           final ready = _shader != null;
+          _center = Offset(w / 2, h * 0.40);
           _radius = base * _zoom;
-          final center = _center = Offset(w / 2, h * 0.40);
-          _sharpen(Size(w, h));
+          final dpr = MediaQuery.devicePixelRatioOf(context);
+          final inset = MediaQuery.paddingOf(context);
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -429,19 +442,22 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
                     _pull = 0;
                   },
                   onScaleUpdate: (d) {
-                    setState(() {
+                    void move() {
                       _zoom = (_zoom0 * d.scale).clamp(0.8, _most);
                       if (_chased != null) {
                         _pull += d.focalPointDelta.distance;
                         if (d.pointerCount > 1 || _pull < 30) return;
-                        _chased = null;
+                        setState(() => _chased = null);
                       }
                       _turn(
                         d.focalPointDelta.dx,
                         d.focalPointDelta.dy,
                         _radius,
                       );
-                    });
+                    }
+
+                    move();
+                    _moved.value++;
                   },
                   onScaleEnd: (d) {
                     final v = d.velocity.pixelsPerSecond;
@@ -460,33 +476,69 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
                     child: !ready
                         ? const SizedBox.expand()
                         : RepaintBoundary(
-                            child: CustomPaint(
-                              size: Size.infinite,
-                              painter: _GlobePainter(
-                                shader: _shader!,
-                                day: _day!,
-                                night: _night!,
-                                clouds: _clouds ?? _blank,
-                                fires: _fires ?? _blank,
-                                near: _near,
-                                nearMix: _nearMix,
-                                blank: _blank,
-                                world: _world,
-                                lights: _lightsOn,
-                                cloudsOn: _cloudsOn && _clouds != null,
-                                firesOn: _firesOn && _fires != null,
-                                view: GlobeView(center, _radius, _lat, _lon),
-                                frame: _swarmOn ? _frame : null,
-                                picked: _swarmOn ? _track : null,
-                                pads: _padsOn ? _launches : null,
-                                pad: _pad,
-                                at: at,
-                                crafts: _crafts,
-                                chased: _chased,
-                                me: widget.me,
-                              ),
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _moved,
+                              builder: (_, _, _) {
+                                _radius = base * _zoom;
+                                _sharpen(Size(w, h));
+                                return CustomPaint(
+                                  size: Size.infinite,
+                                  painter: _GlobePainter(
+                                    shader: _shader!,
+                                    day: _day!,
+                                    night: _night!,
+                                    clouds: _clouds ?? _blank,
+                                    fires: _fires ?? _blank,
+                                    near: _near,
+                                    nearMix: _nearMix,
+                                    blank: _blank,
+                                    world: _world,
+                                    lines: _lines,
+                                    dpr: dpr,
+                                    clear: Rect.fromLTRB(
+                                      0,
+                                      inset.top + 66,
+                                      w,
+                                      h -
+                                          20 -
+                                          inset.bottom -
+                                          (_bar.currentContext?.size?.height ??
+                                              240),
+                                    ),
+                                    lights: _lightsOn,
+                                    cloudsOn: _cloudsOn && _clouds != null,
+                                    firesOn: _firesOn && _fires != null,
+                                    view: _view,
+                                    frame: _swarmOn ? _frame : null,
+                                    picked: _swarmOn ? _track : null,
+                                    pads: _padsOn ? _launches : null,
+                                    pad: _pad,
+                                    at: at,
+                                    crafts: _crafts,
+                                    chased: _chased,
+                                    me: widget.me,
+                                  ),
+                                );
+                              },
                             ),
                           ),
+                  ),
+                ),
+              ),
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 0,
+                height: inset.top + 96,
+                child: const IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Color(0xCC05080F), Color(0x0005080F)],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -542,21 +594,7 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
                 left: 14,
                 right: 14,
                 bottom: 14 + MediaQuery.paddingOf(context).bottom,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _panel(at),
-                    const SizedBox(height: 10),
-                    NightButton(
-                      icon: Symbols.explore_rounded,
-                      text: pt('overOpen'),
-                      onTap: () => openLuxPage<void>(
-                        context,
-                        OverheadPage(spots: widget.spots),
-                      ),
-                    ),
-                  ],
-                ),
+                child: KeyedSubtree(key: _bar, child: _panel(at)),
               ),
             ],
           );
@@ -759,13 +797,15 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
 
 /// A sharp picture of a part of the ground.
 class _Near {
-  const _Near(this.box, this.day, this.night);
+  const _Near(this.box, this.day, this.night, this.lines);
 
   /// West, south, east, north.
   final (double, double, double, double) box;
   final ui.Image day, night;
+  final ui.Image? lines;
 
   void dispose() {
+    lines?.dispose();
     day.dispose();
     night.dispose();
   }
@@ -790,7 +830,9 @@ class _Near {
     final n = math.min(90.0, up(lat + half));
     final side = math.asin(math.min(1.0, size.width / 2 / radius)) / _rad;
     final across = math.min(
-        70.0, side * 1.15 / math.cos(math.min(70, lat.abs() + half * 0.6) * _rad));
+      70.0,
+      side * 1.15 / math.cos(math.min(70, lat.abs() + half * 0.6) * _rad),
+    );
     return (
       math.max(-180.0, down(lon - across)),
       s,
@@ -864,6 +906,9 @@ class _GlobePainter extends CustomPainter {
     required this.nearMix,
     required this.blank,
     required this.world,
+    required this.lines,
+    required this.dpr,
+    required this.clear,
     required this.lights,
     required this.cloudsOn,
     required this.firesOn,
@@ -884,6 +929,11 @@ class _GlobePainter extends CustomPainter {
   final double nearMix;
   final ui.Image blank;
   final World? world;
+  final ui.Image? lines;
+  final double dpr;
+
+  /// The part of the screen no controls cover.
+  final Rect clear;
   final bool lights, cloudsOn, firesOn;
   final GlobeView view;
   final SwarmFrame? frame;
@@ -894,6 +944,10 @@ class _GlobePainter extends CustomPainter {
   final List<NamedSat> crafts;
   final NamedSat? chased;
   final (double, double)? me;
+
+  static int _waySec = 0;
+  static NamedSat? _wayOf;
+  static List<SatPlace?> _way = const [];
 
   static const _other = Color(0xFFC9B2FF);
   static const _rocket = Color(0xFFFF8A5C);
@@ -916,7 +970,8 @@ class _GlobePainter extends CustomPainter {
       shader.setFloat(i++, v);
     }
     for (final (k, img) in [
-      day, night, clouds, fires, near?.day ?? blank, near?.night ?? blank, //
+      day, night, clouds, fires, near?.day ?? blank, near?.night ?? blank,
+      lines ?? blank, near?.lines ?? lines ?? blank, //
     ].indexed) {
       shader.setImageSampler(k, img, filterQuality: FilterQuality.medium);
     }
@@ -929,7 +984,6 @@ class _GlobePainter extends CustomPainter {
     );
 
     if (world case final w?) {
-      _borders(canvas, size, w);
       _names(canvas, size, w);
     }
     if (me case (final a, final b)) {
@@ -948,78 +1002,72 @@ class _GlobePainter extends CustomPainter {
     _launches(canvas, size);
   }
 
-  void _borders(Canvas canvas, Size size, World w) {
-    final b = w.borders;
-    final cc = math.cos(view.lat * _rad), sc = math.sin(view.lat * _rad);
-    final cl = math.cos(view.lon * _rad), sl = math.sin(view.lon * _rad);
-    final r = view.radius, cx = view.center.dx, cy = view.center.dy;
-    final out = Float32List(b.length ~/ 3 * 2);
-    var n = 0;
-    for (var i = 0; i < b.length; i += 6) {
-      final h = b[i] * cl + b[i + 1] * sl, z = b[i + 2];
-      if (z * sc + h * cc < 0.02) continue;
-      final x = cx + (b[i + 1] * cl - b[i] * sl) * r;
-      final y = cy - (z * cc - h * sc) * r;
-      if (x < -60 || y < -60 || x > size.width + 60 || y > size.height + 60) {
-        continue;
-      }
-      final h2 = b[i + 3] * cl + b[i + 4] * sl;
-      out[n++] = x;
-      out[n++] = y;
-      out[n++] = cx + (b[i + 4] * cl - b[i + 3] * sl) * r;
-      out[n++] = cy - (b[i + 5] * cc - h2 * sc) * r;
-    }
-    canvas.drawRawPoints(
-      ui.PointMode.lines,
-      Float32List.sublistView(out, 0, n),
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.34)
-        ..strokeWidth = r > 700 ? 1.1 : 0.7,
-    );
-  }
+  /// Names as ready pictures: a blurred shadow is dear to draw anew.
+  static final Map<String, (ui.Image, Size)> _tags = {};
+  static String _tagKey = '';
 
-  static final Map<String, TextPainter> _texts = {};
-  static String _lang = '';
+  (ui.Image, Size) _tag(Country c, String lang) {
+    final big = c.rank <= 2;
+    final t = TextPainter(
+      textDirection: TextDirection.ltr,
+      textAlign: TextAlign.center,
+      maxLines: 3,
+      text: TextSpan(
+        text: c.name(lang),
+        style: TextStyle(
+          fontSize: big ? 13.5 : 12,
+          height: 1.1,
+          fontWeight: big ? FontWeight.w800 : FontWeight.w600,
+          color: Colors.white,
+          shadows: const [Shadow(blurRadius: 5), Shadow(blurRadius: 2)],
+        ),
+      ),
+    )..layout();
+    // Lines break between words only.
+    t.layout(maxWidth: math.max(100, t.minIntrinsicWidth + 1));
+    final size = Size(t.width + 12, t.height + 12);
+    final rec = ui.PictureRecorder();
+    t.paint(Canvas(rec)..scale(dpr), const Offset(6, 6));
+    t.dispose();
+    final pic = rec.endRecording();
+    final img = pic.toImageSync(
+      (size.width * dpr).ceil(),
+      (size.height * dpr).ceil(),
+    );
+    pic.dispose();
+    return (img, size);
+  }
 
   void _names(Canvas canvas, Size size, World w) {
     final lang = S.current.languageCode;
-    if (lang != _lang) {
-      for (final t in _texts.values) {
-        t.dispose();
+    if (_tagKey != '$lang$dpr') {
+      for (final t in _tags.values) {
+        t.$1.dispose();
       }
-      _texts.clear();
-      _lang = lang;
+      _tags.clear();
+      _tagKey = '$lang$dpr';
     }
     final zoom = math.log(view.radius * math.pi / 256) / math.ln2;
     final taken = <Rect>[];
+    final paint = Paint()..filterQuality = FilterQuality.low;
     for (final c in w.countries) {
       if (c.from > zoom + 0.8) break;
       final s = view.spot(c.lat, c.lon);
-      if (s.$2 < 0.3 || !(Offset.zero & size).contains(s.$1)) continue;
-      final big = c.rank <= 2;
-      final t = _texts[c.names[1]] ??= TextPainter(
-        textDirection: TextDirection.ltr,
-        textAlign: TextAlign.center,
-        maxLines: 2,
-        text: TextSpan(
-          text: c.name(lang),
-          style: TextStyle(
-            fontSize: big ? 13.5 : 12,
-            height: 1.1,
-            fontWeight: big ? FontWeight.w800 : FontWeight.w600,
-            color: Colors.white,
-            shadows: const [Shadow(blurRadius: 5), Shadow(blurRadius: 2)],
-          ),
-        ),
-      )..layout(maxWidth: 110);
-      final box = Rect.fromCenter(
+      if (s.$2 < 0.3 || !clear.contains(s.$1)) continue;
+      final (img, box) = _tags[c.names[1]] ??= _tag(c, lang);
+      final at = Rect.fromCenter(
         center: s.$1,
-        width: t.width + 8,
-        height: t.height + 4,
+        width: box.width,
+        height: box.height,
       );
-      if (taken.any(box.overlaps)) continue;
-      taken.add(box);
-      t.paint(canvas, s.$1 - Offset(t.width / 2, t.height / 2));
+      if (taken.any(at.deflate(3).overlaps)) continue;
+      taken.add(at);
+      canvas.drawImageRect(
+        img,
+        Offset.zero & Size(img.width.toDouble(), img.height.toDouble()),
+        at.topLeft & Size(img.width / dpr, img.height / dpr),
+        paint,
+      );
     }
   }
 
@@ -1095,8 +1143,18 @@ class _GlobePainter extends CustomPainter {
     if (here == null) return;
     final color = craft.name == 'ISS' ? Night.warm : _other;
     final up = 1 + here.height / 6371;
+    final sec = t.millisecondsSinceEpoch ~/ 1000;
+    if (craft == (chased ?? crafts.first) &&
+        (_waySec != sec || _wayOf != craft)) {
+      _waySec = sec;
+      _wayOf = craft;
+      _way = [
+        for (var m = -92; m <= 92; m++)
+          sat.at(t.add(Duration(seconds: m * 30))),
+      ];
+    }
     (Offset, double)? spot(int m) {
-      final p = sat.at(t.add(Duration(seconds: m * 30)));
+      final p = _way[m + 92];
       return p == null ? null : view.spot(p.lat, p.lon, up);
     }
 

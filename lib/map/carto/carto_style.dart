@@ -28,14 +28,13 @@ const List<String> kTranslitClasses = [
   'town', 'village', 'hamlet', 'suburb', 'quarter', 'neighbourhood',
 ];
 
-/// Tap hit-test targets (top priority first).
 /// Chip bitmaps are drawn edge to edge (poi_chips.dart); this scale gives a
 /// ~21 dp disc on screen.
 const double kChipIconSize = 0.32;
 
 /// Style of the landmark names drawn over the basemap by [MapExtras].
-({String park, String shop, String halo}) landmarkInk(bool dark) {
-  final p = dark ? CartoPalette.night : CartoPalette.day;
+({String park, String shop, String halo}) landmarkInk(bool dark, [bool plain = false]) {
+  final p = CartoPalette.of(dark: dark, plain: plain);
   return (
     park: p.chipText('a-park'),
     shop: p.chipText('a-shop'),
@@ -43,6 +42,85 @@ const double kChipIconSize = 0.32;
   );
 }
 
+/// Style of station names, see [landmarkInk].
+({String text, String halo}) stationInk(bool dark, [bool plain = false]) {
+  final p = CartoPalette.of(dark: dark, plain: plain);
+  return (text: p.label, halo: p.halo);
+}
+
+/// Line widths by zoom, as drawn everywhere.
+const Map<String, List<double>> kRoadWidths = {
+  'road-service': [14, 0.6, 18, 4],
+  'road-minor': [12, 0.4, 14, 1.2, 18, 8],
+  'road-tertiary': [10, 0.4, 14, 1.8, 18, 10],
+  'road-secondary': [8, 0.4, 12, 1, 14, 2.2, 18, 12],
+  'road-primary': [7, 0.4, 12, 1.4, 14, 2.6, 18, 14],
+  'road-trunk': [5, 0.4, 10, 1.2, 14, 3, 18, 16],
+  'road-motorway': [4, 0.4, 8, 0.9, 12, 2, 14, 3.4, 18, 18],
+};
+
+/// Tiles end at level 14: closer than this there is nothing more to see and
+/// every frame gets several times dearer.
+const double kClosest = 21;
+
+/// Close up streets grow towards their real width, to hold what is on them.
+const Map<String, List<double>> kRoadWide = {
+  'service': [16, 1.65, 17, 4.5, 18, 11, 20, 42, 21, 84],
+  'minor': [16, 3.3, 17, 9, 18, 22, 20, 86, 21, 172],
+  'tertiary': [16, 4.3, 17, 10.5, 18, 25, 20, 96, 21, 192],
+  'secondary': [16, 5.2, 17, 12.5, 18, 29, 20, 110, 21, 220],
+  'primary': [16, 6.1, 17, 14, 18, 32, 20, 120, 21, 240],
+  'trunk': [16, 7, 17, 15.5, 18, 34, 20, 130, 21, 260],
+  'motorway': [16, 7.9, 17, 17, 18, 36, 20, 136, 21, 272],
+};
+
+/// Colours of a road and its edge. Close up the [wide] ones turn into asphalt,
+/// so that markings show on them.
+({Object fill, Object? edge}) roadInk(
+    String id, bool dark, bool wide, [bool plain = false]) {
+  final p = CartoPalette.of(dark: dark, plain: plain);
+  final fill = switch (id) {
+    'road-secondary' => p.secondary,
+    'road-primary' => p.primary,
+    'road-trunk' => p.trunk,
+    'road-motorway' => p.motorway,
+    _ => p.minor,
+  };
+  final fast = id == 'road-trunk' || id == 'road-motorway';
+  final edge = fast ? p.motorwayCasing : p.casing;
+  if (p.kerb case final kerb? when wide) {
+    return (
+      fill: fill,
+      edge: ['interpolate', ['linear'], ['zoom'], 15.5, edge!, 17, kerb],
+    );
+  }
+  if (!wide || fast) return (fill: fill, edge: edge);
+  List<Object> blend(Object from, String to) => [
+    'interpolate', ['linear'], ['zoom'],
+    15.5, from, 17, to, //
+  ];
+  final main = id == 'road-primary' || id == 'road-secondary';
+  if (dark) {
+    return (
+      fill: main
+          ? blend(id == 'road-primary' ? '#5E6B88' : '#55617D', '#3B4F72')
+          : blend('#4A5470', '#36465F'),
+      edge: null,
+    );
+  }
+  return (
+    fill: blend(fill, main ? '#BDC8D9' : '#CAD2DF'),
+    edge: blend(edge!, '#A9B5C7'),
+  );
+}
+
+/// Close up a pavement of about a fifth of the road runs on either side.
+double roadKerb(double w) => roadCasing(w) + (w > 4 ? w * 0.4 : 0);
+
+/// The edge line is this much wider than the road.
+double roadCasing(double w) => w + (w < 1 ? 0.6 : 1.6);
+
+/// Tap hit-test targets (top priority first).
 const List<String> kCartoPoiLayers = [
   'poi-airport',
   'poi-station',
@@ -175,11 +253,15 @@ const Set<String> _satRoads = {
 /// [satellite] draws imagery with the dark label set on top.
 String buildCartoStyle({
   required bool dark,
+  bool plain = false,
   String lang = 'en',
   bool satellite = false,
 }) {
-  if (satellite) dark = true;
-  final p = dark ? CartoPalette.night : CartoPalette.day;
+  if (satellite) {
+    dark = true;
+    plain = false;
+  }
+  final p = CartoPalette.of(dark: dark, plain: plain);
   final layers = <Map<String, dynamic>>[
     if (satellite) ...[
       {
@@ -267,6 +349,18 @@ String buildCartoStyle({
 
   // ── Land ──────────────────────────────────────────────────────────────
   add('background', 'background', paint: {'background-color': p.land});
+  final ground = zoom([
+    12, p.zonesLow['residential']!, 17, p.zonesHigh['residential']!, //
+  ]);
+  // Below everything green, or the small parks of a town disappear.
+  add(
+    'landuse-town',
+    'fill',
+    sourceLayer: 'landuse',
+    minzoom: 9,
+    filter: cls(['residential', 'suburb', 'quarter', 'neighbourhood']),
+    paint: {'fill-color': ground},
+  );
   add(
     'landcover-wood',
     'fill',
@@ -295,8 +389,7 @@ String buildCartoStyle({
     sourceLayer: 'landuse',
     minzoom: 9,
     filter: cls([
-      'residential', 'suburb', 'quarter', 'neighbourhood', 'commercial',
-      'retail', 'industrial', 'railway', 'hospital', 'school', 'college',
+      'commercial', 'retail', 'industrial', 'railway', 'hospital', 'school', 'college',
       'university', 'cemetery', 'stadium', 'pitch', 'military',
     ]),
     paint: {
@@ -322,6 +415,27 @@ String buildCartoStyle({
     minzoom: 11,
     filter: cls(['park', 'garden', 'playground', 'grass', 'recreation_ground']),
     paint: {'fill-color': p.park},
+  );
+
+  List<dynamic> walks(List<String> kinds) => [
+    'all',
+    // Squares and pavements come as areas: their outlines are no paths.
+    ['==', ['geometry-type'], 'LineString'],
+    ['!', ['in', ['get', 'brunnel'], ['literal', ['tunnel']]]],
+    ['in', ['coalesce', ['get', 'subclass'], ['get', 'class']], ['literal', kinds]],
+  ];
+  // In the colour of the ground: seen in parks and woods, not along streets.
+  add(
+    'path-park',
+    'line',
+    sourceLayer: 'transportation',
+    minzoom: 14.5,
+    filter: walks(['footway', 'path', 'cycleway', 'steps', 'bridleway']),
+    layout: {'line-cap': 'round', 'line-join': 'round'},
+    paint: {
+      'line-color': ground,
+      'line-width': expZoom([14.5, 0.6, 16, 1.4, 18, 3.4, 21, 14]),
+    },
   );
 
   // ── Water ─────────────────────────────────────────────────────────────
@@ -391,6 +505,30 @@ String buildCartoStyle({
   );
 
   // ── Roads ─────────────────────────────────────────────────────────────
+  add(
+    'road-track',
+    'line',
+    sourceLayer: 'transportation',
+    minzoom: 13.5,
+    filter: walks(['track', 'path', 'bridleway']),
+    layout: {'line-cap': 'round', 'line-join': 'round'},
+    paint: {
+      'line-color': p.path,
+      'line-width': expZoom([13.5, 0.5, 16, 1.3, 18, 3, 21, 12]),
+    },
+  );
+  add(
+    'road-walk',
+    'line',
+    sourceLayer: 'transportation',
+    minzoom: 14,
+    filter: walks(['pedestrian']),
+    layout: {'line-cap': 'round', 'line-join': 'round'},
+    paint: {
+      'line-color': p.path,
+      'line-width': expZoom([14, 0.7, 16, 2.4, 18, 8, 21, 56]),
+    },
+  );
   final notTunnel = notIn('brunnel', ['tunnel']);
   final roads = <({
     String id,
@@ -401,29 +539,27 @@ String buildCartoStyle({
     List<double>? dash,
     String? casing,
   })>[
-    (id: 'road-path', classes: ['path', 'track'], color: p.path,
-        widths: [14, 0.6, 18, 1.6], minzoom: 14, dash: [2, 2], casing: null),
     (id: 'rail', classes: ['rail', 'transit'], color: p.rail,
         widths: [10, 0.5, 14, 1, 18, 2], minzoom: 10, dash: null, casing: null),
     (id: 'road-service', classes: ['service'], color: p.minor,
-        widths: [14, 0.6, 18, 4], minzoom: 14, dash: null, casing: p.casing),
+        widths: kRoadWidths['road-service']!, minzoom: 14, dash: null, casing: p.casing),
     (id: 'road-minor', classes: ['minor'], color: p.minor,
-        widths: [12, 0.4, 14, 1.2, 18, 8], minzoom: 12, dash: null,
+        widths: kRoadWidths['road-minor']!, minzoom: 12, dash: null,
         casing: p.casing),
     (id: 'road-tertiary', classes: ['tertiary'], color: p.minor,
-        widths: [10, 0.4, 14, 1.8, 18, 10], minzoom: 10, dash: null,
+        widths: kRoadWidths['road-tertiary']!, minzoom: 10, dash: null,
         casing: p.casing),
     (id: 'road-secondary', classes: ['secondary'], color: p.secondary,
-        widths: [8, 0.4, 12, 1, 14, 2.2, 18, 12], minzoom: 8, dash: null,
+        widths: kRoadWidths['road-secondary']!, minzoom: 8, dash: null,
         casing: p.casing),
     (id: 'road-primary', classes: ['primary'], color: p.primary,
-        widths: [7, 0.4, 12, 1.4, 14, 2.6, 18, 14], minzoom: 7, dash: null,
+        widths: kRoadWidths['road-primary']!, minzoom: 7, dash: null,
         casing: p.casing),
     (id: 'road-trunk', classes: ['trunk'], color: p.trunk,
-        widths: [5, 0.4, 10, 1.2, 14, 3, 18, 16], minzoom: 5, dash: null,
+        widths: kRoadWidths['road-trunk']!, minzoom: 5, dash: null,
         casing: p.motorwayCasing),
     (id: 'road-motorway', classes: ['motorway'], color: p.motorway,
-        widths: [4, 0.4, 8, 0.9, 12, 2, 14, 3.4, 18, 18], minzoom: 4,
+        widths: kRoadWidths['road-motorway']!, minzoom: 4,
         dash: null, casing: p.motorwayCasing),
   ];
 
@@ -458,7 +594,7 @@ String buildCartoStyle({
     if (c == null) continue;
     final w = [
       for (var i = 0; i < r.widths.length; i++)
-        i.isEven ? r.widths[i] : r.widths[i] + (r.widths[i] < 1 ? 0.6 : 1.6),
+        i.isEven ? r.widths[i] : roadCasing(r.widths[i]),
     ];
     roadLayer('${r.id}-casing', r.classes, c, w, r.minzoom, null);
   }
@@ -496,7 +632,7 @@ String buildCartoStyle({
       'text-font': regular,
       'text-size': zoom([15, 10, 18, 12.5]),
       'text-letter-spacing': 0.06,
-      if (dark) 'text-transform': 'uppercase',
+      if (dark && !plain) 'text-transform': 'uppercase',
       'text-max-angle': 30,
       'symbol-spacing': 320,
     },
@@ -555,6 +691,8 @@ String buildCartoStyle({
 
   void poi(String id, double minzoom, List<dynamic> filter, {
     double padding = 6,
+    dynamic size = kChipIconSize,
+    dynamic label,
   }) {
     add(
       id,
@@ -564,9 +702,9 @@ String buildCartoStyle({
       filter: [...visible, filter],
       layout: {
         'icon-image': chipImage,
-        'icon-size': kChipIconSize,
+        'icon-size': size,
         'icon-padding': padding,
-        'text-field': name,
+        'text-field': label ?? name,
         'text-font': bold,
         'text-size': 12,
         'text-anchor': 'left',
@@ -593,12 +731,15 @@ String buildCartoStyle({
     ['in', ['get', 'subclass'], ['literal', v]],
   ];
   List<dynamic> notTier(List<String> v) => ['!', tier(v)];
-  poi('poi-stop', 16.5, cls(['bus']), padding: 4);
+  // Stops stay smaller than places.
+  const stopSize = kChipIconSize * 0.6;
+  poi('poi-stop', 14.5, cls(['bus']),
+      padding: 4, size: stopSize, label: ['step', ['zoom'], '', 17, name]);
   poi('poi-tram', 14, [
     'any',
     cls(['tram']),
     ['==', ['get', 'subclass'], 'tram_stop'],
-  ], padding: 8);
+  ], padding: 8, size: stopSize);
   poi('poi-minor', 17, [
     'all',
     notTransit,
@@ -802,8 +943,9 @@ final Map<String, String> _cache = {};
 /// Cached style document for [dark] / [satellite] and [lang].
 String cartoStyle({
   required bool dark,
+  bool plain = false,
   required String lang,
   bool satellite = false,
 }) =>
-    _cache['$dark|$satellite|$lang'] ??=
-        buildCartoStyle(dark: dark, lang: lang, satellite: satellite);
+    _cache['$dark|$plain|$satellite|$lang'] ??= buildCartoStyle(
+        dark: dark, plain: plain, lang: lang, satellite: satellite);

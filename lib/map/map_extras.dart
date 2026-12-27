@@ -11,10 +11,15 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../core/dlog.dart';
 import '../places/air.dart';
 import '../places/fires.dart';
+import '../places/live_traffic.dart';
 import '../places/traffic.dart';
+import '../places/wildfires.dart';
+import '../route/route_track.dart';
 import 'carto/carto_style.dart';
 import 'landmarks.dart';
+import 'map_gate.dart';
 import 'poi_chips.dart';
+import 'street_bits.dart';
 import 'transit_net.dart';
 
 /// Optional layers over the basemap: transit lines, air quality and fires.
@@ -23,12 +28,18 @@ class MapExtras {
   final Future<void> Function() _calm;
 
   static const _over = 'road-label';
-  static const stopLayer = 'ln-rail-stops', _markLayer = 'lm-name';
+  static const stopLayer = 'ln-rail-stops', signLayer = 'ln-rail-signs';
+  static const _markLayer = 'lm-name';
+
+  /// Basemap stations that step back where one of ours has a sign.
+  static const _twins = ['poi-subway', 'poi-station'];
+  final Map<String, dynamic> _plainTwins = {};
+  List<String> _named = const [];
 
   MapLibreMapController? _c;
-  bool _ready = false, _dark = false;
+  bool _ready = false, _dark = false, _plain = false;
   bool _lines = false, _air = false, _fire = false, _hidden = false;
-  bool _flow = false;
+  bool _flow = false, _street = false;
   Timer? _tick;
   List<RoadEvent> _events = const [];
   final Set<String> _built = {};
@@ -36,11 +47,12 @@ class MapExtras {
   int _gen = 0;
   AirGrid? _grid;
   List<Fire> _fires = const [];
+  List<Wildfire> _wild = const [];
 
   /// Layers of ours that answer a tap like a basemap place.
   List<String> get tapLayers => [
         if (_ready && !_hidden) ...[
-          if (_lines && _built.contains('rail')) stopLayer,
+          if (_lines && _built.contains('rail')) ...[signLayer, stopLayer],
           if (_built.contains('marks')) _markLayer,
         ],
       ];
@@ -55,10 +67,13 @@ class MapExtras {
     _gen++;
     _built.clear();
     _shown.clear();
+    _plainTwins.clear();
+    _named = const [];
     _grid = null;
   }
 
-  Future<void> onStyle(bool dark) async {
+  Future<void> onStyle(bool dark, [bool plain = false]) async {
+    _plain = plain;
     _dark = dark;
     _ready = true;
     _reset();
@@ -75,8 +90,10 @@ class MapExtras {
     required bool air,
     required bool fire,
     required bool traffic,
+    required bool street,
     required bool hidden,
   }) async {
+    _street = street;
     _flow = traffic;
     _tick?.cancel();
     _tick = traffic && !hidden
@@ -86,13 +103,20 @@ class MapExtras {
     _air = air;
     _fire = fire;
     _hidden = hidden;
-    await _show('rail', const ['ln-rail-case', 'ln-rail', stopLayer, 'ln-rail-ref'],
+    await _show(
+        'rail',
+        const ['ln-rail-case', 'ln-rail', stopLayer, signLayer, 'ln-rail-ref'],
         lines && !hidden);
+    await _hideTwins();
     await _show('bus', const ['ln-bus', 'ln-bus-ref'], lines && !hidden);
     await _show('air', const ['air-img', 'air-num'], air && !hidden);
     await _show('fire', const ['fire-dot'], fire && !hidden);
+    await _show('wild', _wildLayers, fire && !hidden);
     await _show('marks', const [_markLayer], !hidden);
-    await _show('flow', const ['tr-line', 'tr-event'], traffic && !hidden);
+    await _show('flow', _flowLayers, traffic && !hidden);
+    await _show('arrows', const ['st-arrow'], street && !hidden);
+    await _show('bits', const ['st-zebra', 'st-light'], street && !hidden);
+    if (!street) await _widen(false);
     await refresh();
   }
 
@@ -106,13 +130,38 @@ class MapExtras {
     }
   }
 
+  Future<void> _hideTwins() async {
+    final c = _c;
+    if (c == null || !_ready || !_built.contains('rail')) return;
+    final names = _lines && !_hidden ? _named : const <String>[];
+    for (final id in _twins) {
+      try {
+        final plain = _plainTwins[id] ??= await c.getFilter(id);
+        if (plain == null) continue;
+        await c.setFilter(
+            id,
+            names.isEmpty
+                ? plain
+                : [
+                    'all',
+                    plain,
+                    ['!', ['in', ['get', 'name'], ['literal', names]]],
+                  ]);
+      } catch (e) {
+        DLog.w('lines', 'twins $e');
+      }
+    }
+  }
+
   /// Brings the layers up to date with the view.
   Future<void> refresh() async {
     final gen = ++_gen;
     final c = _c, cam = _c?.cameraPosition;
     if (c == null || cam == null || !_ready || _hidden) return;
+    if (!await MapGate.I.ready() || gen != _gen) return;
     final marks = cam.zoom >= 10.6 && cam.zoom < 14.7;
-    if (!_lines && !_air && !_fire && !_flow && !marks) return;
+    final street = _street && cam.zoom >= 15;
+    if (!_lines && !_air && !_fire && !_flow && !marks && !street) return;
     final LatLngBounds b;
     try {
       b = await c.getVisibleRegion();
@@ -122,17 +171,19 @@ class MapExtras {
     if (gen != _gen) return;
     await Future.wait([
       if (marks) _marks(c, b, cam, gen),
+      if (street) _streetView(c, b, cam, gen),
       if (_lines && cam.zoom >= 11.2) _net(c, NetKind.rail, b, cam, gen),
       if (_lines && cam.zoom >= 14.2) _net(c, NetKind.bus, b, cam, gen),
       if (_air) _airView(c, b, gen),
-      if (_fire) _fireView(c, cam, gen),
+      if (_fire) _wildView(c, gen),
+      if (_fire && cam.zoom >= _heatFrom) _fireView(c, cam, gen),
       if (_flow && cam.zoom >= 6.5) _flowView(c, b, cam, gen),
     ]);
   }
 
-  static dynamic _byZoom(List<num> stops, [dynamic Function(num)? f]) => [
+  static dynamic _byZoom(List<Object> stops, [dynamic Function(num)? f]) => [
         'interpolate', ['linear'], ['zoom'],
-        for (final (i, v) in stops.indexed) i.isEven ? v : f?.call(v) ?? v,
+        for (final (i, v) in stops.indexed) i.isEven ? v : f?.call(v as num) ?? v,
       ];
 
   static Map<String, dynamic> _fc(List<Map<String, dynamic>> f) =>
@@ -207,7 +258,7 @@ class MapExtras {
   }
 
   Future<void> _addMarks(MapLibreMapController c) async {
-    final ink = landmarkInk(_dark);
+    final ink = landmarkInk(_dark, _plain);
     await c.addGeoJsonSource('lm', _fc(const []));
     await c.addSymbolLayer(
       'lm',
@@ -240,6 +291,270 @@ class MapExtras {
     );
   }
 
+  // ── Street details ───────────────────────────────────────────────────
+  static double get _dpr =>
+      ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
+
+  Future<void> _streetView(MapLibreMapController c, LatLngBounds b,
+      CameraPosition cam, int gen) async {
+    if (_built.add('arrows')) {
+      try {
+        // Pictures from space have no drawn roads to put things on.
+        if (!(await c.getLayerIds()).contains('road-minor')) return;
+        _built.add('roads');
+        await _addArrows(c);
+      } catch (e) {
+        DLog.w('street', 'arrows $e');
+      }
+    }
+    if (!_built.contains('roads')) return;
+    await _widen(true);
+    if (cam.zoom < 16.2) return;
+    final list = _tilesFor(b, cam, StreetBits.zoom);
+
+    Future<void> draw() async {
+      final got = [
+        for (final t in list)
+          if (StreetBits.I.peek(t.$1, t.$2) case final l?) (t, l),
+      ];
+      final key = (got.map((g) => '${g.$1}').toList()..sort()).join();
+      if (got.isEmpty || key == _shown['bits']) return;
+      await _calm();
+      if (gen != _gen || !_ready) return;
+      try {
+        if (_built.add('bits')) await _addBits(c);
+        await c.setGeoJsonSource(
+          'st-bits',
+          _fc([
+            for (final (_, l) in got)
+              for (final s in l)
+                {
+                  'type': 'Feature',
+                  'geometry': {
+                    'type': 'Point',
+                    'coordinates': [s.lon, s.lat],
+                  },
+                  'properties': {'k': s.kind.name, 'a': s.turn, 'c': s.road},
+                },
+          ]),
+        );
+        _shown['bits'] = key;
+        if (!_street || _hidden) {
+          await _show('bits', const ['st-zebra', 'st-light'], false);
+        }
+        DLog.w('street', 'tiles=${got.length} '
+            'bits=${got.fold(0, (n, g) => n + g.$2.length)}');
+      } catch (e) {
+        DLog.w('street', 'layer failed $e');
+      }
+    }
+
+    await draw();
+    for (final (i, t) in list.indexed) {
+      if (StreetBits.I.peek(t.$1, t.$2) != null) continue;
+      if (await StreetBits.I.tile(t.$1, t.$2) == null) {
+        DLog.w('street', 'no data');
+      }
+      if (gen != _gen || !_ready) return;
+      if (i == 0) await draw();
+    }
+    await draw();
+  }
+
+  /// Streets near their real width close up, or as the basemap has them.
+  Future<void> _widen(bool on) async {
+    final c = _c;
+    if (c == null || !_ready || !_built.contains('roads')) return;
+    if (_built.contains('wide') == on) return;
+    on ? _built.add('wide') : _built.remove('wide');
+    for (final MapEntry(key: id, value: plain) in kRoadWidths.entries) {
+      final w = [
+        ...plain.take(on ? plain.length - 2 : plain.length),
+        if (on) ...kRoadWide[id.substring(5)]!,
+      ];
+      dynamic width(double Function(double) f) => [
+            'interpolate', ['exponential', 1.5], ['zoom'],
+            for (final (i, v) in w.indexed) i.isEven ? v : f(v),
+          ];
+      try {
+        final ink = roadInk(id, _dark, on, _plain);
+        // Whatever is left out here falls back to plain black lines.
+        LineLayerProperties line(Object colour, dynamic w) =>
+            LineLayerProperties(
+              lineColor: colour,
+              lineWidth: w,
+              lineCap: 'round',
+              lineJoin: 'round',
+            );
+        await c.setLayerProperties(id, line(ink.fill, width((v) => v)));
+        if (ink.edge case final edge?) {
+          await c.setLayerProperties(
+              '$id-casing', line(edge, width(on && _plain ? roadKerb : roadCasing)));
+        }
+      } catch (e) {
+        DLog.w('street', 'width $id $e');
+      }
+    }
+  }
+
+  Future<void> _addArrows(MapLibreMapController c) async {
+    await c.addImage('st-arrow', await _draw(_paintArrow));
+    await c.addSymbolLayer(
+      'openmaptiles',
+      'st-arrow',
+      SymbolLayerProperties(
+        symbolPlacement: 'line',
+        symbolSpacing: 170,
+        iconImage: 'st-arrow',
+        iconSize: _byZoom([15.5, 0.11, 17, 0.17, 19, 0.3]),
+        iconRotate: ['case', ['==', ['get', 'oneway'], -1], 180, 0],
+        iconRotationAlignment: 'map',
+        iconPitchAlignment: 'map',
+        iconPadding: 2,
+        iconOpacity: _byZoom([15.6, 0, 16, 0.9]),
+      ),
+      sourceLayer: 'transportation',
+      belowLayerId: _over,
+      minzoom: 15.6,
+      filter: [
+        'all',
+        ['in', ['get', 'oneway'], ['literal', [1, -1]]],
+        [
+          'in', ['get', 'class'],
+          ['literal', ['minor', 'tertiary', 'secondary', 'primary', 'trunk']],
+        ],
+        ['!=', ['coalesce', ['get', 'brunnel'], ''], 'tunnel'],
+      ],
+      enableInteraction: false,
+    );
+  }
+
+  void _paintArrow(Canvas c, double s) {
+    final m = s / 2;
+    final path = Path()
+      ..moveTo(s * 0.1, m - s * 0.07)
+      ..lineTo(s * 0.52, m - s * 0.07)
+      ..lineTo(s * 0.52, m - s * 0.24)
+      ..lineTo(s * 0.92, m)
+      ..lineTo(s * 0.52, m + s * 0.24)
+      ..lineTo(s * 0.52, m + s * 0.07)
+      ..lineTo(s * 0.1, m + s * 0.07)
+      ..close();
+    c.drawPath(path,
+        Paint()
+          ..color = _plain
+              ? (_dark ? const Color(0xFF8497B0) : const Color(0xFF5A6C80))
+              : _dark
+                  ? const Color(0xFFA9B8D0)
+                  : const Color(0xFF6D7A8F));
+  }
+
+  static const _stripes = {'zb-s': 4, 'zb-m': 6, 'zb-l': 8};
+
+  Future<void> _addBits(MapLibreMapController c) async {
+    for (final MapEntry(key: id, value: n) in _stripes.entries) {
+      await c.addImage(id, await _zebra(n));
+    }
+    await c.addImage('st-light', await _lamp());
+    await c.addGeoJsonSource('st-bits', _fc(const []));
+    // The picture is as wide as the road under it at every zoom.
+    final k = _dpr / kChipSrc * 0.94;
+    dynamic wide(int at) => [
+          'match', ['get', 'c'],
+          for (final MapEntry(key: cls, value: w) in kRoadWide.entries)
+            ...[cls, w[w.indexOf(at.toDouble()) + 1] * k],
+          0.1,
+        ];
+    await c.addSymbolLayer(
+      'st-bits',
+      'st-zebra',
+      SymbolLayerProperties(
+        iconImage: [
+          'match', ['get', 'c'],
+          ['service', 'minor'], 'zb-s',
+          ['tertiary', 'secondary'], 'zb-m',
+          'zb-l',
+        ],
+        iconSize: [
+          'interpolate', ['exponential', 1.5], ['zoom'],
+          16, wide(16), 17, wide(17), 18, wide(18), 20, wide(20), 21,
+          wide(21),
+        ],
+        iconRotate: ['get', 'a'],
+        iconRotationAlignment: 'map',
+        iconPitchAlignment: 'map',
+        iconAllowOverlap: true,
+        iconIgnorePlacement: true,
+        iconOpacity: _byZoom([16.3, 0, 16.8, 1]),
+      ),
+      belowLayerId: _built.contains('rail') ? 'ln-rail-case' : 'st-arrow',
+      minzoom: 16.3,
+      filter: ['==', ['get', 'k'], 'zebra'],
+      enableInteraction: false,
+    );
+    await c.addSymbolLayer(
+      'st-bits',
+      'st-light',
+      SymbolLayerProperties(
+        iconImage: 'st-light',
+        iconSize: _byZoom([16.6, 0.13, 17.5, 0.2, 19, 0.27]),
+        iconPadding: 0,
+        iconOpacity: _byZoom([16.6, 0, 17, 1]),
+      ),
+      belowLayerId: _over,
+      minzoom: 16.6,
+      filter: ['==', ['get', 'k'], 'light'],
+      enableInteraction: false,
+    );
+  }
+
+  static Future<Uint8List> _png(
+      double w, double h, void Function(Canvas c) paint) async {
+    final rec = ui.PictureRecorder();
+    paint(Canvas(rec));
+    final img = await rec.endRecording().toImage(w.round(), h.round());
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    img.dispose();
+    return data!.buffer.asUint8List();
+  }
+
+  Future<Uint8List> _zebra(int n) {
+    const w = kChipSrc;
+    // Stripe, gap, stripe: as deep as three and a half of them.
+    final bar = w / (n * 2 - 1), h = bar * 5.5;
+    return _png(w, h, (c) {
+      final p = Paint()
+        ..color = _plain
+            ? (_dark ? const Color(0xFF86A0BB) : const Color(0xFFDFE6EE))
+            : _dark
+                ? const Color(0xFFCBD6E6)
+                : Colors.white;
+      for (var i = 0; i < n; i++) {
+        c.drawRect(Rect.fromLTWH(i * bar * 2, 0, bar, h), p);
+      }
+    });
+  }
+
+  static Future<Uint8List> _lamp() {
+    const w = 92.0, h = kChipSrc;
+    return _png(w, h, (c) {
+      RRect box(double inset) => RRect.fromRectAndRadius(
+          Rect.fromLTRB(inset, inset, w - inset, h - inset),
+          Radius.circular(w / 2 - inset));
+      c
+        ..drawRRect(box(2), Paint()..color = Colors.white)
+        ..drawRRect(box(10), Paint()..color = const Color(0xFF2B3442));
+      for (final (i, tint) in const [
+        Color(0xFFF0483E),
+        Color(0xFFFFC02E),
+        Color(0xFF37C46A),
+      ].indexed) {
+        c.drawCircle(
+            Offset(w / 2, h / 2 + (i - 1) * 50), 20, Paint()..color = tint);
+      }
+    });
+  }
+
   // ── Transit lines ────────────────────────────────────────────────────
   Future<void> _net(MapLibreMapController c, NetKind k, LatLngBounds b,
       CameraPosition cam, int gen) async {
@@ -251,7 +566,7 @@ class MapExtras {
         for (final t in list)
           if (TransitNet.I.peek(k, t.$1, t.$2) case final n?) (t, n),
       ];
-      final key = (got.map((g) => '${g.$1}').toList()..sort()).join();
+      final key = (got.map((g) => '${g.$1}${g.$2.old ? '-' : ''}').toList()..sort()).join();
       if (got.isEmpty || key == _shown[k.name]) return;
       final sw = Stopwatch()..start();
       final shape =
@@ -269,7 +584,10 @@ class MapExtras {
       try {
         await c.setGeoJsonSource('ln-${k.name}', _fc(shape.lines));
         if (k == NetKind.rail) {
+          await _addSigns(c, shape.stops);
           await c.setGeoJsonSource('ln-stops', _fc(shape.stops));
+          _named = shape.named;
+          await _hideTwins();
         }
         _shown[k.name] = key;
         DLog.w('lines', '${k.name} tiles=${got.length} '
@@ -280,7 +598,7 @@ class MapExtras {
 
     await draw();
     for (final (i, t) in list.indexed) {
-      if (TransitNet.I.peek(k, t.$1, t.$2) != null) continue;
+      if (TransitNet.I.peek(k, t.$1, t.$2) case final n? when !n.old) continue;
       await TransitNet.I.tile(k, t.$1, t.$2);
       if (gen != _gen || !_ready) return;
       if (i == 0) await draw();
@@ -350,15 +668,128 @@ class MapExtras {
       stopLayer,
       SymbolLayerProperties(
         iconImage: ['concat', 'ln-', ['get', 'class']],
-        iconSize: _byZoom([12, kChipIconSize * 0.5, 14, kChipIconSize * 0.72]),
+        iconSize: _byZoom([12, kChipIconSize * 0.44, 14, kChipIconSize * 0.54]),
         iconPadding: 1,
       ),
       belowLayerId: _over,
       // The basemap draws named stops from here on.
       minzoom: 12.3,
       maxzoom: 14,
+      filter: ['!', ['has', 'm']],
       enableInteraction: false,
     );
+    final ink = stationInk(_dark, _plain);
+    await c.addSymbolLayer(
+      'ln-stops',
+      signLayer,
+      SymbolLayerProperties(
+        // From afar only the fast city trains, then every station.
+        iconImage: [
+          'step', ['zoom'],
+          ['match', ['get', 'f'], ['rer', 's'], ['concat', 'sg-', ['get', 'f']], ''],
+          12, ['concat', 'sg-', ['get', 'm']],
+        ],
+        iconSize: _byZoom([
+          14.3, kChipIconSize * 0.475, 14.5, kChipIconSize * 0.58, //
+          15, kChipIconSize * 0.58, 15.3, kChipIconSize * 0.85,
+          16, kChipIconSize * 0.85, 16.3, kChipIconSize * 0.98,
+        ]),
+        iconPadding: 1,
+        iconAllowOverlap: ['step', ['zoom'], false, 12, true],
+        textField: ['step', ['zoom'], '', 14, ['get', 'name']],
+        textFont: ['literal', ['Noto Sans Bold']],
+        textSize: _byZoom([14, 11.5, 17, 13]),
+        textOpacity: _byZoom([14.3, 0, 14.6, 1]),
+        textVariableAnchor: ['literal', ['right', 'left', 'top', 'bottom']],
+        textJustify: 'auto',
+        textRadialOffset: _byZoom([
+          15, ['case', ['<', ['get', 'w'], -1], 1.4, 0.8], //
+          15.3, ['case', ['<', ['get', 'w'], -1], 2, 1.15],
+        ]),
+        textMaxWidth: 8,
+        textLineHeight: 1.05,
+        textPadding: 3,
+        textOptional: true,
+        textColor: ink.text,
+        textHaloColor: ink.halo,
+        textHaloWidth: 1.6,
+        symbolSortKey: ['get', 'w'],
+      ),
+      // High enough to be placed before streets and shops.
+      belowLayerId: 'place-suburb',
+      minzoom: 11.6,
+      filter: ['has', 'm'],
+      enableInteraction: false,
+    );
+  }
+
+  /// One picture for every set of signs that meets at a station.
+  Future<void> _addSigns(
+      MapLibreMapController c, List<Map<String, dynamic>> stops) async {
+    final sets = {
+      for (final s in stops)
+        if (s['properties'] case {'m': final String m, 'f': final String f}) ...[
+          m,
+          f,
+        ],
+    };
+    for (final m in sets) {
+      if (_built.add('sg-$m')) {
+        await c.addImage('sg-$m', await _signs(m.split('-')));
+      }
+    }
+  }
+
+  static Future<Uint8List> _signs(List<String> marks) async {
+    const s = kChipSrc, step = s * 0.98;
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec);
+    for (final (i, m) in marks.indexed) {
+      c
+        ..save()
+        ..translate(step * i, 0);
+      _paintSign(c, m, s);
+      c.restore();
+    }
+    final img = await rec
+        .endRecording()
+        .toImage((step * (marks.length - 1) + s).round(), s.round());
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    img.dispose();
+    return data!.buffer.asUint8List();
+  }
+
+  static void _paintSign(Canvas c, String m, double s) {
+    const dark = Color(0xFF1B2230);
+    final (back, ink) = switch (m) {
+      'u' => (const Color(0xFF0B57A4), Colors.white),
+      's' => (const Color(0xFF178A3C), Colors.white),
+      _ => (Colors.white, dark),
+    };
+    final round = m == 'm' || m == 's';
+    void plate(double r, Color colour) => c.drawRRect(
+        RRect.fromRectAndRadius(
+            Rect.fromCircle(center: Offset(s / 2, s / 2), radius: s * r),
+            Radius.circular(s * r * (round ? 1 : 0.36))),
+        Paint()..color = colour);
+    plate(0.48, Colors.white);
+    plate(0.445, ink == dark ? dark : back);
+    if (ink == dark) plate(0.39, back);
+    final p = TextPainter(
+      textDirection: TextDirection.ltr,
+      text: TextSpan(
+        text: m.toUpperCase(),
+        style: TextStyle(
+          fontSize: s * (m == 'rer' ? 0.35 : 0.6),
+          height: 1,
+          letterSpacing: m == 'rer' ? -s * 0.012 : 0,
+          fontWeight: FontWeight.w800,
+          color: ink,
+        ),
+      ),
+    )..layout();
+    p.paint(c, Offset((s - p.width) / 2, (s - p.height) / 2));
+    p.dispose();
   }
 
   Future<void> _addBus(MapLibreMapController c) async {
@@ -532,6 +963,12 @@ class MapExtras {
       '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
   // ── Traffic ──────────────────────────────────────────────────────────
+  static const _flowLayers = [
+    if (LiveTraffic.on) 'tt-flow',
+    'tr-line',
+    'tr-event',
+  ];
+
   static const flowColour = [
     'match', ['get', 'v'],
     1, '#F6A02D',
@@ -542,6 +979,7 @@ class MapExtras {
 
   Future<List<String>> _roads(MapLibreMapController c) async {
     try {
+      if (!await MapGate.I.ready()) return const [];
       final got = await c.queryRenderedFeaturesInRect(
           const Rect.fromLTWH(0, 0, 4000, 4000), const ['road-shield'], null);
       return [
@@ -558,8 +996,11 @@ class MapExtras {
     final s = b.southwest.latitude, w = b.southwest.longitude;
     final n = b.northeast.latitude, e = b.northeast.longitude;
     final city = cam.zoom >= 10.5;
-    final (flows, events) =
-        await Traffic.I.inside(s, w, n, e, await _roads(c), city: city);
+    final z = cam.zoom.floor().clamp(6, 15);
+    final live = await LiveTraffic.I.events(z, _tilesFor(b, cam, z));
+    final (flows, events) = live != null
+        ? (const <RoadFlow>[], live)
+        : await Traffic.I.inside(s, w, n, e, await _roads(c), city: city);
     if (gen != _gen || !_ready) return;
     final key = '$city|${flows.length}|${events.length}|'
         '${flows.fold(0, (a, f) => (a * 31 + f.level) & 0xFFFFFF)}|'
@@ -575,7 +1016,7 @@ class MapExtras {
       _shown['flow'] = key;
       _events = events;
       if (!_flow || _hidden) {
-        await _show('flow', const ['tr-line', 'tr-event'], false);
+        await _show('flow', _flowLayers, false);
       }
       DLog.w('traffic', 'lines=${flows.length} events=${events.length}');
     } catch (e) {
@@ -588,7 +1029,7 @@ class MapExtras {
       Isolate.run(() => (
             _fc([
               for (final f in flows)
-                {
+                if (f.level > 0) {
                   'type': 'Feature',
                   'geometry': {
                     'type': 'LineString',
@@ -620,6 +1061,7 @@ class MapExtras {
     }
     await c.addGeoJsonSource('tr-line', _fc(const []));
     await c.addGeoJsonSource('tr-event', _fc(const []));
+    if (LiveTraffic.on) await _addLive(c);
     await c.addLineLayer(
       'tr-line',
       'tr-line',
@@ -652,6 +1094,65 @@ class MapExtras {
         iconPadding: 1,
         symbolSortKey: ['get', 'p'],
       ),
+      enableInteraction: false,
+    );
+  }
+
+  /// The speed on every street comes in tiles, so moving costs nothing here.
+  Future<void> _addLive(MapLibreMapController c) async {
+    const level = ['coalesce', ['get', 'traffic_level'], 1];
+    const shut = ['to-boolean', ['get', 'road_closure']];
+    await c.addSource(
+        'tt-flow',
+        const VectorSourceProperties(
+            tiles: [LiveTraffic.flowTiles], minzoom: 5, maxzoom: 15));
+    dynamic wide(num v) => [
+          '*', v,
+          [
+            'match', ['get', 'road_type'],
+            ['Motorway', 'International road', 'Major road'], 1.25,
+            1,
+          ],
+        ];
+    await c.addLineLayer(
+      'tt-flow',
+      'tt-flow',
+      LineLayerProperties(
+        lineColor: [
+          'case', shut, '#7C8494',
+          [
+            'step', level, '#9C1B1F', //
+            0.2, '#E5402F', 0.45, '#F6A02D',
+          ],
+        ],
+        lineWidth: _byZoom([6, 1.0, 11, 1.7, 14, 3, 17, 5.5], wide),
+        // One-sided lines run with the cars, on their side of the road.
+        lineOffset: _byZoom(
+          [9, 0.4, 13, 1.6, 17, 4.5],
+          (v) => [
+            '*', v,
+            [
+              'case',
+              ['!=', ['get', 'traffic_road_coverage'], 'one_side'], 0,
+              ['to-boolean', ['get', 'left_hand_traffic']], -1,
+              1,
+            ],
+          ],
+        ),
+        lineOpacity: 0.95,
+        lineSortKey: ['-', 1, level],
+        lineCap: 'round',
+        lineJoin: 'round',
+      ),
+      sourceLayer: LiveTraffic.flowLayer,
+      // Free roads are left alone.
+      filter: ['any', shut, ['<', level, 0.72]],
+      belowLayerId: _built.contains('bus')
+          ? 'ln-bus'
+          : _built.contains('rail')
+              ? 'ln-rail-case'
+              : _over,
+      minzoom: 5,
       enableInteraction: false,
     );
   }
@@ -695,6 +1196,103 @@ class MapExtras {
     return _nearest(_events, lat, lon, reach, (e) => (e.lat, e.lon));
   }
 
+  /// Shows the part of a road a card is about, or hides it again.
+  Future<void> markPart(List<List<double>> line) async {
+    final c = _c;
+    if (c == null || !_ready) return;
+    final data = _fc([
+      if (line.length > 1)
+        {
+          'type': 'Feature',
+          'geometry': {
+            'type': 'LineString',
+            'coordinates': [for (final p in line) [p[1], p[0]]],
+          },
+          'properties': const <String, Object>{},
+        },
+    ]);
+    try {
+      if (!_built.contains('part')) {
+        if (line.length < 2) return;
+        await c.addGeoJsonSource('tr-part', data);
+        _built.add('part');
+        for (final (id, tint, w) in const [
+          ('tr-part-edge', '#FFFFFF', 3.0),
+          ('tr-part', '#D93A32', 0.0),
+        ]) {
+          await c.addLineLayer(
+            'tr-part',
+            id,
+            LineLayerProperties(
+              lineColor: tint,
+              lineWidth: _byZoom([8, 4 + w, 14, 6 + w, 18, 12 + w]),
+              lineCap: 'round',
+              lineJoin: 'round',
+            ),
+            belowLayerId: _built.contains('flow') ? 'tr-event' : null,
+            enableInteraction: false,
+          );
+        }
+      } else {
+        await c.setGeoJsonSource('tr-part', data);
+      }
+    } catch (e) {
+      DLog.w('traffic', 'part $e');
+    }
+  }
+
+  /// The name the map has for the street under [line].
+  Future<String> streetUnder(List<List<double>> line) async {
+    final c = _c;
+    if (c == null || !_ready || line.length < 2) return '';
+    try {
+      if (!await MapGate.I.ready()) return '';
+      final got = await c.querySourceFeatures(
+          'openmaptiles', 'transportation_name', const ['has', 'name']);
+      return await _streetOff(got, line);
+    } catch (e) {
+      DLog.w('traffic', 'street $e');
+      return '';
+    }
+  }
+
+  static Future<String> _streetOff(List<dynamic> all, List<List<double>> line) =>
+      Isolate.run(() => nameUnder(all, line));
+
+  static String nameUnder(List<dynamic> all, List<List<double>> line) {
+    final own = RouteTrack(line);
+    final at = [for (final k in const [0.25, 0.5, 0.75]) own.pointAt(own.length * k)];
+    final sums = <String, List<double>>{};
+    for (final f in all) {
+      if (f is! Map) continue;
+      final g = f['geometry'], name = (f['properties'] as Map?)?['name'];
+      if (g is! Map || name is! String) continue;
+      final parts = switch (g['type']) {
+        'LineString' => [g['coordinates'] as List],
+        'MultiLineString' => (g['coordinates'] as List).cast<List>(),
+        _ => const <List>[],
+      };
+      for (final p in parts) {
+        if (p.length < 2) continue;
+        final t = RouteTrack([
+          for (final q in p)
+            [((q as List)[1] as num).toDouble(), (q[0] as num).toDouble()],
+        ]);
+        final best = sums[name] ??= List.filled(at.length, 99);
+        for (final (i, a) in at.indexed) {
+          final off = t.match(a[0], a[1], maxOffset: 60)?.offset;
+          if (off != null && off < best[i]) best[i] = off;
+        }
+      }
+    }
+    var name = '', least = 20.0;
+    for (final MapEntry(:key, :value) in sums.entries) {
+      final mean = value.reduce((a, b) => a + b) / value.length;
+      if (mean < least) (name, least) = (key, mean);
+    }
+    return name;
+  }
+
   static T? _nearest<T>(List<T> all, double lat, double lon, double reach,
       (double, double) Function(T) at) {
     T? best;
@@ -713,6 +1311,114 @@ class MapExtras {
   }
 
   // ── Fires ────────────────────────────────────────────────────────────
+  static const _heatFrom = 8.0;
+  static const _wildLayers = ['wild-area', 'wild-edge', 'wild-badge'];
+
+  Future<void> _wildView(MapLibreMapController c, int gen) async {
+    await for (final got in WildfireService.I.all()) {
+      if (gen != _gen || !_ready) return;
+      // A redrawn style or a new view starts from the full set at once.
+      if (got.length < _wild.length && _shown['wild'] != null) continue;
+      await _drawWild(c, got, gen);
+    }
+  }
+
+  Future<void> _drawWild(
+      MapLibreMapController c, List<Wildfire> got, int gen) async {
+    final key = '${got.length}|${got.fold(0, (h, w) => h ^ identityHashCode(w))}';
+    if (key == _shown['wild']) return;
+    await _calm();
+    if (gen != _gen || !_ready) return;
+    try {
+      if (_built.add('wild')) {
+        await c.addImage('wild-spot', await _flame());
+        await c.addGeoJsonSource('wild', _fc(const []));
+        await c.addGeoJsonSource('wild-at', _fc(const []));
+        await c.addFillLayer(
+          'wild',
+          'wild-area',
+          const FillLayerProperties(
+              fillColor: '#E8542F', fillOpacity: 0.28, fillAntialias: false),
+          belowLayerId: _over,
+          minzoom: 6,
+          enableInteraction: false,
+        );
+        await c.addLineLayer(
+          'wild',
+          'wild-edge',
+          const LineLayerProperties(
+              lineColor: '#E8542F', lineWidth: 1.6, lineJoin: 'round'),
+          belowLayerId: _over,
+          minzoom: 6,
+          enableInteraction: false,
+        );
+        await c.addSymbolLayer(
+          'wild-at',
+          'wild-badge',
+          SymbolLayerProperties(
+            iconImage: 'wild-spot',
+            iconSize: [
+              'interpolate', ['linear'], ['get', 'ha'],
+              10, kChipIconSize * 0.8,
+              5000, kChipIconSize * 1.25,
+            ],
+            iconAllowOverlap: true,
+            iconIgnorePlacement: true,
+            symbolSortKey: ['get', 'ha'],
+          ),
+          filter: ['>=', ['zoom'], ['get', 'z']],
+          enableInteraction: false,
+        );
+      }
+      await c.setGeoJsonSource(
+        'wild',
+        _fc([
+          for (final w in got)
+            if (w.rings.isNotEmpty)
+              {
+                'type': 'Feature',
+                'geometry': {
+                  'type': 'MultiPolygon',
+                  'coordinates': [for (final r in w.rings) [r]],
+                },
+                'properties': const <String, dynamic>{},
+              },
+        ]),
+      );
+      await c.setGeoJsonSource(
+        'wild-at',
+        _fc([
+          for (final w in got)
+            {
+              'type': 'Feature',
+              'geometry': {
+                'type': 'Point',
+                'coordinates': [w.lon, w.lat],
+              },
+              'properties': {'ha': w.ha, 'z': w.from},
+            },
+        ]),
+      );
+      _wild = got;
+      _shown['wild'] = key;
+      if (!_fire || _hidden) await _show('wild', _wildLayers, false);
+      DLog.w('fire', 'wildfires=${got.length}');
+    } catch (e) {
+      DLog.w('fire', 'wild layer failed $e');
+    }
+  }
+
+  /// The wildfire whose badge is near a tap or whose ground was tapped.
+  Wildfire? wildfireAt(double lat, double lon, double reach) {
+    if (!_fire || _hidden || !_built.contains('wild')) return null;
+    final z = _c?.cameraPosition?.zoom ?? 20;
+    return _nearest([for (final w in _wild) if (w.from <= z) w], lat, lon,
+            reach, (w) => (w.lat, w.lon)) ??
+        (z >= 6 && z < 13
+            ? _wild.where((w) => w.covers(lat, lon)).firstOrNull
+            : null);
+  }
+
   Future<void> _fireView(
       MapLibreMapController c, CameraPosition cam, int gen) async {
     final got = await FireService.I
@@ -733,23 +1439,20 @@ class MapExtras {
         FireService.near(got, at.latitude, at.longitude, cam.zoom);
     try {
       if (_built.add('fire')) {
-        await c.addImage('fire-spot', await _flame());
         await c.addGeoJsonSource('fire', _fc(const []));
-        await c.addSymbolLayer(
+        await c.addCircleLayer(
           'fire',
           'fire-dot',
-          SymbolLayerProperties(
-            iconImage: 'fire-spot',
-            iconSize: [
-              'interpolate', ['linear'], ['zoom'],
-              4, _byPower(0.3, 0.55),
-              9, _byPower(0.55, 1),
-              14, _byPower(0.8, 1.4),
-            ],
-            iconAllowOverlap: true,
-            iconIgnorePlacement: true,
-            symbolSortKey: ['get', 'p'],
+          CircleLayerProperties(
+            circleRadius: _byZoom([8, 2.5, 13, 5]),
+            circleColor: '#F2A65A',
+            circleOpacity: 0.55,
+            circleStrokeWidth: 0.8,
+            circleStrokeColor: '#FFFFFF',
+            circleStrokeOpacity: 0.35,
           ),
+          belowLayerId: _over,
+          minzoom: _heatFrom,
           filter: ['>=', ['zoom'], ['get', 'z']],
           enableInteraction: false,
         );
@@ -777,12 +1480,6 @@ class MapExtras {
     }
   }
 
-  static List<dynamic> _byPower(double a, double b) => [
-        'interpolate', ['linear'], ['get', 'p'],
-        1, kChipIconSize * a,
-        80, kChipIconSize * b,
-      ];
-
   static Future<Uint8List> _flame() => _draw((c, s) {
         final o = Offset(s / 2, s / 2);
         c.drawCircle(o, s * 0.46, Paint()..color = Colors.white);
@@ -800,7 +1497,8 @@ class MapExtras {
   /// The fire within [reach] metres of a tap.
   Fire? fireAt(double lat, double lon, double reach) {
     if (!_fire || _hidden || !_built.contains('fire')) return null;
-    final z = (_c?.cameraPosition?.zoom ?? 20).floor();
+    final zoom = _c?.cameraPosition?.zoom ?? 20, z = zoom.floor();
+    if (zoom < _heatFrom) return null;
     return _nearest([for (final f in _fires) if (f.from <= z) f], lat, lon,
         reach, (f) => (f.lat, f.lon));
   }

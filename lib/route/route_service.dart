@@ -94,11 +94,28 @@ class LuxRoute {
   final RouteKind kind;
 
   LuxRoute as(RouteKind kind) => _copy(kind: kind);
+  LuxRoute lasting(double seconds) => _copy(seconds: seconds);
 
-  LuxRoute _copy({RouteKind? kind, bool? missedAvoid}) => LuxRoute(
+  /// The first of the variants is the one called fast.
+  static List<LuxRoute> fastestFirst(List<LuxRoute> list) {
+    final l = [...list]..sort((a, b) => a.seconds.compareTo(b.seconds));
+    if (identical(l.first, list.first)) return l;
+    return [
+      l.first.as(RouteKind.fast),
+      for (final r in l.skip(1))
+        r.kind == RouteKind.fast ? r.as(RouteKind.other) : r,
+    ];
+  }
+
+  /// By the steps, whatever the traffic made of [seconds].
+  double get planned =>
+      steps.isEmpty ? seconds : steps.fold(0.0, (a, s) => a + s.seconds);
+
+  LuxRoute _copy({RouteKind? kind, bool? missedAvoid, double? seconds}) =>
+      LuxRoute(
         line: line,
         meters: meters,
-        seconds: seconds,
+        seconds: seconds ?? this.seconds,
         steps: steps,
         hasToll: hasToll,
         tollM: tollM,

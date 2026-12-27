@@ -85,7 +85,8 @@ extension _HomeCover on _HomeScreenState {
   void _revealMap() {
     if (!mounted || !_scrimUp) return;
     _scrimTimer?.cancel();
-    _scrimTimer = Timer(Duration(milliseconds: _wakeShot ? 650 : 160), () {
+    final hold = !_wakeShot ? 160 : _everLoaded ? 650 : 1000;
+    _scrimTimer = Timer(Duration(milliseconds: hold), () {
       if (!mounted) return;
       _update(() => _scrimSolid = false);
       _scrimTimer = Timer(const Duration(milliseconds: 380), () {
@@ -103,6 +104,9 @@ extension _HomeCover on _HomeScreenState {
   Color _scrimColor(AppState state) {
     return mapStyleInfo(state.renderedStyle).land;
   }
+
+  String _styleSig(AppState st) =>
+      '${st.renderedStyle.name}|${S.current.languageCode}';
 
   Future<void> _checkMapAlive() async {
     while (mounted && !(ModalRoute.of(context)?.isCurrent ?? true)) {
@@ -123,6 +127,9 @@ extension _HomeCover on _HomeScreenState {
     final until = DateTime.now().add(const Duration(milliseconds: 2600));
     final began = DateTime.now();
     var alive = false;
+    // The system still unfolds the window: no work and no change under it.
+    if (covered) await Future<void>.delayed(const Duration(milliseconds: 480));
+    if (!mounted || _lifeWasPaused) return;
     while (DateTime.now().isBefore(until)) {
       await Future<void>.delayed(const Duration(milliseconds: 140));
       if (!mounted || _lifeWasPaused) return;
@@ -133,7 +140,7 @@ extension _HomeCover on _HomeScreenState {
       if (covered && !_scrimUp) return;
       if (covered && _close(sig, ref)) break;
       // The map may have moved on since the picture was taken.
-      if (alive && DateTime.now().difference(began).inMilliseconds > 450) break;
+      if (alive && DateTime.now().difference(began).inMilliseconds > 900) break;
     }
     if (!mounted) return;
     if (!alive && !_lively(await _mapSig())) {
@@ -143,7 +150,8 @@ extension _HomeCover on _HomeScreenState {
     }
     DLog.w('wake', 'check alive=$alive covered=$covered '
         '${DateTime.now().difference(began).inMilliseconds}ms');
-    if (covered && _scrimUp) _dropCover();
+    if (!covered) return;
+    if (!_lifeWasPaused && _scrimUp) _dropCover();
   }
 
   /// A touch must act on the live map at once, not on its picture.
@@ -171,16 +179,24 @@ extension _HomeCover on _HomeScreenState {
   }
 
   Future<Uint8List?> _mapSig() async {
-    final b = _mapKey.currentContext?.findRenderObject();
-    if (b is! RenderRepaintBoundary) return null;
     try {
-      final img = await b.toImage(pixelRatio: 0.05);
+      final img = await _mapImage(0.05);
+      if (img == null) return null;
       final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
       img.dispose();
       return data?.buffer.asUint8List();
     } catch (_) {
       return null;
     }
+  }
+
+  Future<ui.Image?> _mapImage(double ratio, {String? keep}) async {
+    if (DirectMap.on) {
+      return DirectMap.shot(ratio / MediaQuery.devicePixelRatioOf(context),
+          keep: keep);
+    }
+    final b = _mapKey.currentContext?.findRenderObject();
+    return b is RenderRepaintBoundary ? b.toImage(pixelRatio: ratio) : null;
   }
 
   static bool _lively(Uint8List? px) {
@@ -205,15 +221,33 @@ extension _HomeCover on _HomeScreenState {
     return sum / (a.length / 4 * 3) < 5;
   }
 
-  Future<void> _grabShot() async {
+  /// The last picture before leaving is [exact]: a softer one melting into the
+  /// live map looks like a change of zoom.
+  Future<void> _grabShot({bool exact = false}) async {
     _shotTimer?.cancel();
     if (!mounted || _scrimUp) return;
-    final b = _mapKey.currentContext?.findRenderObject();
-    if (b is! RenderRepaintBoundary) return;
     try {
-      final img = await b.toImage(pixelRatio: 1.8);
+      final st = context.read<AppState>();
+      final plain = st.navPhase == NavPhase.idle && st.destination == null;
+      // A map that glides on after its picture comes back in another place.
+      final at = exact && DirectMap.on && !navCam.live
+          ? await DirectMap.settle()
+          : null;
+      if (!mounted) return;
+      final cam = at == null
+          ? null
+          : LuxCam(
+              lat: at[0], lon: at[1], zoom: at[2], bearing: at[3], tilt: at[4]);
+      if (cam != null) st.saveCamera(cam);
+      final img = exact && DirectMap.on
+          ? await _mapImage(MediaQuery.devicePixelRatioOf(context),
+              keep: cam == null || !plain
+                  ? null
+                  : LastMap.key(_styleSig(st), cam))
+          : await _mapImage(1.8);
+      if (img == null) return;
       final sig = await _mapSig();
-      if (_wakeShot || !_lively(sig)) {
+      if (_wakeShot || sig == null || !_lively(sig)) {
         img.dispose();
         return;
       }

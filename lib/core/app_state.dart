@@ -1,6 +1,7 @@
 /// App state: persisted settings + live navigation state (ChangeNotifier).
 library;
 
+import '../map/map_glass.dart';
 import '../places/traffic.dart';
 import '../route/sun_glare.dart';
 import '../places/opening_hours.dart';
@@ -24,7 +25,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '6.15.0';
+const String kAppVersion = '6.20.4';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -65,8 +66,18 @@ PuckKind resolvePuck(PuckPref pref, TravelMode mode) => switch (pref) {
   },
 };
 
-/// The three basemaps: the light and dark cartography and satellite imagery.
-enum MapStyle { light, dark, satellite }
+/// The basemaps: light and dark cartography, satellite imagery, and a plain
+/// white and night-blue pair.
+enum MapStyle {
+  light,
+  dark,
+  satellite,
+  white,
+  black;
+
+  bool get isDark => this != light && this != white;
+  bool get plain => this == white || this == black;
+}
 
 /// Old persisted indices (≤6.9) of the dark themes, migrated to [MapStyle.dark].
 const Set<int> _legacyDarkIdx = {2, 6, 7, 8, 9, 10, 18};
@@ -342,6 +353,12 @@ class AppState extends ChangeNotifier {
   bool camWarnOn = true;
   bool sunWarnOn = true;
 
+  /// Buttons of clear glass over the map; costs some smoothness.
+  bool get glassOn => MapGlass.on.value;
+
+  /// A reminder before a space station flies over.
+  bool flybyOn = false;
+
   /// The map dims itself after sunset and returns after dawn.
   bool autoNightOn = true;
 
@@ -349,8 +366,8 @@ class AppState extends ChangeNotifier {
 
   /// The theme the basemap must draw right now.
   MapStyle get renderedStyle =>
-      nightShade || inTunnel && mapStyle == MapStyle.light
-          ? MapStyle.dark
+      nightShade || inTunnel && !mapStyle.isDark
+          ? (mapStyle.plain ? MapStyle.black : MapStyle.dark)
           : mapStyle;
 
   /// Driving under ground: everything turns dark until the exit.
@@ -527,7 +544,7 @@ class AppState extends ChangeNotifier {
   /// vector theme (themes themselves live in Settings).
   bool streetLayer = false;
 
-  bool linesOn = true, airOn = false, fireOn = false, trafficOn = false;
+  bool linesOn = true, streetOn = true, airOn = false, fireOn = false, trafficOn = false;
 
   /// Traffic on the chosen or driven route.
   RouteTraffic traffic = RouteTraffic.none;
@@ -538,14 +555,31 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The time a shown route takes in the traffic of now.
+  void setLiveTime(List<List<double>> line, double seconds) {
+    if (navPhase != NavPhase.preview || !identical(line, routeLine)) return;
+    routeSeconds = remainingSeconds = seconds;
+    routeAlts = [
+      for (final a in routeAlts)
+        identical(a.line, line) ? a.lasting(seconds) : a,
+    ];
+    notifyListeners();
+  }
+
   Future<void> setExtra(
-      {bool? lines, bool? air, bool? fire, bool? traffic}) async {
+      {bool? lines,
+      bool? air,
+      bool? fire,
+      bool? traffic,
+      bool? street}) async {
+    streetOn = street ?? streetOn;
     trafficOn = traffic ?? trafficOn;
     linesOn = lines ?? linesOn;
     airOn = air ?? airOn;
     fireOn = fire ?? fireOn;
     notifyListeners();
     await _prefs.setBool('lux.lines', linesOn);
+    await _prefs.setBool('lux.bits', streetOn);
     await _prefs.setBool('lux.air', airOn);
     await _prefs.setBool('lux.fire', fireOn);
     await _prefs.setBool('lux.traffic', trafficOn);
@@ -755,10 +789,13 @@ class AppState extends ChangeNotifier {
     hapticsOn = _prefs.getBool('lux.haptics') ?? true;
     camWarnOn = _prefs.getBool('lux.cams') ?? true;
     linesOn = _prefs.getBool('lux.lines') ?? true;
+    streetOn = _prefs.getBool('lux.bits') ?? true;
     airOn = _prefs.getBool('lux.air') ?? false;
     fireOn = _prefs.getBool('lux.fire') ?? false;
     trafficOn = _prefs.getBool('lux.traffic') ?? false;
     sunWarnOn = _prefs.getBool('lux.sun') ?? true;
+    flybyOn = _prefs.getBool('lux.flyby') ?? false;
+    MapGlass.on.value = _prefs.getBool('lux.glass') ?? false;
     autoNightOn = _prefs.getBool('lux.autoNight') ?? true;
     onlineInfoOn = _prefs.getBool('lux.onlineInfo') ?? true;
     home = _place('lux.home');
@@ -959,6 +996,18 @@ class AppState extends ChangeNotifier {
     hapticsOn = v;
     await _prefs.setBool('lux.haptics', v);
     notifyListeners();
+  }
+
+  Future<void> setGlass(bool v) async {
+    MapGlass.on.value = v;
+    notifyListeners();
+    await _prefs.setBool('lux.glass', v);
+  }
+
+  Future<void> setFlyby(bool v) async {
+    flybyOn = v;
+    notifyListeners();
+    await _prefs.setBool('lux.flyby', v);
   }
 
   Future<void> setSunWarn(bool v) async {
@@ -1498,6 +1547,17 @@ class RouteAlt {
   });
   final double meters, seconds;
   final List<List<double>> line;
+
+  RouteAlt lasting(double seconds) => RouteAlt(
+        meters: meters,
+        seconds: seconds,
+        line: line,
+        kind: kind,
+        tollM: tollM,
+        hasToll: hasToll,
+        hasHighway: hasHighway,
+        hasFerry: hasFerry,
+      );
 
   final RouteKind kind;
 

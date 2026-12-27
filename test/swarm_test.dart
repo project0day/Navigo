@@ -97,8 +97,8 @@ void main() {
         ['Франция', 'France', 'France', 'Francia', 'Frankreich']);
     expect(w.countries.every((c) => c.names.length == 5), isTrue);
     expect(w.countries.first.from, lessThan(2));
-    for (var i = 0; i < w.borders.length; i += 999) {
-      expect(w.borders[i].abs(), lessThanOrEqualTo(1));
+    for (var i = 0; i < w.borders.length; i += 997) {
+      expect(w.borders[i].abs(), lessThanOrEqualTo(i.isEven ? 180.1 : 90));
     }
   });
 

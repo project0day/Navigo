@@ -1,5 +1,6 @@
 library;
 
+import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
@@ -7,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../core/strings.dart';
 import '../map/map_catalog.dart';
+import '../places/live_traffic.dart';
 import '../places/place_text.dart';
 import 'sky_parts.dart';
 import 'widgets.dart';
@@ -71,21 +73,17 @@ class LayersSheet extends StatelessWidget {
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            for (final (i, (style, title)) in [
-              (MapStyle.light, pt('mapDay')),
-              (MapStyle.dark, pt('mapNight')),
-              (MapStyle.satellite, S.of('satellite')),
-            ].indexed) ...[
-              if (i > 0) const SizedBox(width: 10),
+            for (final (i, look) in kMapStyleCatalog.indexed) ...[
+              if (i > 0) const SizedBox(width: 6),
               Expanded(
                 child: _StyleCard(
-                  title: title,
-                  active: state.mapStyle == style,
-                  onTap: () => state.setMapStyle(style),
-                  child: style == MapStyle.satellite
+                  title: look.title(),
+                  active: state.mapStyle == look.style,
+                  onTap: () => state.setMapStyle(look.style),
+                  child: look.style == MapStyle.satellite
                       ? Image.asset('assets/sky/air.jpg', fit: BoxFit.cover)
                       : CustomPaint(
-                          painter: _MiniMap(mapStyleInfo(style)),
+                          painter: _MiniMap(look),
                           size: Size.infinite,
                         ),
                 ),
@@ -94,10 +92,7 @@ class LayersSheet extends StatelessWidget {
           ],
         ),
         head(pt('mapOn')),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            for (final (icon, title, on, tap) in [
+        for (final (i, row) in [
               (
                 Symbols.traffic_rounded,
                 pt('traffic'),
@@ -128,15 +123,28 @@ class LayersSheet extends StatelessWidget {
                 state.fireOn,
                 () => state.setExtra(fire: !state.fireOn)
               ),
-            ])
-              Expanded(
-                  child: _Switch(icon: icon, title: title, on: on, onTap: tap)),
-          ],
-        ),
+            (
+              Symbols.signpost_rounded,
+              pt('shortBits'),
+              state.streetOn,
+              () => state.setExtra(street: !state.streetOn)
+            ),
+        ].slices(3).indexed) ...[
+          if (i > 0) const SizedBox(height: 14),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final (icon, title, on, tap) in row)
+                Expanded(
+                    child:
+                        _Switch(icon: icon, title: title, on: on, onTap: tap)),
+            ],
+          ),
+        ],
         if (state.trafficOn) ...[
           const SizedBox(height: 10),
           Text(
-            pt('trafficWhere'),
+            pt(LiveTraffic.on ? 'trafficLive' : 'trafficWhere'),
             style: TextStyle(fontSize: 12.5, height: 1.35, color: t.textMuted),
           ),
         ],
@@ -213,32 +221,34 @@ class _StyleCard extends StatelessWidget {
         child: Column(
           children: [
             AspectRatio(
-              aspectRatio: 1.16,
+              aspectRatio: 1,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 200),
-                padding: const EdgeInsets.all(3),
+                padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(17),
                   border: Border.all(
                     color: active ? t.primary : t.primary.withValues(alpha: 0),
-                    width: 2.4,
+                    width: 2.2,
                   ),
                 ),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(14.5),
+                  borderRadius: BorderRadius.circular(12.8),
                   child: child,
                 ),
               ),
             ),
-            const SizedBox(height: 7),
-            Text(
-              title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: active ? FontWeight.w800 : FontWeight.w600,
-                color: active ? t.primary : t.onBackground,
+            const SizedBox(height: 5),
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                title,
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: active ? FontWeight.w800 : FontWeight.w600,
+                  color: active ? t.primary : t.onBackground,
+                ),
               ),
             ),
           ],

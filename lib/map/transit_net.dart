@@ -51,16 +51,18 @@ class TransitNet {
 
   Future<NetTile?> tile(NetKind k, int x, int y) async {
     final key = _key(k, x, y);
-    if (_mem[key] case final hit?) return hit;
+    final hit = _mem[key];
+    if (hit != null && !hit.old) return hit;
     final file = await _file(key);
-    NetTile? old;
-    if (file != null && await file.exists()) {
+    var old = hit;
+    if (old == null && file != null && await file.exists()) {
       try {
         final text = await file.readAsString();
-        old = await Isolate.run(() => NetTile.decode(text));
-        if (DateTime.now().difference(await file.lastModified()) < _fresh) {
-          return _keep(key, old!);
-        }
+        final late =
+            DateTime.now().difference(await file.lastModified()) >= _fresh;
+        old = await Isolate.run(() => NetTile.decode(text, late: late));
+        // An old one serves at once and is renewed on the next call.
+        return _keep(key, old!);
       } catch (_) {}
     }
     final f = _failed[key];
@@ -114,7 +116,8 @@ class TransitNet {
         ? 'rel["route"~"^(bus|trolleybus)\$"]($box);'
         : 'rel["route"~"^(tram|subway|light_rail|monorail|funicular)\$"]($box);'
             'rel["route"="train"]["passenger"="suburban"]($box);'
-            'rel["route"="train"]["service"="commuter"]($box);';
+            'rel["route"="train"]["service"="commuter"]($box);'
+            'rel["route"="train"]["network"~"RER|S-Bahn"]($box);';
     final stops = k == NetKind.bus ? '' : 'node(r.r)($box);out qt;';
     return '[out:json][timeout:25];($rels)->.r;.r out body qt;'
         'way(r.r)($box);out ids geom qt;$stops';
@@ -133,13 +136,18 @@ class NetLine {
 }
 
 class NetStop {
-  const NetStop(this.name, this.mode, this.lat, this.lon);
-  final String name, mode;
+  const NetStop(this.name, this.mode, this.lat, this.lon, [this.mark = '']);
+
+  /// The sign over the entrance: rer, s, u, m or none.
+  final String name, mode, mark;
   final double lat, lon;
 }
 
 class NetTile {
-  const NetTile(this.ways, this.lines, this.stops);
+  const NetTile(this.ways, this.lines, this.stops, {this.old = false});
+
+  /// Good enough to show until a new one is here.
+  final bool old;
 
   /// Flat lat, lon pairs.
   final Map<int, List<double>> ways;
@@ -166,10 +174,34 @@ class NetTile {
       r'([A-Z]?\d{1,3}[a-z]?|[A-Z])(?=[\s:]|$)',
       caseSensitive: false);
 
+  static const signs = ['rer', 's', 'u', 'm'];
+  static final _rer = RegExp(r'\bRER\b');
+  static final _sBahn = RegExp(r'\bS-?Bahn\b', caseSensitive: false);
+  static final _uBahn = RegExp(r'\bU-?Bahn\b', caseSensitive: false);
+
+  static String signOf(Map tags) {
+    final ref = '${tags['ref'] ?? ''}'.trim();
+    final about = [
+      for (final k in const ['network', 'name', 'brand', 'line', 'operator'])
+        tags[k] ?? '',
+    ].join('|');
+    switch (tags['route']) {
+      case 'subway':
+        return RegExp(r'^U ?\d').hasMatch(ref) || _uBahn.hasMatch(about)
+            ? 'u'
+            : 'm';
+      case 'train' || 'light_rail':
+        if (_rer.hasMatch(about)) return 'rer';
+        if (_sBahn.hasMatch(about)) return 's';
+        if (RegExp(r'^U ?\d').hasMatch(ref)) return 'u';
+    }
+    return '';
+  }
+
   static NetTile parse(List<dynamic> elements) {
     final ways = <int, List<double>>{};
     final lines = <String, NetLine>{};
-    final modeOf = <int, String>{};
+    final modeOf = <int, (String, String)>{};
     final stops = <NetStop>[];
     for (final e in elements) {
       if (e is! Map || e['type'] != 'relation') continue;
@@ -186,11 +218,16 @@ class NetTile {
       final colour = hex(tags['colour']);
       if (tags['route'] == 'train' && colour == null) continue;
       final own = <int>[];
+      final sign = signOf(tags);
       for (final m in (e['members'] as List?) ?? const []) {
         final id = (m['ref'] as num).toInt();
         final role = '${m['role'] ?? ''}';
         if (m['type'] == 'way' && !role.startsWith('platform')) own.add(id);
-        if (m['type'] == 'node' && role.startsWith('stop')) modeOf[id] = mode;
+        if (m['type'] == 'node' && role.startsWith('stop')) {
+          // Regional trains call at the stations of a city line as well.
+          if (modeOf[id]?.$2 case final s? when s.isNotEmpty) continue;
+          modeOf[id] = (mode, sign);
+        }
       }
       final key = ref.isEmpty
           ? '$mode|${colour ?? e['id']}'
@@ -213,8 +250,8 @@ class NetTile {
         final mode = modeOf[(e['id'] as num).toInt()];
         final name = (e['tags'] as Map?)?['name'];
         if (mode == null || name is! String || name.isEmpty) continue;
-        stops.add(NetStop(name, mode, (e['lat'] as num).toDouble(),
-            (e['lon'] as num).toDouble()));
+        stops.add(NetStop(name, mode.$1, (e['lat'] as num).toDouble(),
+            (e['lon'] as num).toDouble(), mode.$2));
       }
     }
     return NetTile(ways, {
@@ -225,6 +262,7 @@ class NetTile {
   }
 
   String encode() => jsonEncode({
+        'v': 2,
         'w': {
           for (final w in ways.entries)
             '${w.key}': [for (final v in w.value) (v * 1e6).round()],
@@ -233,10 +271,10 @@ class NetTile {
           for (final l in lines.entries)
             [l.key, l.value.mode, l.value.ref, l.value.colour, l.value.ways],
         ],
-        's': [for (final s in stops) [s.name, s.mode, s.lat, s.lon]],
+        's': [for (final s in stops) [s.name, s.mode, s.lat, s.lon, s.mark]],
       });
 
-  static NetTile decode(String text) {
+  static NetTile decode(String text, {bool late = false}) {
     final j = jsonDecode(text) as Map<String, dynamic>;
     return NetTile(
       {
@@ -252,15 +290,27 @@ class NetTile {
       },
       [
         for (final s in j['s'] as List)
-          NetStop(s[0] as String, s[1] as String, (s[2] as num).toDouble(),
-              (s[3] as num).toDouble()),
+          NetStop(
+              s[0] as String,
+              s[1] as String,
+              (s[2] as num).toDouble(),
+              (s[3] as num).toDouble(),
+              (s as List).length > 4
+                  ? s[4] as String
+                  : s[1] == 'metro'
+                      ? 'm'
+                      : ''),
       ],
+      old: late || j['v'] != 2,
     );
   }
 }
 
 class NetShape {
-  const NetShape(this.lines, this.stops);
+  const NetShape(this.lines, this.stops, [this.named = const []]);
+
+  /// Names of the stations that carry a sign, as the map data spells them.
+  final List<String> named;
   final List<Map<String, dynamic>> lines, stops;
 }
 
@@ -340,7 +390,7 @@ class NetBuilder {
   }
 
   NetShape build() {
-    if (_ways.isEmpty) return NetShape(const [], _stopFeatures());
+    if (_ways.isEmpty) return NetShape(const [], _stopFeatures(), _named());
     final first = _ways.values.firstWhere((w) => w.length >= 2,
         orElse: () => const [0.0, 0.0]);
     _lat0 = first[0];
@@ -351,6 +401,7 @@ class NetBuilder {
     return NetShape(
       [for (final r in runs) ..._features(r)],
       _stopFeatures(),
+      _named(),
     );
   }
 
@@ -769,41 +820,68 @@ class NetBuilder {
     return '#${out.toRadixString(16).padLeft(6, '0').toUpperCase()}';
   }
 
+  List<String> _named() =>
+      {for (final s in _stops) if (s.mark.isNotEmpty) s.name}.toList()..sort();
+
+  static final _prefix = RegExp(r'^(?:S\+U|U\+S|S|U)\s+(?=\S)');
+  static final _soft = RegExp(r'[\s\-–—.,()/’\x27]+');
+
+  /// Platforms of one name become one stop. Signs that meet there stand side
+  /// by side.
   List<Map<String, dynamic>> _stopFeatures() {
-    final byName = <String, List<(double, double, int)>>{};
+    final byName = <String, List<_Spot>>{};
     for (final s in _stops) {
-      final spots = byName['${s.mode}|${s.name}'] ??= [];
+      final german = s.mark == 's' || s.mark == 'u';
+      final name = german ? s.name.replaceFirst(_prefix, '') : s.name;
+      final kind = s.mode == 'tram' ? 'tram' : 'rail';
+      final spots =
+          byName['$kind|${name.toLowerCase().replaceAll(_soft, ' ')}'] ??= [];
       final k = math.cos(s.lat * math.pi / 180);
-      final i = spots.indexWhere((p) {
-        final dy = (p.$1 - s.lat) * _ky, dx = (p.$2 - s.lon) * _ky * k;
+      final at = spots.where((p) {
+        final dy = (p.lat - s.lat) * _ky, dx = (p.lon - s.lon) * _ky * k;
         return dx * dx + dy * dy < 260 * 260;
-      });
-      if (i < 0) {
-        spots.add((s.lat, s.lon, 1));
+      }).firstOrNull;
+      if (at == null) {
+        spots.add(_Spot(name, s.mode, s.lat, s.lon)..signs.add(s.mark));
       } else {
-        final (la, lo, n) = spots[i];
-        spots[i] =
-            ((la * n + s.lat) / (n + 1), (lo * n + s.lon) / (n + 1), n + 1);
+        at
+          ..lat = (at.lat * at.n + s.lat) / (at.n + 1)
+          ..lon = (at.lon * at.n + s.lon) / (at.n + 1)
+          ..n += 1
+          ..signs.add(s.mark);
       }
     }
     return [
-      for (final e in byName.entries)
-        for (final p in e.value)
-          {
-            'type': 'Feature',
-            'geometry': {
-              'type': 'Point',
-              'coordinates': [p.$2, p.$1],
-            },
-            'properties': {
-              'name': e.key.substring(e.key.indexOf('|') + 1),
-              'class': switch (e.key.split('|').first) {
-                'metro' => 'subway',
-                'train' => 'station',
-                final m => m,
-              },
-            },
+      for (final p in byName.values.expand((l) => l))
+        {
+          'type': 'Feature',
+          'geometry': {
+            'type': 'Point',
+            'coordinates': [p.lon, p.lat],
           },
+          'properties': {
+            'name': p.name,
+            'class': p.mode == 'tram'
+                ? 'tram'
+                : p.signs.contains('m') || p.signs.contains('u')
+                    ? 'subway'
+                    : 'station',
+            if (p.signs.any((s) => s.isNotEmpty)) ...{
+              'm': NetTile.signs.where(p.signs.contains).join('-'),
+              'f': NetTile.signs.firstWhere(p.signs.contains),
+            },
+            // Changing stations win the room when there is little.
+            'w': -p.signs.where((s) => s.isNotEmpty).length,
+          },
+        },
     ];
   }
+}
+
+class _Spot {
+  _Spot(this.name, this.mode, this.lat, this.lon);
+  final String name, mode;
+  double lat, lon;
+  int n = 1;
+  final Set<String> signs = {};
 }

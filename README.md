@@ -146,8 +146,10 @@ before downloading regions.
   Mapillary. Fuel prices: data.economie.gouv.fr. Transport: Transitous; lines
   on the map from OpenStreetMap.
 - Weather and air quality: Open-Meteo (CC BY 4.0) with Copernicus CAMS data.
-  Fires: NASA FIRMS (VIIRS).
-- Traffic: Bison Futé and the DIR road offices, Bordeaux Métropole, Rennes
+  Fires: EFFIS (Copernicus), NIFC, GDACS, NASA FIRMS (VIIRS).
+- Speed cameras: OpenStreetMap and the list of the French Ministère de
+  l'Intérieur (Licence Ouverte).
+- Traffic: TomTom through the relay in `worker/` (`TRAFFIC_URL`), Bison Futé and the DIR road offices, Bordeaux Métropole, Rennes
   Métropole, Nantes Métropole, Strasbourg, Autobahn GmbH.
 - Sky and Earth: NASA Blue Marble, Black Marble, GIBS and lunar imagery,
   orbits from CelesTrak and SpaceX, launches from The Space Devs, geomagnetic index from NOAA SWPC.

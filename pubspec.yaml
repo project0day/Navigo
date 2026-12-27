@@ -2,7 +2,7 @@ name: navigo
 description: "Navigo: a calm Android navigator with its own map style, voice guidance and offline maps."
 publish_to: 'none'
 
-version: 6.15.0+11909
+version: 6.20.4+11933
 
 environment:
   sdk: ^3.9.2
@@ -15,6 +15,7 @@ dependencies:
 
   # Maps — MapLibre GL (vector tiles, raster overlays, hillshade)
   maplibre_gl: ^0.27.0
+  maplibre_gl_platform_interface: ^0.27.0
 
   # GPS
   geolocator: ^14.0.2
@@ -74,3 +75,4 @@ flutter:
     - assets/brand/icon.png
     - assets/sky/
     - assets/traffic/
+    - assets/radars/

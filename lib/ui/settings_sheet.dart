@@ -11,6 +11,7 @@ import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../map/map_catalog.dart';
 import '../places/place_text.dart';
+import 'overhead_page.dart' show switchFlyby;
 import '../route/nav_notifications.dart';
 import '../route/voice.dart';
 import 'offline_page.dart';
@@ -78,20 +79,27 @@ class SettingsPage extends StatelessWidget {
             const SizedBox(height: 22),
 
             _SectionTitle(S.of('secMap')),
-            Row(
-              children: [
-                for (final (i, info) in kMapStyleCatalog.indexed) ...[
-                  if (i > 0) const SizedBox(width: 10),
-                  Expanded(
-                    child: _ThemeCard(
-                      info: info,
-                      selected: state.mapStyle == info.style,
-                      onTap: () => read.setMapStyle(info.style),
+            for (var n = 0; n < kMapStyleCatalog.length; n += 3) ...[
+              if (n > 0) const SizedBox(height: 10),
+              Row(
+                children: [
+                  for (var i = n; i < n + 3; i++) ...[
+                    if (i > n) const SizedBox(width: 10),
+                    Expanded(
+                      child: i >= kMapStyleCatalog.length
+                          ? const SizedBox()
+                          : _ThemeCard(
+                              info: kMapStyleCatalog[i],
+                              selected:
+                                  state.mapStyle == kMapStyleCatalog[i].style,
+                              onTap: () =>
+                                  read.setMapStyle(kMapStyleCatalog[i].style),
+                            ),
                     ),
-                  ),
+                  ],
                 ],
-              ],
-            ),
+              ),
+            ],
             const SizedBox(height: 12),
             _Card(
               children: [
@@ -103,6 +111,16 @@ class SettingsPage extends StatelessWidget {
                   trailing: _Toggle(
                     value: state.autoNightOn,
                     onChanged: read.setAutoNight,
+                  ),
+                ),
+                _Row(
+                  icon: Symbols.blur_on_rounded,
+                  tint: const Color(0xFF3E9BD6),
+                  title: pt('glassOn'),
+                  subtitle: pt('glassSub'),
+                  trailing: _Toggle(
+                    value: state.glassOn,
+                    onChanged: read.setGlass,
                   ),
                 ),
                 _Row(
@@ -188,6 +206,16 @@ class SettingsPage extends StatelessWidget {
                   trailing: _Toggle(
                     value: state.sunWarnOn,
                     onChanged: read.setSunWarn,
+                  ),
+                ),
+                _Row(
+                  icon: Symbols.satellite_alt_rounded,
+                  tint: const Color(0xFF4A6FC9),
+                  title: pt('flyRemind'),
+                  subtitle: pt('flyRemindSub'),
+                  trailing: _Toggle(
+                    value: state.flybyOn,
+                    onChanged: (v) => switchFlyby(read, v),
                   ),
                 ),
                 _Row(

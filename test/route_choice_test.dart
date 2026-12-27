@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:navigo/map/map_catalog.dart';
+import 'package:navigo/map/style_pack.dart';
 import 'package:navigo/core/app_state.dart';
 import 'package:navigo/core/strings.dart';
 import 'package:navigo/places/along.dart';
@@ -214,6 +216,21 @@ void main() {
       expect(t.takeException(), isNull);
       expect(find.text('+3 мин'), findsOneWidget);
       expect(find.text('по пути'), findsOneWidget);
+    });
+
+    test('the white map has a night of its own', () {
+      final was = st.mapStyle;
+      st.mapStyle = MapStyle.white;
+      expect(st.renderedStyle, MapStyle.white);
+      st.setTunnel(true);
+      expect(st.renderedStyle, MapStyle.black);
+      st.setTunnel(false);
+      st.mapStyle = was;
+      final docs = {for (final m in MapStyle.values) packFor(m).styleString};
+      expect(docs, hasLength(MapStyle.values.length));
+      for (final m in MapStyle.values) {
+        expect(mapStyleInfo(m).dark, m.isDark);
+      }
     });
 
     test('dark in a tunnel, light after it', () {

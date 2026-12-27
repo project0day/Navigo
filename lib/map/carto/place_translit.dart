@@ -6,6 +6,7 @@ import 'dart:async';
 
 import 'package:maplibre_gl/maplibre_gl.dart';
 
+import '../map_gate.dart';
 import 'carto_style.dart';
 import 'translit_fr_ru.dart';
 
@@ -54,6 +55,7 @@ class PlaceTranslit {
     _moved = false;
     final sw = Stopwatch()..start();
     try {
+      if (!await MapGate.I.ready()) return;
       final raw = await c.querySourceFeatures('openmaptiles', 'place', [
         'all',
         ['in', ['get', 'class'], ['literal', kTranslitClasses]],

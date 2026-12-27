@@ -27,6 +27,8 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
     private val nav = MethodChannel(messenger, "navigo/nav")
     private val links = MethodChannel(messenger, "navigo/links")
     private val navCam = NavCam(engine)
+    fun calmMap() = zoom.calm()
+
     private val zoom = ZoomFling(engine) {
         navCam.onMap(it)
         SatTiles.watch(it)

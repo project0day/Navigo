@@ -177,10 +177,10 @@ class DataPage extends StatelessWidget {
     ),
     ('dataRoute', 'OSRM, Valhalla (FOSSGIS e.V.), BRouter'),
     ('dataTransit', 'Transitous, GTFS, OpenStreetMap (ODbL)'),
-    ('dataSky', 'Copernicus CAMS, Open-Meteo (CC BY 4.0), NASA FIRMS'),
+    ('dataSky', 'Copernicus CAMS, Open-Meteo (CC BY 4.0), NASA FIRMS, EFFIS, NIFC, GDACS'),
     (
       'dataTraffic',
-      'Bison Futé, DIR, Bordeaux Métropole, Rennes Métropole, '
+      '© TomTom, Bison Futé, DIR, Bordeaux Métropole, Rennes Métropole, '
           'Nantes Métropole, Strasbourg, Autobahn GmbH'
     ),
     (
@@ -194,6 +194,7 @@ class DataPage extends StatelessWidget {
           'Wikimedia Commons, Mangrove, Alim’confiance'
     ),
     ('dataStreet', 'Panoramax, Mapillary'),
+    ('dataRadars', 'OpenStreetMap (ODbL), Ministère de l’Intérieur (Licence Ouverte)'),
     ('dataFuel', 'data.economie.gouv.fr (Licence Ouverte)'),
     ('dataVoice', 'sherpa-onnx, Piper, espeak-ng'),
   ];

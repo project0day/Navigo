@@ -49,7 +49,32 @@ const Map<String, ChipTone> kChipTones = {
   'a-ferry': _transport,
 };
 
-ChipTone chipTone(String chip) => kChipTones[chip] ?? _service;
+const ChipTone _food2 = ChipTone('FF8126', 'F0B178', 'D65900', 'F0A868');
+const ChipTone _shop2 = ChipTone('1E96F5', '74BCFF', '0B73CE', '8CC4F5');
+const ChipTone _lodging2 = ChipTone('FF4BC8', 'F59ADB', 'D2189B', 'F59ADB');
+const ChipTone _culture2 = ChipTone('AF66FF', 'D8A0F5', '8430CE', 'D8A0F5');
+const ChipTone _nature2 = ChipTone('1FAE6C', '7FD49A', '0B8055', '8FD9A0');
+const ChipTone _health2 = ChipTone('F24E58', 'F28B82', 'C5221F', 'F28B82');
+const ChipTone _transport2 = ChipTone('4A6276', 'C8C8C8', '3C4F60', 'D3D9E1');
+const ChipTone _car2 = ChipTone('5B6FE0', 'A8B8F5', '3F51C4', 'A8B8F5');
+const ChipTone _service2 = ChipTone('78909C', 'A9BBC4', '546E7A', 'A9BBC4');
+
+const Map<ChipTone, ChipTone> _plainTones = {
+  _food: _food2,
+  _shop: _shop2,
+  _lodging: _lodging2,
+  _culture: _culture2,
+  _nature: _nature2,
+  _health: _health2,
+  _transport: _transport2,
+  _car: _car2,
+};
+
+/// [plain] is the look of the white and the night-blue map.
+ChipTone chipTone(String chip, {bool plain = false}) {
+  final t = kChipTones[chip] ?? _service;
+  return plain ? _plainTones[t] ?? _service2 : t;
+}
 
 List<dynamic> _z(List<Object> stops) => [
   'interpolate',
@@ -61,6 +86,8 @@ List<dynamic> _z(List<Object> stops) => [
 class CartoPalette {
   const CartoPalette._({
     required this.dark,
+    this.plain = false,
+    this.kerb,
     required this.land,
     required this.wood,
     required this.grass,
@@ -93,9 +120,16 @@ class CartoPalette {
     required this.zonesHigh,
   });
 
-  final bool dark;
+  static CartoPalette of({required bool dark, bool plain = false}) => plain
+      ? (dark ? black : white)
+      : (dark ? night : day);
+
+  final bool dark, plain;
+
+  /// Pavements beside the streets, seen close up.
+  final String? kerb;
   final Object land, wood, grass, park, sand, water, aeroway;
-  final String building, buildingOutline, building3d;
+  final Object building, buildingOutline, building3d;
   final Object path, rail, minor, secondary, primary, trunk, motorway;
 
   /// Road casing (null: no casing pass).
@@ -107,7 +141,7 @@ class CartoPalette {
   final Map<String, String> zonesLow, zonesHigh;
 
   String chipText(String chip) {
-    final t = chipTone(chip);
+    final t = chipTone(chip, plain: plain);
     return '#${dark ? t.textNight : t.textDay}';
   }
 
@@ -134,6 +168,113 @@ class CartoPalette {
       z['residential'],
     ];
   }
+
+  static final CartoPalette white = CartoPalette._(
+    dark: false,
+    plain: true,
+    kerb: '#FFFFFF',
+    land: _z([
+      5, '#BDEDD9', 8, '#CCF5DF', 10, '#F7F7F7', 13, '#F5F3F3', //
+      16.5, '#F8F7F7',
+    ]),
+    wood: _z([5, '#A9E7CD', 9, '#AAECC8', 12, '#C1F1D4']),
+    grass: _z([8, '#CCF5DF', 12, '#D3F8E2']),
+    park: '#C3F1D5',
+    sand: '#F5F0E4',
+    water: _z([5, '#74D4E9', 8, '#82D7EC', 10, '#90DAEE']),
+    aeroway: '#E2E8F0',
+    building: _z([15, '#EFECEC', 16.5, '#E8E9ED']),
+    buildingOutline: '#D6D9E6',
+    building3d: '#E0E2E9',
+    path: _z([15, '#CFD9E3', 18, '#C0CFDD']),
+    rail: '#C8D1D8',
+    minor: _z([12, '#DDE3E9', 14, '#D8E0E7', 15.5, '#D8E0E7', 16.7, '#C0CFDD', 18, '#ACBBCB']),
+    secondary: _z([10, '#D3DAE1', 14, '#D8E0E7', 15.5, '#D8E0E7', 16.7, '#C0CFDD', 18, '#ACBBCB']),
+    primary: _z([8, '#C5D0DE', 14, '#CFD9E3', 15.5, '#CFD9E3', 16.7, '#BDC9D6', 18, '#AAB9C9']),
+    trunk: _z([6, '#A1B8CF', 12, '#ABBCD6', 18, '#A3B4CC']),
+    motorway: _z([6, '#A1B8CF', 12, '#ABBCD6', 18, '#A3B4CC']),
+    casing: '#FFFFFF',
+    motorwayCasing: '#FFFFFF',
+    boundary: '#8E9BA8',
+    label: '#2F3034',
+    labelMuted: '#5F6B78',
+    halo: '#FFFFFF',
+    roadLabel: '#4D5D6F',
+    countryLabel: '#2F3034',
+    waterLabel: '#1F86A3',
+    shield: '#5B7FA8',
+    shieldText: '#FFFFFF',
+    zonesLow: const {
+      'residential': '#F6F5F5',
+      'commercial': '#F8F0DE',
+      'industrial': '#EFECEC',
+      'hospital': '#FCE8E6',
+      'education': '#EFECEC',
+      'cemetery': '#D3F8E2',
+      'sport': '#A9EAC2',
+    },
+    zonesHigh: const {
+      'residential': '#F8F7F7',
+      'commercial': '#FDF9EF',
+      'industrial': '#F1EFEF',
+      'hospital': '#FCE8E6',
+      'education': '#F1F3F4',
+      'cemetery': '#D3F8E2',
+      'sport': '#A9E5C5',
+    },
+  );
+
+  static final CartoPalette black = CartoPalette._(
+    dark: true,
+    plain: true,
+    kerb: '#26354D',
+    land: _z([5, '#1C4854', 8, '#18414F', 10, '#1C2A40']),
+    wood: _z([5, '#143D48', 9, '#144A57', 15, '#144A57', 17, '#133949']),
+    grass: _z([8, '#18414F', 12, '#133949']),
+    park: _z([12, '#144A57', 16, '#144A57', 17.5, '#133F4C']),
+    sand: '#2F364C',
+    water: '#00102E',
+    aeroway: '#27364A',
+    building: _z([15, '#23314F', 16.5, '#213D69']),
+    buildingOutline: _z([15, '#23314F', 16.5, '#1D2F50']),
+    building3d: '#27457A',
+    path: _z([15, '#28394C', 18, '#3C4F66']),
+    rail: '#344357',
+    minor: _z([12, '#27364A', 13.5, '#344C66', 15, '#3E5A77']),
+    secondary: _z([9, '#3C4F66', 11, '#3F5C7B', 15, '#3E5A77']),
+    primary: _z([8, '#3C4F66', 11, '#47688A', 15, '#3E5A77']),
+    trunk: _z([6, '#5C7EA1', 12, '#47688A', 17, '#456589']),
+    motorway: _z([6, '#5C7EA1', 12, '#47688A', 17, '#456589']),
+    casing: '#1C2A40',
+    motorwayCasing: '#1C2A40',
+    boundary: '#6D7B98',
+    label: '#D3D9E1',
+    labelMuted: '#A4AFBD',
+    halo: '#14181F',
+    roadLabel: '#C8CDD6',
+    countryLabel: '#D3D9E1',
+    waterLabel: '#6F93E0',
+    shield: '#47688A',
+    shieldText: '#FFFFFF',
+    zonesLow: const {
+      'residential': '#1C2A40',
+      'commercial': '#23314F',
+      'industrial': '#22354E',
+      'hospital': '#3D3D57',
+      'education': '#22354E',
+      'cemetery': '#133949',
+      'sport': '#155361',
+    },
+    zonesHigh: const {
+      'residential': '#1C2A40',
+      'commercial': '#23314F',
+      'industrial': '#22304A',
+      'hospital': '#34354F',
+      'education': '#22304A',
+      'cemetery': '#133949',
+      'sport': '#155361',
+    },
+  );
 
   static final CartoPalette night = CartoPalette._(
     dark: true,

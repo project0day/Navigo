@@ -11,6 +11,8 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
+import '../map/direct_map.dart';
+import '../map/map_glass.dart';
 
 /// Palette of the moment for atoms without a provider dependency.
 LuxTheme luxThemeOf(BuildContext context) =>
@@ -121,14 +123,37 @@ class LiquidGlass extends StatelessWidget {
   final Color? tint;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder(
+        valueListenable: MapGlass.on,
+        builder: (context, clear, _) => _panel(context, clear),
+      );
+
+  Widget _panel(BuildContext context, bool clear) {
     final t = luxThemeOf(context);
     final br = BorderRadius.circular(radius);
     final fill = tint != null
         ? [tint!.withValues(alpha: 0.94), tint!.withValues(alpha: 0.82)]
-        : t.isDark
-            ? const [Color(0x9E2B3344), Color(0x80151A24)]
-            : const [Color(0xC7FFFFFF), Color(0x99FFFFFF)];
+        : switch ((t.isDark, clear)) {
+            (true, true) => const [Color(0x9E2B3344), Color(0x80151A24)],
+            (false, true) => const [Color(0xC7FFFFFF), Color(0x99FFFFFF)],
+            // Without the blur the names below would show through.
+            (true, false) => const [Color(0xD62B3344), Color(0xC4151A24)],
+            (false, false) => const [Color(0xE6FFFFFF), Color(0xD1FFFFFF)],
+          };
+    final pane = CustomPaint(
+      foregroundPainter: _GlassRim(radius, t.isDark, tint != null),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: br,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: fill,
+          ),
+        ),
+        child: child,
+      ),
+    );
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: br,
@@ -142,23 +167,19 @@ class LiquidGlass extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: br,
-        child: BackdropFilter.grouped(
-          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: CustomPaint(
-            foregroundPainter: _GlassRim(radius, t.isDark, tint != null),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: br,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: fill,
-                ),
-              ),
-              child: child,
-            ),
-          ),
-        ),
+        child: !clear
+            ? pane
+            : DirectMap.on
+                ? GlassPane(
+                    bare: t.isDark
+                        ? const Color(0xB01B2230)
+                        : const Color(0xB0FFFFFF),
+                    child: pane,
+                  )
+                : BackdropFilter.grouped(
+                    filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                    child: pane,
+                  ),
       ),
     );
   }

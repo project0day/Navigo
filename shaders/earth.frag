@@ -14,6 +14,8 @@ uniform sampler2D uCloud;
 uniform sampler2D uFire;
 uniform sampler2D uDayNear;
 uniform sampler2D uNightNear;
+uniform sampler2D uLines;
+uniform sampler2D uLinesNear;
 
 out vec4 fragColor;
 
@@ -47,6 +49,7 @@ void main() {
   vec2 uv = vec2(fract(lon / (2.0 * PI) + 0.5), 0.5 - lat / PI);
   vec3 ground = texture(uDay, uv).rgb;
   vec3 dark = texture(uNight, uv).rgb;
+  float line = texture(uLines, uv).a;
   if (uNear > 0.0) {
     // A sharp picture of the part in view.
     vec2 q = vec2(uv.x * 360.0 - 180.0 - uBox.x, uBox.w - lat * 180.0 / PI);
@@ -57,6 +60,7 @@ void main() {
     if (k > 0.0) {
       ground = mix(ground, texture(uDayNear, q).rgb, k);
       dark = mix(dark, texture(uNightNear, q).rgb, k);
+      line = mix(line, texture(uLinesNear, q).a, k);
     }
   }
   float lum = max(dark.r, max(dark.g, dark.b));
@@ -64,6 +68,7 @@ void main() {
   vec3 night = ground * vec3(0.055, 0.075, 0.14) + dark * 0.55 * uShow.x + lamps * uShow.x;
   vec3 c = mix(night, ground * 1.18 * (0.48 + 0.62 * clamp(sun * 1.7, 0.0, 1.0)), day);
 
+  if (uShow.y > 0.0) {
   vec3 cl = texture(uCloud, uv).rgb;
   float low = min(cl.r, min(cl.g, cl.b));
   // The daily picture ends where the Sun stays too low at noon.
@@ -71,8 +76,12 @@ void main() {
   float cover = smoothstep(0.40, 0.94, low) * noon * uShow.y;
   c = mix(c, vec3(0.95, 0.97, 1.0) * (0.10 + 0.92 * day), cover * 0.82);
 
-  float hot = texture(uFire, uv).a * uShow.z;
+  }
+  if (uShow.z > 0.0) {
+  float hot = texture(uFire, uv).a;
   c = mix(c, vec3(1.0, 0.42, 0.12), clamp(hot * 0.62, 0.0, 1.0));
+  }
+  c = mix(c, vec3(1.0), line * 0.36);
 
   float rim = pow(1.0 - n.z, 3.0);
   c += AIR * rim * 0.75 * (0.25 + 0.75 * day);

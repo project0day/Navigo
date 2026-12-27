@@ -196,6 +196,9 @@ class NavSession {
     return a.$2 + (b.$2 - a.$2) * f;
   }
 
+  /// Remaining seconds of the plan.
+  double get plannedS => _timeAt(track.length) - _timeAt(_s);
+
   /// Remaining seconds, corrected by the pace of this trip so far.
   double get remainS {
     final left = _timeAt(track.length) - _timeAt(_s);

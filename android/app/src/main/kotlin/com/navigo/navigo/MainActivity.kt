@@ -93,6 +93,7 @@ class MainActivity : FlutterActivity() {
     override fun onStart() {
         super.onStart()
         stopped = false
+        channels?.calmMap()
     }
 
     override fun onStop() {
@@ -107,7 +108,7 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         // A map that failed to load out of sight waits minutes before it asks
         // again; now it asks at once, and once more when the network is up.
-        for (wait in longArrayOf(200, 2_500, 8_000)) handler.postDelayed(askAgain, wait)
+        for (wait in longArrayOf(900, 2_500, 8_000)) handler.postDelayed(askAgain, wait)
     }
 
     private val askAgain = Runnable {

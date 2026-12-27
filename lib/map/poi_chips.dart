@@ -338,18 +338,18 @@ final Map<String, Uint8List> _chipCache = {};
 /// Bump when the chip artwork changes.
 const _kChipRev = 4;
 
-Future<Uint8List> _diskChip(_ChipSpec spec, bool dark) async {
+Future<Uint8List> _diskChip(_ChipSpec spec, bool dark, bool plain) async {
   File? f;
   try {
     final dir = Directory('${Directory.systemTemp.path}/chips$_kChipRev');
     if (!dir.existsSync()) dir.createSync(recursive: true);
-    f = File('${dir.path}/${spec.name.replaceAll(RegExp(r'[^a-z0-9-]'), '_')}_$dark.png');
+    f = File('${dir.path}/${spec.name.replaceAll(RegExp(r'[^a-z0-9-]'), '_')}_$dark${plain ? 'p' : ''}.png');
     if (f.existsSync()) {
       final b = await f.readAsBytes();
       if (b.length > 64) return b;
     }
   } catch (_) {}
-  final b = await _renderChip(spec, dark);
+  final b = await _renderChip(spec, dark, plain);
   try {
     await f?.writeAsBytes(b, flush: false);
   } catch (_) {}
@@ -359,14 +359,14 @@ Future<Uint8List> _diskChip(_ChipSpec spec, bool dark) async {
 /// Draws one chip and returns PNG bytes for addImage(): a category-colored
 /// gradient disc with a dark glyph on dark maps and a white glyph on light
 /// ones.
-Future<Uint8List> _renderChip(_ChipSpec spec, bool dark) async {
+Future<Uint8List> _renderChip(_ChipSpec spec, bool dark, bool plain) async {
   final recorder = ui.PictureRecorder();
   final canvas = Canvas(recorder);
   final s = kChipSrc;
   final center = Offset(s / 2, s / 2);
   final r = s * 0.44;
 
-  final color = chipColor(spec.name, dark: dark);
+  final color = chipColor(spec.name, dark: dark, plain: plain);
   final ring = dark ? const Color(0xFF1B2230) : Colors.white;
   final glyphColor = dark
       ? Color.lerp(color, Colors.black, 0.78)!
@@ -387,8 +387,8 @@ Future<Uint8List> _renderChip(_ChipSpec spec, bool dark) async {
     bodyR,
     Paint()
       ..shader = ui.Gradient.linear(body.topCenter, body.bottomCenter, [
-        Color.lerp(color, Colors.white, dark ? 0.16 : 0.12)!,
-        Color.lerp(color, Colors.black, dark ? 0.14 : 0.10)!,
+        Color.lerp(color, Colors.white, plain ? 0 : dark ? 0.16 : 0.12)!,
+        Color.lerp(color, Colors.black, plain ? 0 : dark ? 0.14 : 0.10)!,
       ]),
   );
 
@@ -413,8 +413,8 @@ Future<Uint8List> _renderChip(_ChipSpec spec, bool dark) async {
 }
 
 /// Badge color of a chip.
-Color chipColor(String chip, {required bool dark}) {
-  final t = chipTone(chip);
+Color chipColor(String chip, {required bool dark, bool plain = false}) {
+  final t = chipTone(chip, plain: plain);
   return Color(int.parse('FF${dark ? t.badgeNight : t.badgeDay}', radix: 16));
 }
 
@@ -430,13 +430,14 @@ List<Color> poiChipSwatches({required bool dark}) => [
 Future<void> registerPoiChips(
   Future<void> Function(String name, Uint8List bytes) addImage,
   bool dark, {
+  bool plain = false,
   String cacheId = '',
   String tag = '',
 }) async {
   for (final spec in _kChips) {
     final key = '${spec.name}|$dark|$cacheId';
     try {
-      final bytes = _chipCache[key] ??= await _diskChip(spec, dark);
+      final bytes = _chipCache[key] ??= await _diskChip(spec, dark, plain);
       await addImage('${spec.name}$tag', bytes);
     } catch (_) {
       // A missing chip degrades to a label-only POI — never fatal.

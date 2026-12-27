@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
 import '../route/route_track.dart';
+import 'live_traffic.dart';
 
 /// Free, slow, jammed, standing still.
 class RoadFlow {
@@ -32,11 +33,16 @@ class RoadFlow {
 enum RoadEventKind { accident, jam, closed, hazard, works }
 
 class RoadEvent {
-  const RoadEvent(this.kind, this.lat, this.lon, this.road, this.text, this.until);
+  const RoadEvent(
+      this.kind, this.lat, this.lon, this.road, this.text, this.until,
+      {this.live = false});
   final RoadEventKind kind;
   final double lat, lon;
   final String road, text;
   final DateTime? until;
+
+  /// From the worldwide service, not from a road office.
+  final bool live;
 }
 
 class _City {
@@ -49,12 +55,15 @@ class _City {
 }
 
 class RouteTraffic {
-  const RouteTraffic(this.jams, this.events, this.minutes);
+  const RouteTraffic(this.jams, this.events, this.minutes, {this.pace});
 
   /// From and to in metres of the route, with the level.
   final List<(double, double, int)> jams;
   final List<(double, RoadEvent)> events;
   final int minutes;
+
+  /// Time needed now against the plan without traffic, when known.
+  final double? pace;
 
   static const none = RouteTraffic([], [], 0);
 }
@@ -404,7 +413,10 @@ class Traffic {
   }
 
   /// What waits on the [track] from [s] on.
-  Future<RouteTraffic> along(RouteTrack track, Iterable<String> roads) async {
+  Future<RouteTraffic> along(RouteTrack track, Iterable<String> roads,
+      {double from = 0, double seconds = 0}) async {
+    final live = await LiveTraffic.I.along(track, seconds, from: from);
+    if (live != null) return live;
     final l = track.line;
     if (l.length < 2) return RouteTraffic.none;
     var s = 90.0, n = -90.0, w = 180.0, e = -180.0;
@@ -444,7 +456,7 @@ class Traffic {
 
   static RouteTraffic match(
       RouteTrack track, List<RoadFlow> flows, List<RoadEvent> events) {
-    final grid = _Grid(track);
+    final grid = RouteGrid(track);
     final jams = <(double, double, int)>[];
     var lost = 0.0;
     for (final f in flows) {
@@ -494,8 +506,8 @@ class Traffic {
 }
 
 /// Finds the metre of the route next to a point without walking it all.
-class _Grid {
-  _Grid(this.track) {
+class RouteGrid {
+  RouteGrid(this.track) {
     for (var s = 0.0; s < track.length; s += 25) {
       final p = track.pointAt(s);
       (_cells[_key(p[0], p[1])] ??= []).add((s, p[0], p[1]));

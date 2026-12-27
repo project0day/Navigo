@@ -28,6 +28,7 @@ import 'carto/place_translit.dart';
 import '../places/traffic.dart';
 import 'carto/carto_style.dart' show kChipIconSize;
 import 'map_extras.dart';
+import 'map_gate.dart';
 import 'poi_chips.dart';
 import 'sprites.dart';
 import 'style_pack.dart';
@@ -290,11 +291,12 @@ class MapEngine {
   CameraPosition? get cameraPosition => _momentum ?? _c?.cameraPosition;
   CameraPosition? _momentum;
   final Stopwatch _still = Stopwatch()..start();
+  bool get moving => _still.elapsedMilliseconds < 220;
 
   /// Waits until the map has stopped, so that heavy work costs no frames.
   Future<void> calm() async {
     final t = Stopwatch()..start();
-    while (_still.elapsedMilliseconds < 220 && t.elapsedMilliseconds < 12000) {
+    while (moving && t.elapsedMilliseconds < 12000) {
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
   }
@@ -406,7 +408,8 @@ class MapEngine {
       // POI chips are canvas-drawn per theme palette and cached per theme.
       await registerPoiChips(
         (n, b) => c.addImage(n, b),
-        state.renderedStyle != MapStyle.light,
+        state.renderedStyle.isDark,
+        plain: state.renderedStyle.plain,
         cacheId: state.renderedStyle.name,
         tag: chipTagFor(state.renderedStyle),
       );
@@ -420,7 +423,8 @@ class MapEngine {
       await applyBuildingsMode(state.buildingsMode);
     } catch (_) {}
     if (_streetOn) await setStreetLayer(true);
-    unawaited(extras.onStyle(state.renderedStyle != MapStyle.light));
+    unawaited(extras.onStyle(
+        state.renderedStyle.isDark, state.renderedStyle.plain));
     placeNames.onStyleLoaded(
       cartoStyle: _vector,
       lang: S.current.languageCode,
@@ -496,7 +500,7 @@ class MapEngine {
     final c = _c;
     if (c == null || !_styleReady) return;
     final t = state.effectiveTheme;
-    final lightMap = state.renderedStyle == MapStyle.light;
+    final lightMap = !state.renderedStyle.isDark;
     final routeLineHex = lightMap ? '#1E78FF' : '#3FA8FF';
     final routeCasingHex = lightMap ? '#FFFFFF' : '#0E2440';
     final traveledHex = lightMap ? '#9AA6B8' : '#5E6B80';
@@ -1170,6 +1174,7 @@ class MapEngine {
       return null;
     }
     try {
+      if (!await MapGate.I.ready()) return null;
       final feats = await c.queryRenderedFeatures(
         math.Point<double>(screenPoint.dx, screenPoint.dy),
         [..._poiLayers, ...extras.tapLayers],
@@ -1236,6 +1241,7 @@ class MapEngine {
     if (c == null || !_styleReady || !_vector) return null;
     const layers = _inlineBuildingLayers;
     try {
+      if (!await MapGate.I.ready()) return null;
       final feats = await c.queryRenderedFeatures(
         math.Point<double>(screenPoint.dx, screenPoint.dy),
         layers,

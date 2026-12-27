@@ -160,6 +160,9 @@ class _ScaleBarState extends State<_ScaleBar> {
 
   (String, String) _niceDistance(double meters) {
     const steps = [
+      (2.0, '2', 'm'),
+      (5.0, '5', 'm'),
+      (10.0, '10', 'm'),
       (20.0, '20', 'm'),
       (50.0, '50', 'm'),
       (100.0, '100', 'm'),

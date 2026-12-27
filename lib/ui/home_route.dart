@@ -99,6 +99,7 @@ extension _HomeRoute on _HomeScreenState {
       if (state.mode == TravelMode.bike || state.mode == TravelMode.foot) {
         list = await routes.withFlat(list, state.mode, stops);
       }
+      if (state.mode == TravelMode.car) list = await _byTraffic(list);
       if (!mounted || token != _routeToken) return;
       // Label the variants: index 0 is the fastest; the shortest one (when
       // it is a DIFFERENT line) gets its own chip.

@@ -51,7 +51,6 @@ extension _HomeSky on _HomeScreenState {
         lat: c?.target.latitude ?? lat,
         lon: c?.target.longitude ?? lon,
         me: _hasRealFix ? (lat, lon) : null,
-        spots: _skySpots,
       ),
     );
   }
@@ -103,18 +102,50 @@ extension _HomeSky on _HomeScreenState {
       {for (final s in r.steps) ...s.ref.split(RegExp('[;,/]'))}
           .map((s) => s.trim());
 
+  /// The variants with the time they take now, the fastest one first.
+  Future<List<LuxRoute>> _byTraffic(List<LuxRoute> list) async {
+    if (!LiveTraffic.I.ready || list.every((r) => r.offline)) return list;
+    final got = await Future.wait([
+      for (final r in list) LiveTraffic.I.along(RouteTrack(r.line), r.planned),
+    ]).timeout(const Duration(seconds: 3), onTimeout: () => const []);
+    if (got.isEmpty) return list;
+    _live = Map.identity();
+    _askedAt = DateTime.now();
+    final out = <LuxRoute>[];
+    for (final (i, r) in list.indexed) {
+      final t = got[i];
+      if (t != null) _live[r.line] = t;
+      out.add(t == null ? r : r.lasting(r.planned * t.pace!));
+    }
+    // Only times of one kind can be compared.
+    return got.contains(null) ? out : LuxRoute.fastestFirst(out);
+  }
+
   Future<void> _probeTraffic(LuxRoute r) async {
     final st = context.read<AppState>();
     if (st.mode != TravelMode.car) return;
     _flowAt = DateTime.now();
     final line = r.line;
     try {
-      final got = await Traffic.I.along(RouteTrack(line), _refsOf(r));
+      final n = nav;
+      final going = n != null && identical(n.route.line, line);
+      final known = DateTime.now().difference(_askedAt).inSeconds < 150
+          ? _live[line]
+          : null;
+      final got = known ??
+          await Traffic.I.along(
+            going ? n.track : RouteTrack(line),
+            _refsOf(r),
+            from: going ? n.s : 0,
+            seconds: going ? n.plannedS : r.planned,
+          );
       if (!mounted || !identical(st.routeLine, line)) return;
       st.setTraffic(got);
+      if (got.pace case final p?) st.setLiveTime(line, r.planned * p);
       if (got.jams.isNotEmpty || got.events.isNotEmpty) {
         DLog.w('traffic', 'route jams=${got.jams.length} '
-            'events=${got.events.length} +${got.minutes}min');
+            'events=${got.events.length} +${got.minutes}min '
+            'pace=${got.pace?.toStringAsFixed(2)}');
       }
       await _syncJams(st);
     } catch (e) {

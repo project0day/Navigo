@@ -121,11 +121,13 @@ class PhotoStrip extends StatelessWidget {
     required this.photos,
     required this.loading,
     required this.onTap,
+    this.onNearEnd,
   });
 
   final List<String> photos;
   final bool loading;
   final ValueChanged<String> onTap;
+  final VoidCallback? onNearEnd;
 
   static const height = 120.0;
 
@@ -142,7 +144,12 @@ class PhotoStrip extends StatelessWidget {
               padding: const EdgeInsets.only(top: 14),
               child: SizedBox(
                 height: height,
-                child: ListView.separated(
+                child: NotificationListener<ScrollUpdateNotification>(
+                  onNotification: (n) {
+                    if (n.metrics.extentAfter < 500) onNearEnd?.call();
+                    return false;
+                  },
+                  child: ListView.separated(
                   scrollDirection: Axis.horizontal,
                   padding: const EdgeInsets.symmetric(horizontal: 18),
                   itemCount: photos.length + waiting,
@@ -160,7 +167,7 @@ class PhotoStrip extends StatelessWidget {
                           )
                         : const Shimmer(radius: 16),
                   ),
-                ),
+                )),
               ),
             ),
     );

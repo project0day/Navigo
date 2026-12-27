@@ -1,5 +1,7 @@
 package com.navigo.navigo
 
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
 import android.view.View
@@ -33,11 +35,21 @@ class ZoomFling(
         const val MIN_V = 0.5
         const val MAX_V = 12.0
         const val REST = 0.004
+        /** Milliseconds a thrown map glides at least; the way grows with it. */
+        const val GLIDE = 350L
+        /** Time for the last frame of a stopped map to reach the screen. */
+        const val SETTLE = 60L
+        /** How long the system unfolds the window, and the map's pace then. */
+        const val UNFOLD = 520L
+        const val CALM = 20
+        const val FREE = 1000
     }
 
     private val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "navigo/zoom")
     private var map: MapLibreMap? = null
+    private var shown: MapView? = null
     private val pace = MapPace { channel.invokeMethod("pace", it) }
+    private val glass = MapGlass { channel.invokeMethod("glass", it) }
     private val times = ArrayDeque<Double>()
     private val zooms = ArrayDeque<Double>()
     private var acc = 0.0
@@ -57,7 +69,17 @@ class ZoomFling(
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "attach" -> result.success(attach())
+                "shot" -> MapShot.take(
+                    shown, call.argument<Double>("scale")!!, call.argument("keep"), result::success
+                )
+                "settle" -> settle(result::success)
+                "glass" -> {
+                    val v = shown
+                    if (call.arguments == true && v != null && isDirect(v)) glass.watch(v) else glass.drop()
+                    result.success(null)
+                }
                 "down" -> {
+                    fullPace.run()
                     finish("touch")
                     map?.uiSettings?.isFlingVelocityAnimationEnabled = true
                     result.success(null)
@@ -68,9 +90,14 @@ class ZoomFling(
     }
 
     private fun attach(): Boolean {
-        val ctl = engine.platformViewsController
+        val plain = engine.platformViewsController
+        val direct = engine.platformViewsController2
         for (id in 63 downTo 0) {
-            val view = findMap(ctl.getPlatformViewById(id)) ?: continue
+            val view = findMap(direct.getPlatformViewById(id) ?: plain.getPlatformViewById(id)) ?: continue
+            if (direct.getPlatformViewById(id) != null) {
+                FullRate.keep(view)
+            }
+            shown = view
             view.getMapAsync { m ->
                 pace.watch(view)
                 if (m !== map) {
@@ -79,6 +106,7 @@ class ZoomFling(
                     map = m
                     m.uiSettings.isScaleVelocityAnimationEnabled = false
                     m.uiSettings.isRotateVelocityAnimationEnabled = false
+                    m.uiSettings.flingAnimationBaseTime = GLIDE
                     m.addOnScaleListener(this)
                     onMap(m)
                 }
@@ -86,6 +114,32 @@ class ZoomFling(
             return true
         }
         return false
+    }
+
+    private fun isDirect(v: MapView): Boolean =
+        (0..63).any { findMap(engine.platformViewsController2.getPlatformViewById(it)) === v }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val fullPace = Runnable { shown?.setMaximumFps(FREE) }
+
+    /** The window is about to unfold: the map leaves the GPU to that. */
+    fun calm() {
+        val v = shown ?: return
+        main.removeCallbacks(fullPace)
+        v.setMaximumFps(CALM)
+        main.postDelayed(fullPace, UNFOLD)
+    }
+
+    /** Stops every glide, then tells where the map came to rest. */
+    private fun settle(done: (DoubleArray?) -> Unit) {
+        val m = map ?: return done(null)
+        finish("away")
+        m.cancelTransitions()
+        main.postDelayed({
+            val c = map?.cameraPosition
+            val p = c?.target
+            done(if (p == null) null else doubleArrayOf(p.latitude, p.longitude, c.zoom, c.bearing, c.tilt))
+        }, SETTLE)
     }
 
     /** Another camera takes the map over. */
@@ -96,7 +150,9 @@ class ZoomFling(
         running = false
         Choreographer.getInstance().removeFrameCallback(this)
         map = null
+        shown = null
         pace.drop()
+        glass.drop()
     }
 
     private fun findMap(v: View?): MapView? {
@@ -214,7 +270,7 @@ class ZoomFling(
             )
         )
         // Reports the camera as settled, so labels and tiles refresh once.
-        if (why == "rest" || why == "touch") m.moveCamera(CameraUpdateFactory.zoomBy(0.0))
+        if (why == "rest" || why == "touch" || why == "away") m.moveCamera(CameraUpdateFactory.zoomBy(0.0))
     }
 
     private fun log(s: String) = channel.invokeMethod("log", s)

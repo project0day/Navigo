@@ -69,10 +69,20 @@ void main() {
           '<meta property="og:image" content="/img/logo.png">'
           "<meta content='/img/room.jpg?a=1&amp;b=2' property='og:image'/>",
           base),
-      'https://a.fr/img/room.jpg?a=1&b=2',
+      ['https://a.fr/img/room.jpg?a=1&b=2'],
     );
     expect(SitePicture.pick('<meta name="description" content="x">', base),
-        isNull);
+        isEmpty);
+    expect(
+      SitePicture.pick(
+          '<meta property="og:image" content="/img/room-1024x683.jpg">'
+          '<script type="application/ld+json">{"@graph":['
+          '{"@type":"Restaurant","logo":"/l.jpg",'
+          '"image":["/img/room.jpg",{"url":"/img/dish.jpg"}]},'
+          '{"@type":"Product","image":"/img/cup.jpg"}]}</script>',
+          base),
+      ['https://a.fr/img/room-1024x683.jpg', 'https://a.fr/img/dish.jpg'],
+    );
   });
 
   testWidgets('reviews open in full', (t) async {

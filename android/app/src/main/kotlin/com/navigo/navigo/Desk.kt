@@ -62,6 +62,10 @@ object Desk {
                         LeaveReceiver.arm(c)
                     }
                     "forget" -> LeaveReceiver.forget(c)
+                    "flybys" -> {
+                        prefs(c).edit().putString("flybys", JSONObject(call.arguments<Map<String, Any?>>()!!).toString()).apply()
+                        FlybyReceiver.arm(c)
+                    }
                     else -> return@setMethodCallHandler result.notImplemented()
                 }
                 result.success(true)

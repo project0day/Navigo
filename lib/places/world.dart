@@ -6,6 +6,7 @@ import 'dart:io' show gzip;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart' show rootBundle;
 
@@ -32,8 +33,41 @@ class World {
   /// The most important first.
   final List<Country> countries;
 
-  /// Ends of border pieces: x, y, z on the unit sphere, two points a piece.
+  /// Ends of border pieces: longitude, latitude, two points a piece.
   final Float32List borders;
+
+  /// The borders inside a box of degrees as white lines on nothing.
+  ui.Image draw((double, double, double, double) box, int width, int height,
+      double stroke) {
+    final (west, south, east, north) = box;
+    final kx = width / (east - west), ky = height / (north - south);
+    final b = borders, out = Float32List(borders.length);
+    var n = 0;
+    for (var i = 0; i < b.length; i += 4) {
+      final x = b[i], y = b[i + 1], x2 = b[i + 2], y2 = b[i + 3];
+      if (x < west && x2 < west || x > east && x2 > east ||
+          y < south && y2 < south || y > north && y2 > north) {
+        continue;
+      }
+      out[n++] = (x - west) * kx;
+      out[n++] = (north - y) * ky;
+      out[n++] = (x2 - west) * kx;
+      out[n++] = (north - y2) * ky;
+    }
+    final rec = ui.PictureRecorder();
+    ui.Canvas(rec).drawRawPoints(
+      ui.PointMode.lines,
+      Float32List.sublistView(out, 0, n),
+      ui.Paint()
+        ..color = const ui.Color(0xFFFFFFFF)
+        ..strokeCap = ui.StrokeCap.round
+        ..strokeWidth = stroke,
+    );
+    final pic = rec.endRecording();
+    final img = pic.toImageSync(width, height);
+    pic.dispose();
+    return img;
+  }
 
   static Future<World>? _all;
   static Future<World> load() => _all ??= () async {
@@ -60,20 +94,13 @@ class World {
     for (final r in rings) {
       pieces += r.length ~/ 2 - 1;
     }
-    final out = Float32List(pieces * 6);
+    final out = Float32List(pieces * 4);
     var k = 0;
-    const d = math.pi / 180 / 50;
-    void put(num lon, num lat) {
-      final c = math.cos(lat * d);
-      out[k++] = c * math.cos(lon * d);
-      out[k++] = c * math.sin(lon * d);
-      out[k++] = math.sin(lat * d);
-    }
-
     for (final r in rings) {
       for (var i = 0; i + 3 < r.length; i += 2) {
-        put(r[i] as num, r[i + 1] as num);
-        put(r[i + 2] as num, r[i + 3] as num);
+        for (var m = 0; m < 4; m++) {
+          out[k++] = (r[i + m] as num) / 50;
+        }
       }
     }
     return World(countries, out);

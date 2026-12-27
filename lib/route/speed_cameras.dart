@@ -1,7 +1,7 @@
 /// Speed and red-light cameras ahead on the route.
 ///
 /// OpenStreetMap data, kept on the device in map cells so a known area works
-/// without a network.
+/// without a network, and the official list of France.
 library;
 
 import 'dart:convert';
@@ -10,6 +10,7 @@ import 'dart:math' as math;
 
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
+import 'official_radars.dart';
 import 'overpass.dart';
 import 'route_track.dart';
 import 'speed_limits.dart' show parseMaxspeed;
@@ -24,8 +25,12 @@ class SpeedCam {
     this.kind = CamKind.speed,
     this.course,
     this.axis,
+    this.rough = false,
   });
   final double lat, lon;
+
+  /// The place is known to some hundred metres only.
+  final bool rough;
   final int? maxspeed;
   final CamKind kind;
 
@@ -91,7 +96,7 @@ enum CamEvent { none, ahead, slowDown }
 List<RouteCam> camsOnRoute(RouteTrack track, List<SpeedCam> cams) {
   final hits = <RouteCam>[];
   for (final c in cams) {
-    for (final m in track.passes(c.lat, c.lon, 32)) {
+    for (final m in track.passes(c.lat, c.lon, c.rough ? 60 : 32)) {
       final brg = track.bearingAt(m.s, back: 25, ahead: 25);
       if (c.course != null && bearingGap(c.course!, brg) > 75) continue;
       if (c.axis != null) {
@@ -208,9 +213,18 @@ class CameraStore {
       };
 
   /// Cameras known in the cells under the route.
-  List<SpeedCam> around(RouteTrack t) => [
-        for (final k in _keysOf(t)) ...?_cells[k]?.$2,
-      ];
+  List<SpeedCam> around(RouteTrack t) {
+    final keys = _keysOf(t);
+    final known = [for (final k in keys) ...?_cells[k]?.$2];
+    return [
+      ...known,
+      for (final k in keys)
+        if (k.split(',').map((v) => int.parse(v) * _cell).toList()
+            case [final s, final w])
+          ...OfficialRadars.I.missing(
+              known, (s, w, s + _cell - 1e-9, w + _cell - 1e-9)),
+    ];
+  }
 
   /// Downloads missing or old cells. False when some could not be loaded.
   Future<bool> ensure(RouteTrack t) async {

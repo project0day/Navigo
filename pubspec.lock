@@ -390,7 +390,7 @@ packages:
     source: hosted
     version: "0.27.1"
   maplibre_gl_platform_interface:
-    dependency: transitive
+    dependency: "direct main"
     description:
       name: maplibre_gl_platform_interface
       sha256: "476b1a8bd62465d7891218845118cb106df29c17f9034ff1a0cce7dd153179e3"
