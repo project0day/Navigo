@@ -23,42 +23,47 @@ extension _HomeSky on _HomeScreenState {
 
   Future<void> _openSky() async {
     final (a, o) = _skyPlace;
-    final to = await openLuxPage<LuxPlace>(
-      context,
-      SkyPage(lat: a, lon: o, routes: routes, where: _skyTown(a, o)),
-    );
-    if (to == null || !mounted) return;
-    final st = context.read<AppState>();
-    if (st.mode != TravelMode.car) await st.setMode(TravelMode.car);
-    await routeTo(to);
+    await openLuxPage<void>(
+        context, SkyPage(lat: a, lon: o, where: _skyTown(a, o)));
   }
 
-  Future<void> _openEarth() async {
+  /// [zoomed]: the map was zoomed out until it became the globe.
+  Future<void> _openEarth({bool zoomed = false}) async {
     if (_earthUp) return;
     _earthUp = true;
-    final c = engine.cameraPosition?.target;
-    final at = await openLuxPage<(double, double)>(
+    final c = engine.cameraPosition;
+    final la = c?.target.latitude ?? lat, lo = c?.target.longitude ?? lon;
+    final at = await openEarth(
       context,
       EarthPage(
-        lat: c?.latitude ?? lat,
-        lon: c?.longitude ?? lon,
+        lat: la,
+        lon: lo,
         me: _hasRealFix ? (lat, lon) : null,
+        radius: zoomed && c != null ? globeRadius(c.zoom, la) : null,
       ),
     );
     _earthUp = false;
-    if (at == null || !mounted) return;
-    await _moveProgrammatic(
-        () => engine.moveTo(ml.LatLng(at.$1, at.$2), zoom: 4.4));
+    if (!mounted || at == null && !zoomed) return;
+    // The map takes over at the scale of the globe and goes on closer.
+    final to = ml.LatLng(at?.lat ?? la, at?.lon ?? lo);
+    final z = at == null ? 3.0 : mapZoom(at.radius, at.lat).clamp(1.2, 4.5);
+    await _moveProgrammatic(() async {
+      await engine.jumpTo(to, z.toDouble());
+      await engine.moveTo(to,
+          zoom: z + 1.3, duration: const Duration(milliseconds: 1100));
+    });
   }
 
-  /// Zooming out past the whole world turns the map into a globe.
+  static const _globeFrom = 2.2;
+
+  /// Zooming out past the continents turns the map into a globe.
   void _maybeEarth(double zoom) {
-    if (zoom > 2.4) _earthArmed = true;
-    if (zoom > 1.05 || !_earthArmed || _cameraProgrammatic) return;
-    final st = context.read<AppState>();
-    if (st.navPhase != NavPhase.idle || luxSheetOpen) return;
+    if (zoom > _globeFrom + 0.7) _earthArmed = true;
+    if (zoom > _globeFrom || !_earthArmed || _cameraProgrammatic) return;
+    if (_earthUp || !_mapOnScreen || luxSheetOpen) return;
+    if (context.read<AppState>().navPhase != NavPhase.idle) return;
     _earthArmed = false;
-    unawaited(_openEarth());
+    unawaited(_openEarth(zoomed: true));
   }
 
   // ── Low sun ──────────────────────────────────────────────────────────
@@ -97,8 +102,9 @@ extension _HomeSky on _HomeScreenState {
     _sunAt = _flowAt = DateTime(2000);
     _sunSaid = -1e9;
     _sunHushed = -1;
-    _jamSaid = -1e9;
+    _roadSaid.clear();
     st.sunAlert = null;
+    st.roadAhead = null;
     st.glares = const [];
   }
 
@@ -128,6 +134,7 @@ extension _HomeSky on _HomeScreenState {
 
   Future<void> _syncJams(AppState st) async {
     final line = st.routeLine;
+    await engine.drawEvents([for (final e in st.traffic.events) e.$2]);
     if (line.length < 2 || st.traffic.jams.isEmpty) {
       return engine.drawJams(const []);
     }
@@ -146,16 +153,15 @@ extension _HomeSky on _HomeScreenState {
   }
 
   void _watchTraffic(NavSession n, AppState st, bool off) {
-    if (n.mode != TravelMode.car || off) return;
-    if (DateTime.now().difference(_flowAt).inMinutes >= 4) {
+    if (n.mode != TravelMode.car) return;
+    if (!off && DateTime.now().difference(_flowAt).inMinutes >= 4) {
       unawaited(_probeTraffic(n.route));
     }
-    for (final (a, b, level) in st.traffic.jams) {
-      if (level < 2 || b - a < 350 || a - n.s < 200 || a - n.s > 2500) continue;
-      if ((b - _jamSaid).abs() < 1500 || n.nextM < 250) return;
-      _jamSaid = b;
-      voice?.speak(pt('jamSay', {'d': st.formatDistance(b - a)}));
-      return;
-    }
+    final now = st.roadAhead = off ? null : roadAhead(st.traffic, n.s, n.speed);
+    if (now == null || now.kind == RoadEventKind.works) return;
+    final d = now.distance;
+    if (d < 150 || d > 2500 || n.nextM < 250 || !_roadSaid.add(now.id)) return;
+    DLog.w('traffic', 'say ${now.kind.name} ${d.round()}m');
+    voice?.speak(roadText(now, metric: st.metric));
   }
 }

@@ -148,10 +148,75 @@ class Space {
           '&FORMAT=image/png&TRANSPARENT=true&TIME=${_yesterday()}',
       const Duration(hours: 10));
 
-  /// City lights, one web map square of level 8.
-  Future<Uint8List?> lights(int x, int y) => fetch(
-      'light_${x}_$y.png',
-      'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/'
-          'default/2016-01-01/GoogleMapsCompatible_Level8/8/$y/$x.png',
-      const Duration(days: 90));
+  /// Orbits of all Starlink satellites: the plans of SpaceX itself, which
+  /// have fresh launches at once, or else the tracked ones.
+  Future<Uint8List?> starlink() async =>
+      await fetch(
+          'starlink.csv',
+          'https://celestrak.org/NORAD/elements/supplemental/'
+              'sup-gp.php?FILE=starlink&FORMAT=csv',
+          const Duration(hours: 10)) ??
+      await fetch(
+          'starlink2.csv',
+          'https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=csv',
+          const Duration(hours: 10));
+
+  Future<Uint8List?> stations() => fetch(
+      'stations.csv',
+      'https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=csv',
+      const Duration(hours: 8));
+
+  static List<Launch> readLaunches(String body) => [
+        for (final r in (jsonDecode(body) as Map)['results'] as List)
+          if (r
+              case {
+                'name': final String name,
+                'net': final String net,
+                'pad': {
+                  'latitude': final num lat,
+                  'longitude': final num lon,
+                  'location': {'name': final String place},
+                },
+              })
+            Launch(
+              name.split('|').first.replaceFirst(' Block 5', '').trim(),
+              name.split('|').last.trim(),
+              DateTime.parse(net).toUtc(),
+              const {'SEC', 'MIN', 'HR'}
+                  .contains((r['net_precision'] as Map?)?['abbrev']),
+              lat.toDouble(),
+              lon.toDouble(),
+              place.split(',').first,
+            ),
+      ];
+
+  /// Coming SpaceX launches, soonest first.
+  Future<List<Launch>?> launches() async {
+    final b = await fetch(
+        'launches.json',
+        'https://ll.thespacedevs.com/2.3.0/launches/upcoming/'
+            '?limit=10&mode=normal&lsp__id=121',
+        const Duration(hours: 2));
+    if (b == null) return null;
+    try {
+      final now = DateTime.now().toUtc();
+      return readLaunches(utf8.decode(b))
+          .where((l) => now.difference(l.at).inMinutes < 20)
+          .toList();
+    } catch (e) {
+      DLog.w('sky', 'launches $e');
+      return null;
+    }
+  }
+}
+
+class Launch {
+  const Launch(this.rocket, this.payload, this.at, this.exact, this.lat,
+      this.lon, this.place);
+  final String rocket, payload, place;
+  final DateTime at;
+
+  /// The hour is known, not only the day or month.
+  final bool exact;
+  final double lat, lon;
 }

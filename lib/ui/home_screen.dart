@@ -118,7 +118,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final CameraStore cameras = CameraStore(overpass);
   bool _earthUp = false, _earthArmed = false, _overcast = false;
   DateTime _sunAt = DateTime(2000), _flowAt = DateTime(2000);
-  double _sunSaid = -1e9, _sunHushed = -1, _jamSaid = -1e9;
+  double _sunSaid = -1e9, _sunHushed = -1;
+  final Set<String> _roadSaid = {};
   CamWatch? _camWatch;
   bool _camsLoading = false;
   String _camsShown = '';
@@ -183,7 +184,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   final ValueNotifier<double> _bearing = ValueNotifier(0);
   late final ZoomFling _fling =
-      ZoomFling(onCam: engine.onMomentum, onTouch: engine.placeNames.cancel);
+      ZoomFling(onCam: (v) {
+    engine.onMomentum(v);
+    _maybeEarth(v[2]);
+  }, onTouch: engine.placeNames.cancel);
 
   double? _camT0, _camZ0, _camZ1, _camLast, _camGap;
   ml.CameraPosition? _camP0, _camP1;
@@ -639,7 +643,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!_mapOnScreen) return;
     _goodCam = engine.cameraPosition ?? _goodCam;
     final target = _goodCam?.target;
-    if (_goodCam case final c?) _maybeEarth(c.zoom);
     if (target != null &&
         (_wxLat == null ||
             WeatherService.cell(target.latitude, target.longitude) !=
@@ -971,6 +974,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
               _camTrack(pos);
               engine.onCameraMove();
+              _maybeEarth(pos.zoom);
               // v5.1: ANY camera movement that we did not start ourselves
               // is the user's finger — unpin the "follow me" state so the
               // recenter button honestly reflects reality.
@@ -1044,6 +1048,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         _closingNote(state),
                         const SizedBox(height: 10),
                         CameraCard(state: state),
+                        RoadCard(state: state),
                         SunCard(
                           state: state,
                           onHush: () {

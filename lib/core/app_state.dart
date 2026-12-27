@@ -24,7 +24,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '6.12.0';
+const String kAppVersion = '6.13.0';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -634,6 +634,9 @@ class AppState extends ChangeNotifier {
 
   /// Low sun ahead: the stretch worth a warning now and all known ones.
   Glare? sunAlert;
+
+  /// The next trouble on the route.
+  RoadAhead? roadAhead;
   List<Glare> glares = const [];
 
   /// True when the transport profile is active.
@@ -962,6 +965,7 @@ class AppState extends ChangeNotifier {
     sunWarnOn = v;
     if (!v) {
       sunAlert = null;
+    roadAhead = null;
       glares = const [];
     }
     await _prefs.setBool('lux.sun', v);
@@ -1327,6 +1331,7 @@ class AppState extends ChangeNotifier {
     speedLimitKmh = null;
     camAlert = null;
     sunAlert = null;
+    roadAhead = null;
     glares = const [];
     traffic = RouteTraffic.none;
     notifyListeners();

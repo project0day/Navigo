@@ -2,6 +2,8 @@
 library;
 
 import '../core/strings.dart';
+import '../places/place_text.dart';
+import '../places/traffic.dart';
 import 'maneuver_text.dart';
 import 'nav_session.dart';
 import 'route_service.dart';
@@ -85,4 +87,14 @@ String camText(CamAlert a, {bool metric = true}) {
       : ', ${S.of('sayLimit')} ${a.limit}';
   return '${S.of('sayIn').replaceAll('{d}', spokenDistance(a.distanceM, metric: metric))}'
       '${_lower(what)}$limit';
+}
+
+/// `In 1.5 kilometres, accident`
+String roadText(RoadAhead r, {bool metric = true}) {
+  final what = _lower(pt('ev_${r.kind.name}'));
+  final long = r.length < 350
+      ? ''
+      : ', ${pt('roadLong', {'d': spokenDistance(r.length, metric: metric)})}';
+  return '${S.of('sayIn').replaceAll('{d}', spokenDistance(r.distance, metric: metric))}'
+      '$what$long';
 }

@@ -59,6 +59,47 @@ class RouteTraffic {
   static const none = RouteTraffic([], [], 0);
 }
 
+/// Trouble ahead of the car.
+class RoadAhead {
+  const RoadAhead(this.kind, this.distance, this.length, this.minutes, this.id);
+  final RoadEventKind kind;
+
+  /// Metres until it starts, zero inside of a jam.
+  final double distance;
+
+  /// What is left of a jam in metres, zero for a single spot.
+  final double length;
+  final int minutes;
+  final String id;
+}
+
+/// The nearest thing worth a card [s] metres into the route.
+RoadAhead? roadAhead(RouteTraffic t, double s, double speed) {
+  final reach = speed > 22 ? 5000.0 : 2500.0;
+  RoadAhead? best;
+  void offer(RoadAhead r) {
+    if (r.distance > (r.kind == RoadEventKind.works ? 1200 : reach)) return;
+    if (best == null || r.distance < best!.distance) best = r;
+  }
+
+  for (final (at, e) in t.events) {
+    if (at < s - 20) continue;
+    offer(RoadAhead(e.kind, math.max(0, at - s), 0, 0,
+        '${e.kind.name}${e.lat.toStringAsFixed(3)}${e.lon.toStringAsFixed(3)}'));
+  }
+  for (final (a, b, level) in t.jams) {
+    if (level < 2 || b - a < 350 || b < s + 100) continue;
+    final from = math.max(a, s), now = level > 2 ? 12 : 26;
+    offer(RoadAhead(
+        RoadEventKind.jam,
+        math.max(0, a - s),
+        b - from,
+        ((b - from) / 1000 * 60 * (1 / now - 1 / 80)).round(),
+        'jam${(b / 1500).round()}'));
+  }
+  return best;
+}
+
 class Traffic {
   Traffic._();
   static final Traffic I = Traffic._();

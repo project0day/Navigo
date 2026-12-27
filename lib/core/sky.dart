@@ -269,6 +269,33 @@ class Satellite {
     }
   }
 
+  /// Elements in the comma separated form, which also has the newest numbers.
+  static Satellite? fromRow(Map<String, String> r) {
+    double? n(String k) => double.tryParse(r[k] ?? '');
+    final epoch = DateTime.tryParse('${r['EPOCH']}Z');
+    final motion = n('MEAN_MOTION'), ecc = n('ECCENTRICITY');
+    final incl = n('INCLINATION'), node = n('RA_OF_ASC_NODE');
+    final argp = n('ARG_OF_PERICENTER'), mean = n('MEAN_ANOMALY');
+    if (epoch == null || motion == null || motion < 6.4 || ecc == null ||
+        incl == null || node == null || argp == null || mean == null) {
+      return null;
+    }
+    return Satellite._(
+      epoch,
+      n('MEAN_MOTION_DOT') ?? 0,
+      n('BSTAR') ?? 0,
+      incl * _rad,
+      node * _rad,
+      ecc,
+      argp * _rad,
+      mean * _rad,
+      motion * 2 * math.pi / 1440,
+    );
+  }
+
+  /// Mean height in kilometres.
+  double get altitude => (math.pow(_ke / _no, 2 / 3) - 1) * _re;
+
   final DateTime epoch;
   final double _ndot, _bstar, _incl, _node, _ecc, _argp, _mean;
 
@@ -541,6 +568,32 @@ class Satellite {
       lastAt = t;
     }
     close();
+    return out;
+  }
+}
+
+class NamedSat {
+  const NamedSat(this.name, this.launch, this.orbit);
+
+  /// [launch] is year and number, such as `2026-297`.
+  final String name, launch;
+  final Satellite orbit;
+
+  static List<NamedSat> readAll(String csv) {
+    final rows = csv.split('\n');
+    final head = rows.first.trim().split(',');
+    if (!head.contains('MEAN_MOTION')) return const [];
+    final out = <NamedSat>[];
+    for (final row in rows.skip(1)) {
+      final c = row.trim().split(',');
+      if (c.length != head.length) continue;
+      final r = Map.fromIterables(head, c);
+      final o = Satellite.fromRow(r);
+      if (o == null) continue;
+      final id = r['OBJECT_ID'] ?? '';
+      out.add(NamedSat(r['OBJECT_NAME'] ?? '',
+          id.length < 8 ? '' : id.substring(0, 8), o));
+    }
     return out;
   }
 }

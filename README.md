@@ -74,10 +74,12 @@ Paris and Berlin, by night and by day.
   last 24 hours of NASA satellite hot spots.
 - **Traffic without a key.** Live flow and closures from road authorities:
   French state roads, Bordeaux, Rennes, Nantes, Strasbourg and German
-  motorways. Jams ahead appear on the route.
-- **Sky and Earth.** The Moon day by day, sunset and golden hour, space station
-  flybys and aurora chances; the Earth right now with city lights, clouds and
-  fires; the way to a dark sky for stargazing.
+  motorways. Jams colour the route; accidents and closures are announced with
+  the distance to them.
+- **Sky and Earth.** Zoom out and the map becomes a live globe with day and
+  night, city lights, clouds, fires, all Starlink satellites, the space station
+  and coming SpaceX launches. *Overhead* shows what flies above you now and the
+  next passes you can see. The Moon, sunset and aurora for the week.
 - **Sun in your eyes.** Guidance warns before a stretch that heads straight
   into a low sun.
 - **Places.** Search, opening hours, photos, open reviews, lists of places,
@@ -148,7 +150,7 @@ before downloading regions.
 - Traffic: Bison Futé and the DIR road offices, Bordeaux Métropole, Rennes
   Métropole, Nantes Métropole, Strasbourg, Autobahn GmbH.
 - Sky and Earth: NASA Blue Marble, Black Marble, GIBS and lunar imagery,
-  orbits from CelesTrak, geomagnetic index from NOAA SWPC.
+  orbits from CelesTrak and SpaceX, launches from The Space Devs, geomagnetic index from NOAA SWPC.
 - Voice: sherpa-onnx (Apache-2.0) with Piper models downloaded on demand. The
   espeak-ng tables in `assets/tts/` are GPL-3.0; every voice keeps its licence.
 

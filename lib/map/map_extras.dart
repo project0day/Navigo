@@ -676,6 +676,11 @@ class MapExtras {
           ),
       };
 
+  static Future<Uint8List> signOf(RoadEventKind k) {
+    final (icon, tint) = eventLook(k);
+    return _sign(icon, tint);
+  }
+
   static Future<Uint8List> _sign(IconData icon, Color tint) =>
       _draw((c, s) {
         final o = Offset(s / 2, s / 2);

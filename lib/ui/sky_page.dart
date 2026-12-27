@@ -3,27 +3,23 @@ import 'dart:isolate';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
-import '../core/app_state.dart';
 import '../core/sky.dart';
 import '../places/place_text.dart';
 import '../places/space.dart';
-import '../route/route_service.dart';
+import 'overhead_page.dart';
 import 'page_parts.dart';
 import 'sky_parts.dart';
-import 'stars_page.dart';
 
-/// The sky over a place this week. Pops with a place to drive to, if chosen.
+/// The sky over a place this week.
 class SkyPage extends StatefulWidget {
   const SkyPage({
     super.key,
     required this.lat,
     required this.lon,
-    required this.routes,
     this.where,
   });
 
   final double lat, lon;
-  final RouteService routes;
   final Future<String?>? where;
 
   @override
@@ -92,15 +88,6 @@ class _SkyPageState extends State<SkyPage> {
 
   String _dir(double az) =>
       pt('dirs').split(',')[((az + 22.5) ~/ 45) % 8];
-
-  Future<void> _stars() async {
-    final nav = Navigator.of(context);
-    final p = await openLuxPage<LuxPlace>(
-      context,
-      StarsPage(lat: widget.lat, lon: widget.lon, routes: widget.routes),
-    );
-    if (p != null && mounted) nav.pop(p);
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -262,9 +249,12 @@ class _SkyPageState extends State<SkyPage> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
                   child: NightButton(
-                    icon: Symbols.star_rounded,
-                    text: pt('toStars'),
-                    onTap: _stars,
+                    icon: Symbols.explore_rounded,
+                    text: pt('overOpen'),
+                    onTap: () => openLuxPage<void>(
+                      context,
+                      OverheadPage(lat: widget.lat, lon: widget.lon),
+                    ),
                   ),
                 ),
               ],

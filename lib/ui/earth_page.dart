@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -10,25 +11,59 @@ import '../core/dlog.dart';
 import '../core/sky.dart';
 import '../places/place_text.dart';
 import '../places/space.dart';
+import '../places/swarm.dart';
+import 'overhead_page.dart';
+import 'page_parts.dart';
 import 'sky_parts.dart';
 
 const _rad = math.pi / 180;
 
-/// The turning Earth with day, night and the station. Pops with the latitude
-/// and longitude to open on the map, if asked.
+/// Where the globe was left for the flat map, and how large it was.
+class EarthExit {
+  const EarthExit(this.lat, this.lon, this.radius);
+  final double lat, lon, radius;
+}
+
+/// Radius of a globe that has the scale of a web map, in its middle.
+double globeRadius(double zoom, double lat) =>
+    256 * math.pow(2, zoom) / math.pi / math.cos(lat * _rad);
+
+double mapZoom(double radius, double lat) =>
+    math.log(radius * math.pi * math.cos(lat * _rad) / 256) / math.ln2;
+
+/// The globe takes the place of the map with the same scale and back.
+Future<EarthExit?> openEarth(BuildContext context, EarthPage page) =>
+    Navigator.of(context).push(PageRouteBuilder<EarthExit>(
+      transitionDuration: const Duration(milliseconds: 380),
+      reverseTransitionDuration: const Duration(milliseconds: 420),
+      pageBuilder: (_, _, _) => page,
+      transitionsBuilder: (_, a, _, child) => FadeTransition(
+        opacity: CurvedAnimation(parent: a, curve: Curves.easeInOut),
+        child: child,
+      ),
+    ));
+
+/// The turning Earth with day, night, satellites and launches. Zooming in
+/// far enough leads to the map.
 class EarthPage extends StatefulWidget {
-  const EarthPage({super.key, required this.lat, required this.lon, this.me});
+  const EarthPage(
+      {super.key, required this.lat, required this.lon, this.me, this.radius});
   final double lat, lon;
   final (double, double)? me;
+
+  /// The scale of the map it opens from.
+  final double? radius;
 
   @override
   State<EarthPage> createState() => _EarthPageState();
 }
 
 class _EarthPageState extends State<EarthPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late double _lat = widget.lat.clamp(-75.0, 75.0), _lon = widget.lon;
   double _zoom = 1, _zoom0 = 1;
+  bool _first = true, _left = false;
+  static const _most = 4.0;
   double _vx = 0, _vy = 0;
   late final Ticker _spin;
   Duration _spunAt = Duration.zero;
@@ -43,17 +78,42 @@ class _EarthPageState extends State<EarthPage>
   bool _lightsOn = true, _cloudsOn = false, _firesOn = false;
   Satellite? _iss;
 
+  bool _swarmOn = false, _padsOn = false;
+  Swarm? _swarm;
+  SwarmFrame? _frame;
+  bool _asking = false, _starting = false;
+  int? _picked;
+  SatTrack? _track;
+  List<Launch>? _launches;
+  Launch? _pad;
+
+  late final AnimationController _ease;
+  (double, double, double) _fromView = (0, 0, 1), _toView = (0, 0, 1);
+
   @override
   void initState() {
     super.initState();
     _spin = createTicker(_coast);
+    _ease = AnimationController(vsync: this)
+      ..addListener(() {
+        final k = Curves.easeInOutCubic.transform(_ease.value);
+        final (a, o, z) = _fromView;
+        final (a1, o1, z1) = _toView;
+        setState(() {
+          _lat = a + (a1 - a) * k;
+          _lon = turnDeg(0, o + turnDeg(0, o1 - o) * k);
+          _zoom = z * math.pow(z1 / z, k);
+        });
+      });
     final rec = ui.PictureRecorder();
     Canvas(rec);
     final pic = rec.endRecording();
     _blank = pic.toImageSync(1, 1);
     pic.dispose();
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted && _minute == null) setState(() {});
+      if (!mounted || _minute != null) return;
+      setState(() {});
+      _follow();
     });
     _load();
   }
@@ -96,8 +156,120 @@ class _EarthPageState extends State<EarthPage>
     }
   }
 
+  void _fly(double lat, double lon, double zoom, int ms) {
+    _spin.stop();
+    _fromView = (_lat, _lon, _zoom);
+    _toView = (lat, lon, zoom);
+    _ease
+      ..duration = Duration(milliseconds: ms)
+      ..forward(from: 0);
+  }
+
+  // ── Starlink ───────────────────────────────────────────────────────
+  Future<void> _starlink() async {
+    if (_swarm != null || _starting) return;
+    _starting = true;
+    final b = await Space.I.starlink();
+    final s = b == null ? null : await Swarm.start(b, null);
+    _starting = false;
+    if (!mounted) return s?.close();
+    DLog.w('sky', 'starlink ${s?.length}');
+    if (s == null || s.length == 0) {
+      s?.close();
+      return setState(() => _swarmOn = false);
+    }
+    _swarm = s;
+    await _follow();
+  }
+
+  /// Keeps the positions close to the time on show.
+  Future<void> _follow() async {
+    final w = _swarm, f = _frame;
+    if (w == null || !_swarmOn || _asking) return;
+    final at = _at.toUtc();
+    final off = f == null ? 1e9 : at.difference(f.at).inMilliseconds / 1000;
+    if (off >= 0 && off < SwarmFrame.spacing) return;
+    _asking = true;
+    final got = await w.frame(at);
+    final p = _picked;
+    final t = p == null ? null : await w.track(p, at);
+    _asking = false;
+    if (!mounted || got == null) return;
+    setState(() {
+      _frame = got;
+      if (p == _picked) _track = t;
+    });
+    if ((_at.toUtc().difference(at)).inSeconds.abs() > SwarmFrame.spacing) {
+      unawaited(_follow());
+    }
+  }
+
+  Future<void> _pick(int? index) async {
+    setState(() {
+      _picked = index;
+      _track = null;
+    });
+    if (index == null) return;
+    final t = await _swarm?.track(index, _at);
+    if (mounted && _picked == index) setState(() => _track = t);
+  }
+
+  // ── Launches ───────────────────────────────────────────────────────
+  Future<void> _rockets() async {
+    final got = _launches ?? await Space.I.launches();
+    if (!mounted) return;
+    if (got == null || got.isEmpty) return setState(() => _padsOn = false);
+    final pads = <String, Launch>{};
+    for (final l in got) {
+      pads.putIfAbsent('${l.lat.round()}|${l.lon.round()}', () => l);
+    }
+    setState(() {
+      _launches = pads.values.toList();
+      _pad = _launches!.first;
+    });
+    _fly(_pad!.lat, _pad!.lon, _zoom, 900);
+  }
+
+  void _tap(Offset at) {
+    final v = _view;
+    if (_padsOn) {
+      for (final l in _launches ?? const <Launch>[]) {
+        final s = v.spot(l.lat, l.lon);
+        if (s.$2 > 0 && (s.$1 - at).distance < 26) {
+          return setState(() => _pad = l);
+        }
+      }
+    }
+    final f = _frame;
+    if (!_swarmOn || f == null) return;
+    int? best;
+    var bd = 24.0;
+    v.each(f, _at, (i, p) {
+      final d = (p - at).distance;
+      if (d < bd) {
+        bd = d;
+        best = i;
+      }
+    });
+    unawaited(_pick(best));
+  }
+
+  /// Down to the flat map at the same place and scale.
+  void _dive() {
+    if (_left) return;
+    _left = true;
+    _spin.stop();
+    _ease.stop();
+    Navigator.of(context).pop(EarthExit(_lat, _lon, _radius));
+  }
+
+  GlobeView get _view => GlobeView(_center, _radius, _lat, _lon);
+  Offset _center = Offset.zero;
+
   @override
   void dispose() {
+    _ease.dispose();
+    _swarm?.close();
     _clock?.cancel();
     _spin.dispose();
     _shader?.dispose();
@@ -140,23 +312,48 @@ class _EarthPageState extends State<EarthPage>
       child: LayoutBuilder(
         builder: (context, box) {
           final w = box.maxWidth, h = box.maxHeight;
-          _radius = math.min(w * 0.54, h * 0.33) * _zoom;
-          final center = Offset(w / 2, h * 0.43);
+          final base = math.min(w * 0.54, h * 0.33);
           final ready = _shader != null;
+          if (_first) {
+            _first = false;
+            if (widget.radius case final r?) {
+              _zoom = (r / base).clamp(0.9, _most - 0.4);
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted) _fly(_lat.clamp(-60.0, 60.0), _lon, 1, 1300);
+              });
+            }
+          }
+          _radius = base * _zoom;
+          // Close to the map everything but the globe steps aside.
+          final near = Curves.easeInOut
+              .transform(((_zoom - 1.7) / 1.4).clamp(0.0, 1.0));
+          final center =
+              _center = Offset(w / 2, h * (0.40 + 0.10 * near));
+          Widget aside(Widget child) => IgnorePointer(
+                ignoring: near > 0.5,
+                child: Opacity(opacity: 1 - near, child: child),
+              );
           return Stack(
             fit: StackFit.expand,
             children: [
               const Positioned.fill(child: StarDust()),
               Positioned.fill(
                 child: GestureDetector(
+                  onTapUp: (d) => _tap(d.localPosition),
                   onScaleStart: (_) {
                     _spin.stop();
+                    _ease.stop();
                     _zoom0 = _zoom;
                   },
-                  onScaleUpdate: (d) => setState(() {
-                    _zoom = (_zoom0 * d.scale).clamp(0.8, 3.4);
-                    _turn(d.focalPointDelta.dx, d.focalPointDelta.dy, _radius);
-                  }),
+                  onScaleUpdate: (d) {
+                    if (_left) return;
+                    setState(() {
+                      _zoom = (_zoom0 * d.scale).clamp(0.8, _most);
+                      _turn(
+                          d.focalPointDelta.dx, d.focalPointDelta.dy, _radius);
+                    });
+                    if (_zoom >= _most) _dive();
+                  },
                   onScaleEnd: (d) {
                     final v = d.velocity.pixelsPerSecond;
                     if (v.distance < 60 || d.pointerCount > 0) return;
@@ -182,10 +379,11 @@ class _EarthPageState extends State<EarthPage>
                                 lights: _lightsOn,
                                 cloudsOn: _cloudsOn && _clouds != null,
                                 firesOn: _firesOn && _fires != null,
-                                center: center,
-                                radius: _radius,
-                                lat: _lat,
-                                lon: _lon,
+                                view: GlobeView(center, _radius, _lat, _lon),
+                                frame: _swarmOn ? _frame : null,
+                                picked: _swarmOn ? _track : null,
+                                pads: _padsOn ? _launches : null,
+                                pad: _pad,
                                 at: at,
                                 iss: _iss,
                                 me: widget.me,
@@ -197,7 +395,7 @@ class _EarthPageState extends State<EarthPage>
               ),
               Align(
                 alignment: Alignment.topCenter,
-                child: SafeArea(
+                child: aside(SafeArea(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
                   child: Row(
@@ -233,24 +431,30 @@ class _EarthPageState extends State<EarthPage>
                     ],
                   ),
                 ),
-                ),
+                )),
               ),
               Positioned(
                 left: 14,
                 right: 14,
                 bottom: 14 + MediaQuery.paddingOf(context).bottom,
-                child: Column(
+                child: aside(Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     _panel(at),
                     const SizedBox(height: 10),
                     NightButton(
-                      icon: Symbols.map_rounded,
-                      text: pt('earthOpen'),
-                      onTap: () => Navigator.of(context).pop((_lat, _lon)),
+                      icon: Symbols.explore_rounded,
+                      text: pt('overOpen'),
+                      onTap: () => openLuxPage<void>(
+                        context,
+                        OverheadPage(
+                          lat: widget.me?.$1 ?? widget.lat,
+                          lon: widget.me?.$2 ?? widget.lon,
+                        ),
+                      ),
                     ),
                   ],
-                ),
+                )),
               ),
             ],
           );
@@ -296,7 +500,10 @@ class _EarthPageState extends State<EarthPage>
                       ? const Text('24:00', style: label)
                       : GestureDetector(
                           behavior: HitTestBehavior.opaque,
-                          onTap: () => setState(() => _minute = null),
+                          onTap: () {
+                            setState(() => _minute = null);
+                            _follow();
+                          },
                           child: Padding(
                             padding: const EdgeInsets.only(left: 20),
                             child: Text(
@@ -327,7 +534,10 @@ class _EarthPageState extends State<EarthPage>
               value: (at.hour * 60 + at.minute + at.second / 60)
                   .clamp(0, 1440)
                   .toDouble(),
-              onChanged: (v) => setState(() => _minute = math.min(v, 1439.9)),
+              onChanged: (v) {
+                setState(() => _minute = math.min(v, 1439.9));
+                _follow();
+              },
             ),
           ),
           Row(
@@ -342,6 +552,25 @@ class _EarthPageState extends State<EarthPage>
                 setState(() => _firesOn = !_firesOn);
                 _picture(false);
               }, busy: _firesOn && _fires == null),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              _chip(pt('earthStarlink'), _swarmOn, () {
+                setState(() => _swarmOn = !_swarmOn);
+                if (!_swarmOn) {
+                  _pick(null);
+                } else if (_swarm == null) {
+                  _starlink();
+                } else {
+                  _follow();
+                }
+              }, busy: _swarmOn && _frame == null),
+              _chip(pt('earthRockets'), _padsOn, () {
+                setState(() => _padsOn = !_padsOn);
+                if (_padsOn) _rockets();
+              }, busy: _padsOn && _launches == null),
             ],
           ),
         ],
@@ -387,6 +616,54 @@ class _EarthPageState extends State<EarthPage>
       );
 }
 
+/// Projection of the globe on the screen.
+class GlobeView {
+  const GlobeView(this.center, this.radius, this.lat, this.lon);
+  final Offset center;
+  final double radius, lat, lon;
+
+  /// Screen position and depth of a point [up] Earth radii from the centre.
+  (Offset, double) spot(double la, double lo, [double up = 1]) {
+    final p = la * _rad, o = lo * _rad;
+    return _xyz(up * math.cos(p) * math.cos(o), up * math.cos(p) * math.sin(o),
+        up * math.sin(p));
+  }
+
+  (Offset, double) _xyz(double x, double y, double z) {
+    final c = lat * _rad, l = lon * _rad;
+    final h = x * math.cos(l) + y * math.sin(l);
+    return (
+      center +
+          Offset(y * math.cos(l) - x * math.sin(l),
+                  h * math.sin(c) - z * math.cos(c)) *
+              radius,
+      z * math.sin(c) + h * math.cos(c),
+    );
+  }
+
+  bool hidden((Offset, double) s) =>
+      s.$2 < 0 && (s.$1 - center).distance < radius;
+
+  /// Calls [f] for every satellite on the near side.
+  void each(SwarmFrame s, DateTime at, void Function(int i, Offset p) f) {
+    final k = (at.difference(s.at).inMilliseconds / 1000 / SwarmFrame.spacing)
+        .clamp(0.0, 1.0);
+    final a = s.from, b = s.to;
+    final cc = math.cos(lat * _rad), sc = math.sin(lat * _rad);
+    final cl = math.cos(lon * _rad), sl = math.sin(lon * _rad);
+    for (var i = 0, j = 0; j < a.length; i++, j += 3) {
+      final x = a[j] + (b[j] - a[j]) * k;
+      if (x.isNaN) continue;
+      final y = a[j + 1] + (b[j + 1] - a[j + 1]) * k;
+      final z = a[j + 2] + (b[j + 2] - a[j + 2]) * k;
+      final h = x * cl + y * sl;
+      final px = y * cl - x * sl, py = z * cc - h * sc;
+      if (z * sc + h * cc < 0 && px * px + py * py < 1) continue;
+      f(i, Offset(center.dx + px * radius, center.dy - py * radius));
+    }
+  }
+}
+
 class _GlobePainter extends CustomPainter {
   _GlobePainter({
     required this.shader,
@@ -397,10 +674,11 @@ class _GlobePainter extends CustomPainter {
     required this.lights,
     required this.cloudsOn,
     required this.firesOn,
-    required this.center,
-    required this.radius,
-    required this.lat,
-    required this.lon,
+    required this.view,
+    required this.frame,
+    required this.picked,
+    required this.pads,
+    required this.pad,
     required this.at,
     required this.iss,
     required this.me,
@@ -409,31 +687,24 @@ class _GlobePainter extends CustomPainter {
   final ui.FragmentShader shader;
   final ui.Image day, night, clouds, fires;
   final bool lights, cloudsOn, firesOn;
-  final Offset center;
-  final double radius, lat, lon;
+  final GlobeView view;
+  final SwarmFrame? frame;
+  final SatTrack? picked;
+  final List<Launch>? pads;
+  final Launch? pad;
   final DateTime at;
   final Satellite? iss;
   final (double, double)? me;
 
-  /// Screen position and depth of a point [up] Earth radii from the centre.
-  (Offset, double) _spot(double la, double lo, [double up = 1]) {
-    final p = la * _rad, d = (lo - lon) * _rad, c = lat * _rad;
-    final x = math.cos(p) * math.sin(d) * up;
-    final y0 = math.sin(p) * up, z0 = math.cos(p) * math.cos(d) * up;
-    final y = y0 * math.cos(c) - z0 * math.sin(c);
-    final z = y0 * math.sin(c) + z0 * math.cos(c);
-    return (center + Offset(x, -y) * radius, z);
-  }
-
-  bool _hidden((Offset, double) s) =>
-      s.$2 < 0 && (s.$1 - center).distance < radius;
+  static const _rocket = Color(0xFFFF8A5C);
 
   @override
   void paint(Canvas canvas, Size size) {
     final (sLat, sLon) = under(sunAt(at), at);
     var i = 0;
     for (final v in [
-      center.dx, center.dy, radius, lat * _rad, lon * _rad, //
+      view.center.dx, view.center.dy, view.radius, //
+      view.lat * _rad, view.lon * _rad,
       sLat * _rad, sLon * _rad,
       lights ? 1.0 : 0.0, cloudsOn ? 1.0 : 0.0, firesOn ? 1.0 : 0.0,
     ]) {
@@ -443,64 +714,171 @@ class _GlobePainter extends CustomPainter {
       shader.setImageSampler(k, img, filterQuality: FilterQuality.medium);
     }
     canvas.drawRect(
-      Rect.fromCircle(center: center, radius: radius * 1.17)
+      Rect.fromCircle(center: view.center, radius: view.radius * 1.17)
           .intersect(Offset.zero & size),
       Paint()..shader = shader,
     );
 
     if (me case (final a, final b)) {
-      final s = _spot(a, b);
+      final s = view.spot(a, b);
       if (s.$2 > 0) {
         canvas.drawCircle(s.$1, 6, Paint()..color = Colors.white);
         canvas.drawCircle(s.$1, 4.2, Paint()..color = Night.route);
       }
     }
+    if (frame case final f?) _swarm(canvas, f);
+    _station(canvas, size);
+    if (picked case final t?) _orbit(canvas, size, t);
+    _launches(canvas, size);
+  }
 
-    final sat = iss;
-    final here = sat?.at(at.toUtc());
-    if (sat == null || here == null) return;
-    final up = 1 + here.height / 6371;
-    final dot = Paint()..color = Night.warm.withValues(alpha: 0.85);
-    // Half an orbit behind and ahead, as evenly spaced dots.
-    for (var m = -92; m <= 92; m++) {
+  void _swarm(Canvas canvas, SwarmFrame f) {
+    final pts = Float32List(f.from.length ~/ 3 * 2);
+    var n = 0;
+    view.each(f, at, (_, p) {
+      pts[n++] = p.dx;
+      pts[n++] = p.dy;
+    });
+    canvas.drawRawPoints(
+      ui.PointMode.points,
+      Float32List.sublistView(pts, 0, n),
+      Paint()
+        ..color = const Color(0xFFCFE0FF).withValues(alpha: 0.8)
+        ..strokeWidth = (1.5 * math.sqrt(view.radius / 210)).clamp(1.3, 3.0)
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  /// Dots of a way round the Earth, fainter where it has been already.
+  void _dots(Canvas canvas, int half, Color color,
+      (Offset, double)? Function(int m) at) {
+    final dot = Paint();
+    for (var m = -half; m <= half; m++) {
       if (m.abs() < 2) continue;
-      final p = sat.at(at.toUtc().add(Duration(seconds: m * 30)));
-      if (p == null) continue;
-      final s = _spot(p.lat, p.lon, up);
-      if (_hidden(s)) continue;
+      final s = at(m);
+      if (s == null || view.hidden(s)) continue;
       dot.color =
-          Night.warm.withValues(alpha: m < 0 ? 0.25 + 0.3 * (1 + m / 92) : 0.85);
+          color.withValues(alpha: m < 0 ? 0.25 + 0.3 * (1 + m / half) : 0.85);
       canvas.drawCircle(s.$1, m < 0 ? 1.1 : 1.5, dot);
     }
-    final s = _spot(here.lat, here.lon, up);
-    if (_hidden(s)) return;
-    canvas.drawCircle(
-        s.$1, 13, Paint()..color = Night.warm.withValues(alpha: 0.25));
-    canvas.drawCircle(s.$1, 6, Paint()..color = Night.warm);
+  }
 
-    final r = 6371 + here.height;
-    final v = (math.sqrt(398600.4418 / r) * 36).round() * 100;
+  void _mark(Canvas canvas, Size size, Offset p, Color color, String text) {
+    canvas.drawCircle(p, 13, Paint()..color = color.withValues(alpha: 0.25));
+    canvas.drawCircle(p, 6, Paint()..color = color);
+    _label(canvas, size, p, text);
+  }
+
+  void _orbit(Canvas canvas, Size size, SatTrack t) {
+    final p = t.points;
+    (Offset, double)? spot(int i) =>
+        p[i * 3].isNaN ? null : view._xyz(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+    _dots(canvas, t.now, Night.cool, (m) => spot(t.now + m));
+    final a = spot(t.now), b = spot(t.now + 1);
+    if (a == null || b == null || view.hidden(a)) return;
+    final k = frame == null
+        ? 0.0
+        : (at.difference(frame!.at).inMilliseconds / 30000).clamp(0.0, 2.0);
+    _mark(canvas, size, a.$1 + (b.$1 - a.$1) * k, Night.cool,
+        pt('satTag', {'n': _tidy(t.name), 'h': '${t.height.round()}'}));
+  }
+
+  static String _tidy(String s) => s
+      .split('-')
+      .map((w) => w.isEmpty ? w : w[0] + w.substring(1).toLowerCase())
+      .join('-');
+
+  void _station(Canvas canvas, Size size) {
+    final sat = iss, t = at.toUtc();
+    final here = sat?.at(t);
+    if (sat == null || here == null) return;
+    final up = 1 + here.height / 6371;
+    _dots(canvas, 92, Night.warm, (m) {
+      final p = sat.at(t.add(Duration(seconds: m * 30)));
+      return p == null ? null : view.spot(p.lat, p.lon, up);
+    });
+    final s = view.spot(here.lat, here.lon, up);
+    if (view.hidden(s)) return;
+    final v = (math.sqrt(398600.4418 / (6371 + here.height)) * 36).round() * 100;
+    _mark(
+      canvas,
+      size,
+      s.$1,
+      Night.warm,
+      pt('issTag', {
+        'v': '$v'.replaceAllMapped(
+            RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]} '),
+      }),
+    );
+  }
+
+  void _launches(Canvas canvas, Size size) {
+    for (final l in pads ?? const <Launch>[]) {
+      final s = view.spot(l.lat, l.lon);
+      if (s.$2 <= 0) continue;
+      canvas.drawCircle(s.$1, 13, Paint()..color = _rocket);
+      final icon = TextPainter(
+        textDirection: TextDirection.ltr,
+        text: TextSpan(
+          text: String.fromCharCode(Symbols.rocket_launch_rounded.codePoint),
+          style: TextStyle(
+            fontSize: 17,
+            height: 1,
+            fontFamily: Symbols.rocket_launch_rounded.fontFamily,
+            package: Symbols.rocket_launch_rounded.fontPackage,
+            color: Night.onWarm,
+          ),
+        ),
+      )..layout();
+      icon.paint(canvas, s.$1 - Offset(icon.width / 2, icon.height / 2));
+      icon.dispose();
+      if (l != pad) continue;
+      _label(
+        canvas,
+        size,
+        s.$1,
+        l.rocket == l.payload ? l.rocket : '${l.rocket}: ${l.payload}',
+        l.exact
+            ? pt('padWhen', {'d': dayMonth(l.at), 't': hm(l.at)})
+            : pt('padSoon', {'d': dayMonth(l.at)}),
+      );
+    }
+  }
+
+  void _label(Canvas canvas, Size size, Offset at, String text,
+      [String? second]) {
     final t = TextPainter(
       textDirection: TextDirection.ltr,
+      maxLines: second == null ? 1 : 2,
+      ellipsis: '…',
       text: TextSpan(
-        text: pt('issTag', {
-          'v': '$v'.replaceAllMapped(
-              RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]} '),
-        }),
+        text: text,
         style: const TextStyle(
-            fontSize: 12.5, fontWeight: FontWeight.w700, color: Night.text),
+          fontSize: 12.5,
+          height: 1.35,
+          fontWeight: FontWeight.w700,
+          color: Night.text,
+        ),
+        children: [
+          if (second != null)
+            TextSpan(
+              text: '\n$second',
+              style: const TextStyle(
+                  fontWeight: FontWeight.w500, color: Night.muted),
+            ),
+        ],
       ),
-    )..layout();
-    final box = Size(t.width + 22, 28);
-    final at0 = Offset(
-      (s.$1.dx + 14).clamp(8.0, math.max(8.0, size.width - box.width - 8)),
-      s.$1.dy - 46,
+    )..layout(maxWidth: math.max(60, size.width - 60));
+    final box = Size(t.width + 24, t.height + 12);
+    final o = Offset(
+      (at.dx + 14).clamp(8.0, math.max(8.0, size.width - box.width - 8)),
+      at.dy - box.height - 18,
     );
     canvas.drawRRect(
-      RRect.fromRectAndRadius(at0 & box, const Radius.circular(14)),
+      RRect.fromRectAndRadius(o & box, const Radius.circular(14)),
       Paint()..color = Night.card.withValues(alpha: 0.92),
     );
-    t.paint(canvas, at0 + Offset(11, (box.height - t.height) / 2));
+    t.paint(canvas, o + const Offset(12, 6));
     t.dispose();
   }
 

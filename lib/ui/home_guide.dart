@@ -360,6 +360,7 @@ extension _HomeGuide on _HomeScreenState {
     );
     unawaited(engine.drawRoute(r.line));
     unawaited(engine.drawJams(const []));
+    unawaited(engine.drawEvents(const []));
     unawaited(_probeTraffic(r));
     unawaited(engine.drawTraveled(const []));
     if (state.mode == TravelMode.car) {
@@ -616,6 +617,7 @@ extension _HomeGuide on _HomeScreenState {
     state.resetRoute();
     await engine.drawRoute(null);
     await engine.drawJams(const []);
+    await engine.drawEvents(const []);
     await engine.drawTraveled(const []);
     await engine.drawTransit(null);
     await engine.setPins(points: []);

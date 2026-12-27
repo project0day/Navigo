@@ -25,6 +25,8 @@ import '../places/street_cover.dart';
 import '../places/street_coverage.dart';
 import '../places/street_photos.dart';
 import 'carto/place_translit.dart';
+import '../places/traffic.dart';
+import 'carto/carto_style.dart' show kChipIconSize;
 import 'map_extras.dart';
 import 'poi_chips.dart';
 import 'sprites.dart';
@@ -41,6 +43,7 @@ const String kPuckSrc = 'lux-puck';
 const String kTransitSrc = 'lux-transit';
 const String kCamSrc = 'lux-cams';
 const String kJamSrc = 'lux-jam';
+const String kEventSrc = 'lux-event';
 const String kBldSrc = 'lux-bldsel';
 
 /// Layer properties cross the platform channel, whose codec cannot encode
@@ -511,7 +514,7 @@ class MapEngine {
       } catch (_) {}
     }
     for (final src in const [
-      kRouteSrc, kJamSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
+      kRouteSrc, kJamSrc, kEventSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
       kTransitSrc, kCamSrc, kBldSrc, kTailSrc,
     ]) {
       try {
@@ -921,6 +924,42 @@ class MapEngine {
   String _jamSig = '';
 
   /// Slow parts painted over the route: line and level.
+  /// Accidents, closures and works that lie on the route.
+  Future<void> drawEvents(List<RoadEvent> events) async {
+    final c = _c;
+    if (c == null || !_styleReady) return;
+    final data = _fc([
+      for (final e in events)
+        feature('Point', [e.lon, e.lat], {'k': e.kind.name}),
+    ]);
+    try {
+      await c.setGeoJsonSource(kEventSrc, data);
+    } catch (_) {
+      if (events.isEmpty) return;
+      try {
+        for (final k in RoadEventKind.values) {
+          await c.addImage('re-${k.name}', await MapExtras.signOf(k));
+        }
+        await c.addGeoJsonSource(kEventSrc, data);
+        await c.addSymbolLayer(
+          kEventSrc,
+          'ov-event',
+          const SymbolLayerProperties(
+            iconImage: ['concat', 're-', ['get', 'k']],
+            iconSize: [
+              'interpolate', ['linear'], ['zoom'],
+              7, kChipIconSize * 0.8, 14, kChipIconSize * 1.3,
+            ],
+            iconAllowOverlap: true,
+          ),
+          enableInteraction: false,
+        );
+      } catch (e) {
+        DLog.w('traffic', 'event layer $e');
+      }
+    }
+  }
+
   Future<void> drawJams(List<(List<List<double>>, int)> parts) async {
     final c = _c;
     if (c == null || !_styleReady) return;
@@ -1361,6 +1400,9 @@ class MapEngine {
       );
     } catch (_) {}
   }
+
+  Future<void> jumpTo(LatLng target, double zoom) async =>
+      _c?.moveCamera(CameraUpdate.newLatLngZoom(target, zoom));
 
   Future<void> moveTo(LatLng target, {double? zoom, Duration duration = const Duration(milliseconds: 700)}) async {
     final c = _c;

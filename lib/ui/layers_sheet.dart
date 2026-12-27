@@ -6,7 +6,6 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/strings.dart';
-import '../core/night.dart';
 import '../map/map_catalog.dart';
 import '../places/place_text.dart';
 import 'sky_parts.dart';
@@ -84,7 +83,7 @@ class LayersSheet extends StatelessWidget {
                   active: state.mapStyle == style,
                   onTap: () => state.setMapStyle(style),
                   child: style == MapStyle.satellite
-                      ? _AirPhoto(lat: lat, lon: lon)
+                      ? Image.asset('assets/sky/air.jpg', fit: BoxFit.cover)
                       : CustomPaint(
                           painter: _MiniMap(mapStyleInfo(style)),
                           size: Size.infinite,
@@ -305,33 +304,6 @@ class _MiniMap extends CustomPainter {
 
   @override
   bool shouldRepaint(_MiniMap o) => o.look != look;
-}
-
-class _AirPhoto extends StatelessWidget {
-  const _AirPhoto({required this.lat, required this.lon});
-  final double lat, lon;
-
-  @override
-  Widget build(BuildContext context) {
-    final (x, y) = lightCell(lat.clamp(-80.0, 80.0), lon);
-    const k = 1 << (15 - kLightZoom);
-    return Image.network(
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/'
-      'MapServer/tile/15/${(y * k).floor()}/${(x * k).floor()}',
-      fit: BoxFit.cover,
-      frameBuilder: (_, child, frame, now) => AnimatedOpacity(
-        opacity: frame == null && !now ? 0 : 1,
-        duration: const Duration(milliseconds: 220),
-        child: child,
-      ),
-      errorBuilder: (_, _, _) => const ColoredBox(
-        color: Color(0xFF3E5A3A),
-        child: Center(
-          child: Icon(Symbols.satellite_alt_rounded, color: Colors.white70),
-        ),
-      ),
-    );
-  }
 }
 
 class _Switch extends StatelessWidget {

@@ -185,7 +185,8 @@ class DataPage extends StatelessWidget {
     ),
     (
       'dataSpace',
-      'NASA (Blue Marble, Black Marble, GIBS, Moon), CelesTrak, NOAA SWPC'
+      'NASA (Blue Marble, Black Marble, GIBS, Moon), CelesTrak, SpaceX, '
+          'The Space Devs, NOAA SWPC'
     ),
     (
       'dataPlaces',

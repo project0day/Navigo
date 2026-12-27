@@ -16,6 +16,8 @@ import '../route/route_service.dart';
 import '../route/speed_cameras.dart';
 import '../places/place_text.dart';
 import '../route/nav_notifications.dart';
+import '../map/map_extras.dart';
+import '../places/traffic.dart';
 import 'ride_hud.dart';
 import 'route_panel.dart';
 import 'widgets.dart';
@@ -249,6 +251,92 @@ class ManeuverBanner extends StatelessWidget {
 }
 
 /// Camera ahead: limit sign, countdown and what to do.
+/// Accident, closure or jam ahead, with the way that is left to it.
+class RoadCard extends StatelessWidget {
+  const RoadCard({super.key, required this.state});
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    final r = state.camAlert == null ? state.roadAhead : null;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 260),
+      layoutBuilder: (now, old) =>
+          Stack(alignment: Alignment.topLeft, children: [...old, ?now]),
+      child: r == null ? const SizedBox.shrink() : _card(context, r),
+    );
+  }
+
+  Widget _card(BuildContext context, RoadAhead r) {
+    final t = luxThemeOf(context);
+    final (icon, tint) = MapExtras.eventLook(r.kind);
+    final inside = r.distance <= 0 && r.length > 0;
+    final (num, unit) = navDistance(state, inside ? r.length : r.distance);
+    final sub = [
+      if (r.length > 0 && !inside)
+        pt('roadLong', {'d': state.formatDistance(r.length)}),
+      if (r.minutes > 0) pt('roadLost', {'m': '${r.minutes}'}),
+    ].join(', ');
+    return Container(
+      key: ValueKey(r.id),
+      padding: const EdgeInsets.fromLTRB(10, 9, 18, 9),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: t.outline),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.24),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 48,
+            height: 48,
+            decoration: BoxDecoration(color: tint, shape: BoxShape.circle),
+            child: Icon(icon, color: Colors.white, size: 27, fill: 1),
+          ),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  inside ? pt('roadLeft', {'d': '$num $unit'}) : '$num $unit',
+                  style: TextStyle(
+                    fontSize: 20,
+                    height: 1.1,
+                    fontWeight: FontWeight.w800,
+                    color: t.onBackground,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  [pt('ev_${r.kind.name}'), if (sub.isNotEmpty) sub].join(', '),
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: t.textMuted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Warns that a low sun will shine into the eyes. A tap puts it away.
 class SunCard extends StatelessWidget {
   const SunCard({super.key, required this.state, required this.onHush});
@@ -257,7 +345,9 @@ class SunCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final g = state.camAlert == null ? state.sunAlert : null;
+    final g = state.camAlert == null && state.roadAhead == null
+        ? state.sunAlert
+        : null;
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 260),
       layoutBuilder: (now, old) =>
