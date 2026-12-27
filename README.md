@@ -1,6 +1,7 @@
 # Navigo
 
 ![Release APK](https://github.com/project0day/Navigo/actions/workflows/release.yml/badge.svg)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/project0day)
 
 Navigo is an offline-friendly navigator for Android, built with Flutter and
 MapLibre GL. It is designed around one idea: a map should stay calm — smooth
@@ -117,6 +118,20 @@ before downloading regions.
 
 Speed limits, cameras and opening hours come from open data and can be
 incomplete. The signs on the road always come first.
+
+## Support
+
+Navigo is free and has no ads. If you like it, you can buy me a coffee:
+
+[![Support me on Ko-fi](https://img.shields.io/badge/Support_me_on_Ko--fi-FF5E5B?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/project0day)
+
+Or send crypto:
+
+| Coin | Address |
+|---|---|
+| Ethereum (ETH) | `0xfFf9ADb3C3043B1ACdbA7A03390d3d290466698f` |
+| Bitcoin (BTC) | `bc1qlp2l088jrcj9k970ngrdst2y6ep7st3pqydnt7` |
+| Gram (TON) | `UQAvfvh141q7M2ZmPE6YCmTFQW6pdoUXVTGrM2YBpt4iqOBF`<br>Comment, required: `126120282` |
 
 ## License
 
