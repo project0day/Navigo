@@ -22,7 +22,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '6.10.1';
+const String kAppVersion = '6.11.0';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -524,6 +524,18 @@ class AppState extends ChangeNotifier {
   /// vector theme (themes themselves live in Settings).
   bool streetLayer = false;
 
+  bool linesOn = true, airOn = false, fireOn = false;
+
+  Future<void> setExtra({bool? lines, bool? air, bool? fire}) async {
+    linesOn = lines ?? linesOn;
+    airOn = air ?? airOn;
+    fireOn = fire ?? fireOn;
+    notifyListeners();
+    await _prefs.setBool('lux.lines', linesOn);
+    await _prefs.setBool('lux.air', airOn);
+    await _prefs.setBool('lux.fire', fireOn);
+  }
+
   void toggleStreetLayer() {
     streetLayer = !streetLayer;
     notifyListeners();
@@ -720,6 +732,9 @@ class AppState extends ChangeNotifier {
     avoidFerries = _prefs.getBool('lux.noFerry') ?? false;
     hapticsOn = _prefs.getBool('lux.haptics') ?? true;
     camWarnOn = _prefs.getBool('lux.cams') ?? true;
+    linesOn = _prefs.getBool('lux.lines') ?? true;
+    airOn = _prefs.getBool('lux.air') ?? false;
+    fireOn = _prefs.getBool('lux.fire') ?? false;
     autoNightOn = _prefs.getBool('lux.autoNight') ?? true;
     onlineInfoOn = _prefs.getBool('lux.onlineInfo') ?? true;
     home = _place('lux.home');

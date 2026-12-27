@@ -6,6 +6,8 @@ import 'package:http/http.dart' as http;
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/strings.dart';
+import '../places/air.dart';
+import '../places/place_text.dart';
 import 'widgets.dart';
 
 class Weather {
@@ -132,6 +134,7 @@ class WeatherChip extends StatefulWidget {
 
 class _WeatherChipState extends State<WeatherChip> {
   Weather? _w;
+  Air? _air;
   bool _open = false;
   String _cell = '';
   Timer? _tick;
@@ -157,8 +160,13 @@ class _WeatherChipState extends State<WeatherChip> {
 
   Future<void> _load() async {
     _cell = WeatherService.cell(widget.lat, widget.lon);
+    final cell = _cell;
+    final air = AirService.I.at(widget.lat, widget.lon);
     final w = await WeatherService.I.at(widget.lat, widget.lon);
-    if (mounted && w != null) setState(() => _w = w);
+    if (!mounted || cell != _cell) return;
+    if (w != null) setState(() => _w = w);
+    final a = await air;
+    if (mounted && cell == _cell) setState(() => _air = a);
   }
 
   @override
@@ -168,6 +176,8 @@ class _WeatherChipState extends State<WeatherChip> {
     final t = luxThemeOf(context);
     final (icon, color) = WeatherService.look(w.code, w.day);
     final muted = t.onBackground.withValues(alpha: 0.62);
+    final air = _air;
+    final band = air == null ? null : AirService.band(air.aqi);
     String deg(double v) => '${v.round()}°';
     return LiquidGlass(
       radius: 20,
@@ -199,6 +209,24 @@ class _WeatherChipState extends State<WeatherChip> {
                           fontWeight: FontWeight.w700,
                         ),
                       ),
+                      if (band != null) ...[
+                        const SizedBox(width: 10),
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                              color: band.$1, shape: BoxShape.circle),
+                        ),
+                        const SizedBox(width: 5),
+                        Text(
+                          '${air!.aqi.round()}',
+                          style: TextStyle(
+                            color: t.onBackground,
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
                     ],
                   ),
                   if (_open) ...[
@@ -219,6 +247,24 @@ class _WeatherChipState extends State<WeatherChip> {
                         ),
                       ],
                     ),
+                    if (band != null) ...[
+                      const SizedBox(height: 2),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Symbols.airwave_rounded, size: 14, color: muted),
+                          const SizedBox(width: 4),
+                          Text(
+                            [
+                              pt('airNow', {'b': pt(band.$2)}),
+                              if (air!.pm25 != null)
+                                'PM2.5 ${air.pm25!.round()} µg/m³',
+                            ].join(' · '),
+                            style: TextStyle(color: muted, fontSize: 12.5),
+                          ),
+                        ],
+                      ),
+                    ],
                     const SizedBox(height: 10),
                     Row(
                       mainAxisSize: MainAxisSize.min,

@@ -176,7 +176,8 @@ class DataPage extends StatelessWidget {
           'PNOA (CC BY 4.0), basemap.at'
     ),
     ('dataRoute', 'OSRM, Valhalla (FOSSGIS e.V.), BRouter'),
-    ('dataTransit', 'Transitous, GTFS'),
+    ('dataTransit', 'Transitous, GTFS, OpenStreetMap (ODbL)'),
+    ('dataSky', 'Copernicus CAMS, Open-Meteo (CC BY 4.0), NASA FIRMS'),
     (
       'dataPlaces',
       'Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata, '

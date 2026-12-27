@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
 import 'widgets.dart';
 
 Future<void> showLayersSheet(BuildContext context) => showLuxSheet(
@@ -72,6 +73,33 @@ class LayersSheet extends StatelessWidget {
           subtitle: S.of('streetViewSub'),
           active: state.streetLayer,
           onTap: state.toggleStreetLayer,
+        ),
+        const SizedBox(height: 8),
+
+        _LayerTile(
+          icon: Symbols.tram_rounded,
+          title: pt('linesLayer'),
+          subtitle: pt('linesSub'),
+          active: state.linesOn,
+          onTap: () => state.setExtra(lines: !state.linesOn),
+        ),
+        const SizedBox(height: 8),
+
+        _LayerTile(
+          icon: Symbols.airwave_rounded,
+          title: pt('airLayer'),
+          subtitle: pt('airSub'),
+          active: state.airOn,
+          onTap: () => state.setExtra(air: !state.airOn),
+        ),
+        const SizedBox(height: 8),
+
+        _LayerTile(
+          icon: Symbols.local_fire_department_rounded,
+          title: pt('fireLayer'),
+          subtitle: pt('fireSub'),
+          active: state.fireOn,
+          onTap: () => state.setExtra(fire: !state.fireOn),
         ),
         const SizedBox(height: 8),
 

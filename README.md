@@ -51,6 +51,10 @@ motorway grid down to individual POI chips.
   along the road ahead, each with the minutes it adds.
 - **Public transport, bike and foot.** Live delays, a reminder to leave,
   heights of the route and a flatter way when there is one.
+- **Transit lines on the map.** Trams and metro in their own colours, side by
+  side where they share a street; buses appear closer in.
+- **Air and fires.** The European air quality index as a map layer, and the
+  last 24 hours of NASA satellite hot spots.
 - **Places.** Search, opening hours, photos, open reviews, lists of places,
   street panoramas and recent aerial imagery.
 - **Offline.** Downloaded areas, routing inside them, French addresses and
@@ -112,7 +116,10 @@ before downloading regions.
 - Routing: OSRM and Valhalla (FOSSGIS e.V.), BRouter on the device (MIT).
 - Places: Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata,
   Wikimedia Commons, Mangrove, Alim'confiance. Street panoramas: Panoramax,
-  Mapillary. Fuel prices: data.economie.gouv.fr. Transport: Transitous.
+  Mapillary. Fuel prices: data.economie.gouv.fr. Transport: Transitous; lines
+  on the map from OpenStreetMap.
+- Weather and air quality: Open-Meteo (CC BY 4.0) with Copernicus CAMS data.
+  Fires: NASA FIRMS (VIIRS).
 - Voice: sherpa-onnx (Apache-2.0) with Piper models downloaded on demand. The
   espeak-ng tables in `assets/tts/` are GPL-3.0; every voice keeps its licence.
 

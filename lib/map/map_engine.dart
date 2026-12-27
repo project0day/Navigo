@@ -25,6 +25,7 @@ import '../places/street_cover.dart';
 import '../places/street_coverage.dart';
 import '../places/street_photos.dart';
 import 'carto/place_translit.dart';
+import 'map_extras.dart';
 import 'poi_chips.dart';
 import 'sprites.dart';
 import 'style_pack.dart';
@@ -142,7 +143,10 @@ class MapEngine {
     _streetBuilt = false;
     _pegBuilt = false;
     _momentum = null;
+    extras.attach(c);
   }
+
+  late final MapExtras extras = MapExtras(calm);
 
   bool get ready => _c != null && _styleReady;
 
@@ -410,6 +414,7 @@ class MapEngine {
       await applyBuildingsMode(state.buildingsMode);
     } catch (_) {}
     if (_streetOn) await setStreetLayer(true);
+    unawaited(extras.onStyle(state.renderedStyle != MapStyle.light));
     placeNames.onStyleLoaded(
       cartoStyle: _vector,
       lang: S.current.languageCode,
@@ -433,6 +438,7 @@ class MapEngine {
     final c = _c;
     if (c != null && _styleReady) placeNames.schedule(c);
     if (_streetOn) _fillStreet();
+    unawaited(extras.refresh());
   }
 
   // ── GeoJSON helpers ───────────────────────────────────────────────────
@@ -1084,7 +1090,7 @@ class MapEngine {
     try {
       final feats = await c.queryRenderedFeatures(
         math.Point<double>(screenPoint.dx, screenPoint.dy),
-        _poiLayers,
+        [..._poiLayers, if (extras.hasStops) MapExtras.stopLayer],
         null,
       );
       if (feats.isEmpty) return null;

@@ -34,6 +34,8 @@ import '../map/zoom_fling.dart';
 import '../route/maneuver_text.dart';
 import '../route/nav_phrases.dart';
 import '../route/route_track.dart';
+import 'about_page.dart';
+import 'map_mark.dart';
 import 'nav_hud.dart';
 import '../places/geocoding.dart';
 import '../places/photo_cache.dart';
@@ -148,6 +150,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// change (v5.4 only applied it on the next style reload).
   BuildingsMode? _appliedBld;
   String _appliedStreet = '';
+  String _appliedExtras = '';
 
   StreamSubscription<CompassEvent>? _compassSub;
   double? _lastAppliedHeading;
@@ -825,6 +828,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // ignore: unawaited_futures
       engine.setStreetLayer(state.streetLayer);
     }
+    final covered = state.navPhase != NavPhase.idle;
+    final extras = '${state.linesOn}|${state.airOn}|${state.fireOn}|$covered';
+    if (_appliedExtras != extras) {
+      _appliedExtras = extras;
+      unawaited(engine.extras.set(
+        lines: state.linesOn,
+        air: state.airOn,
+        fire: state.fireOn,
+        hidden: covered,
+      ));
+    }
     if (_appliedBld != state.buildingsMode) {
       _appliedBld = state.buildingsMode;
       // ignore: unawaited_futures
@@ -1156,6 +1170,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               left: 12,
               bottom: 240 + bottomInset,
               child: _ScaleBar(engine: engine),
+            ),
+
+          if (_everLoaded && !panelUp)
+            Positioned(
+              left: 72,
+              right: 72,
+              bottom: 14 + bottomInset,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (state.airOn || state.fireOn) ...[
+                    MapLegend(air: state.airOn, fire: state.fireOn),
+                    const SizedBox(height: 6),
+                  ],
+                  MapMark(
+                    light: state.renderedStyle == MapStyle.light,
+                    onTap: () => openLuxPage(context, const DataPage()),
+                  ),
+                ],
+              ),
             ),
 
           // Travel mode capsule (bottom-left, above the panel).

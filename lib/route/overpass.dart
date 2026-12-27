@@ -15,6 +15,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 class Overpass {
   Overpass();
@@ -77,7 +78,9 @@ class Overpass {
         client.close(force: true);
         if (res.statusCode == 200 && body.isNotEmpty && body[0] == '{') {
           _next = (_next + i + 1) % _mirrors.length; // round-robin the winner
-          return jsonDecode(body);
+          return body.length > 200000
+              ? await Isolate.run(() => jsonDecode(body))
+              : jsonDecode(body);
         }
         lastErr = 'HTTP ${res.statusCode}';
       } catch (e) {

@@ -184,6 +184,12 @@ extension _HomeTouch on _HomeScreenState {
       if (state.streetLayer && await _openStreetAt(coords)) {
         return;
       }
+      if (engine.extras.fireAt(coords.latitude, coords.longitude,
+          _metresFor(coords.latitude, 24)) case final fire?) {
+        _sheetBusy = false;
+        await showFireSheet(context, fire);
+        return;
+      }
       if (state.car case final car?) {
         final r = _metresFor(coords.latitude, 24);
         if (distanceM(coords.latitude, coords.longitude, car.lat, car.lon) < r) {
