@@ -1,9 +1,10 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:navigo/core/sky.dart';
 import 'package:navigo/places/space.dart';
 import 'package:navigo/places/swarm.dart';
-import 'package:navigo/places/traffic.dart';
 import 'package:navigo/ui/earth_page.dart';
+import 'package:navigo/places/traffic.dart';
 
 const _head = 'OBJECT_NAME,OBJECT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,'
     'INCLINATION,RA_OF_ASC_NODE,ARG_OF_PERICENTER,MEAN_ANOMALY,EPHEMERIS_TYPE,'
@@ -11,6 +12,21 @@ const _head = 'OBJECT_NAME,OBJECT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,'
     'MEAN_MOTION_DOT,MEAN_MOTION_DDOT,RMS,DATA_SOURCE';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('the packed list feeds the globe', () async {
+    final b = (await rootBundle.load('assets/sky/starlink.gz'))
+        .buffer
+        .asUint8List();
+    final s = (await Swarm.start(b, null))!;
+    expect(s.length, greaterThan(11000));
+    final at = s.epoch!.add(const Duration(hours: 5));
+    final f = (await s.frame(at))!;
+    expect(f.from.where((v) => v.isNaN).length, lessThan(60));
+    expect((await s.track(7, at))!.height, inInclusiveRange(200, 620));
+    s.close();
+  });
+
   test('satellites from the table follow the reference propagator', () {
     final all = NamedSat.readAll('$_head\n'
         'STARLINK-38128,2026-160A,2026-12-27T12:47:42.000000,15.30412963,.0003163,'
@@ -48,6 +64,21 @@ void main() {
     expect(t.single.length, 20);
   });
 
+  test('a ship shows only while it flies alone', () {
+    const o = '15.49,.0007,51.63,120,80,150,0,U,1,999,1,.0002,.0001,0,0,x';
+    const e = '2026-12-27T01:00:00.000000';
+    final all = NamedSat.readAll('$_head\n'
+        'ISS (ZARYA),1998-067A,$e,$o\n'
+        'SOYUZ-MS 29,2026-162A,$e,$o\n'
+        'CREW DRAGON 13,2026-226A,$e,${o.replaceFirst(',150,', ',170,')}\n'
+        'DUPLEX,1998-067XT,$e,${o.replaceFirst(',150,', ',190,')}');
+    expect(all, hasLength(4));
+    expect(
+      Space.craftsOf(all, DateTime.utc(2026, 12, 27, 2)).map((s) => s.name),
+      ['ISS', 'CREW DRAGON 13'],
+    );
+  });
+
   test('launches', () {
     final l = Space.readLaunches('{"results":[{"name":"Falcon 9 Block 5 | '
             'Starlink Group 15-19","net":"2027-01-02T17:38:00Z","net_precision":'
@@ -58,9 +89,17 @@ void main() {
         ('Falcon 9', 'Starlink Group 15-19', 'Vandenberg SFB', true));
   });
 
-  test('globe and map agree on the scale', () {
-    for (final lat in [0.0, 48.8, -33.0]) {
-      expect(mapZoom(globeRadius(3.1, lat), lat), closeTo(3.1, 1e-9));
+  test('a track crosses the date line in one piece', () {
+    final s = NamedSat.readAll('$_head\n'
+            'ISS (ZARYA),1998-067A,2026-12-27T01:00:00.000000,15.49,.0007,51.63,120,80,150,0,U,1,999,1,.0002,.0001,0,0,x')
+        .single;
+    for (var h = 0; h < 4; h++) {
+      final (way, at) = craftWay(s.orbit, DateTime.utc(2026, 12, 27, 2 + h))!;
+      expect(way, hasLength(46));
+      expect(at, way.first);
+      for (var i = 1; i < way.length; i++) {
+        expect((way[i][0] - way[i - 1][0]).abs(), lessThan(12));
+      }
     }
   });
 

@@ -37,6 +37,7 @@ class ZoomFling(
 
     private val channel = MethodChannel(engine.dartExecutor.binaryMessenger, "navigo/zoom")
     private var map: MapLibreMap? = null
+    private val pace = MapPace { channel.invokeMethod("pace", it) }
     private val times = ArrayDeque<Double>()
     private val zooms = ArrayDeque<Double>()
     private var acc = 0.0
@@ -71,6 +72,7 @@ class ZoomFling(
         for (id in 63 downTo 0) {
             val view = findMap(ctl.getPlatformViewById(id)) ?: continue
             view.getMapAsync { m ->
+                pace.watch(view)
                 if (m !== map) {
                     finish("replaced")
                     map?.removeOnScaleListener(this)
@@ -94,6 +96,7 @@ class ZoomFling(
         running = false
         Choreographer.getInstance().removeFrameCallback(this)
         map = null
+        pace.drop()
     }
 
     private fun findMap(v: View?): MapView? {

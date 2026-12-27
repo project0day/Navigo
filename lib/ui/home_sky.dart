@@ -27,43 +27,55 @@ extension _HomeSky on _HomeScreenState {
         context, SkyPage(lat: a, lon: o, where: _skyTown(a, o)));
   }
 
-  /// [zoomed]: the map was zoomed out until it became the globe.
-  Future<void> _openEarth({bool zoomed = false}) async {
-    if (_earthUp) return;
-    _earthUp = true;
+  Future<void> _openEarth() async {
     final c = engine.cameraPosition;
-    final la = c?.target.latitude ?? lat, lo = c?.target.longitude ?? lon;
-    final at = await openEarth(
+    final at = await openLuxPage<EarthExit>(
       context,
       EarthPage(
-        lat: la,
-        lon: lo,
+        lat: c?.target.latitude ?? lat,
+        lon: c?.target.longitude ?? lon,
         me: _hasRealFix ? (lat, lon) : null,
-        radius: zoomed && c != null ? globeRadius(c.zoom, la) : null,
       ),
     );
-    _earthUp = false;
-    if (!mounted || at == null && !zoomed) return;
+    if (at == null || !mounted) return;
     // The map takes over at the scale of the globe and goes on closer.
-    final to = ml.LatLng(at?.lat ?? la, at?.lon ?? lo);
-    final z = at == null ? 3.0 : mapZoom(at.radius, at.lat).clamp(1.2, 4.5);
+    final to = ml.LatLng(at.lat, at.lon);
+    final z = mapZoom(at.radius, at.lat).clamp(1.2, 4.5).toDouble();
+    _update(() => followMe = false);
+    _showCraft(at.craft);
     await _moveProgrammatic(() async {
-      await engine.jumpTo(to, z.toDouble());
+      await engine.jumpTo(to, z);
       await engine.moveTo(to,
           zoom: z + 1.3, duration: const Duration(milliseconds: 1100));
     });
   }
 
-  static const _globeFrom = 2.2;
+  /// Flies the craft over the map until guidance starts or time is up.
+  void _showCraft(NamedSat? craft) {
+    _craftTick?.cancel();
+    _craftTick = null;
+    unawaited(engine.drawCraft(const [], const [], ''));
+    if (craft == null) return;
+    final end = DateTime.now().add(const Duration(minutes: 30));
+    Future<void> step() async {
+      final now = DateTime.now();
+      if (!mounted || now.isAfter(end) ||
+          context.read<AppState>().navPhase != NavPhase.idle) {
+        return _showCraft(null);
+      }
+      if (!_mapOnScreen ||
+          MapMotion.moving.value ||
+          (engine.cameraPosition?.zoom ?? 0) > 9) {
+        return;
+      }
+      final here = craftWay(craft.orbit, now);
+      if (here == null) return;
+      await engine.drawCraft(here.$1, here.$2, craftName(craft));
+    }
 
-  /// Zooming out past the continents turns the map into a globe.
-  void _maybeEarth(double zoom) {
-    if (zoom > _globeFrom + 0.7) _earthArmed = true;
-    if (zoom > _globeFrom || !_earthArmed || _cameraProgrammatic) return;
-    if (_earthUp || !_mapOnScreen || luxSheetOpen) return;
-    if (context.read<AppState>().navPhase != NavPhase.idle) return;
-    _earthArmed = false;
-    unawaited(_openEarth(zoomed: true));
+    unawaited(step());
+    _craftTick =
+        Timer.periodic(const Duration(seconds: 1), (_) => unawaited(step()));
   }
 
   // ── Low sun ──────────────────────────────────────────────────────────

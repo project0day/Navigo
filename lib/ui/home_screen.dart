@@ -24,6 +24,7 @@ import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
 import '../core/lux_theme.dart';
+import '../core/sky.dart' show NamedSat;
 import '../core/strings.dart';
 import '../core/suncalc.dart';
 import '../map/location_stream.dart';
@@ -116,7 +117,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Overpass overpass = Overpass();
   late final SpeedLimits limits = SpeedLimits(overpass);
   late final CameraStore cameras = CameraStore(overpass);
-  bool _earthUp = false, _earthArmed = false, _overcast = false;
+  bool _overcast = false;
+  Timer? _craftTick;
   DateTime _sunAt = DateTime(2000), _flowAt = DateTime(2000);
   double _sunSaid = -1e9, _sunHushed = -1;
   final Set<String> _roadSaid = {};
@@ -185,8 +187,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final ValueNotifier<double> _bearing = ValueNotifier(0);
   late final ZoomFling _fling =
       ZoomFling(onCam: (v) {
+    MapMotion.touch();
     engine.onMomentum(v);
-    _maybeEarth(v[2]);
   }, onTouch: engine.placeNames.cancel);
 
   double? _camT0, _camZ0, _camZ1, _camLast, _camGap;
@@ -966,6 +968,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // next launch opens exactly here, not in Paris.
             onCameraIdle: _onCameraIdlePersist,
             onCameraMove: (pos) {
+              MapMotion.touch();
               if (navCam.following) {
                 if ((_bearing.value - pos.bearing).abs() > 1.2) {
                   _bearing.value = pos.bearing;
@@ -974,7 +977,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               }
               _camTrack(pos);
               engine.onCameraMove();
-              _maybeEarth(pos.zoom);
               // v5.1: ANY camera movement that we did not start ourselves
               // is the user's finger — unpin the "follow me" state so the
               // recenter button honestly reflects reality.
@@ -1450,6 +1452,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     SchedulerBinding.instance.removeTimingsCallback(_onTimings);
     _bearing.dispose();
+    _craftTick?.cancel();
     _scrimGuard?.cancel();
     _compassSub?.cancel();
     _boundState?.removeListener(_syncFavorites);

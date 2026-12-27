@@ -1,6 +1,7 @@
 /// Shared UI atoms: glass surfaces, pills and small buttons.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -106,6 +107,27 @@ class RoundFab extends StatelessWidget {
   }
 }
 
+/// Tells the glass over the map when the map moves. The blur is redrawn with
+/// every map frame, so it rests until the map does.
+class MapMotion {
+  MapMotion._();
+  static final ValueNotifier<bool> moving = ValueNotifier(false);
+  static final Stopwatch _still = Stopwatch()..start();
+  static Timer? _check;
+
+  static void touch() {
+    _still.reset();
+    if (moving.value) return;
+    moving.value = true;
+    _check?.cancel();
+    _check = Timer.periodic(const Duration(milliseconds: 120), (t) {
+      if (_still.elapsedMilliseconds < 300) return;
+      t.cancel();
+      moving.value = false;
+    });
+  }
+}
+
 /// Frosted, translucent surface with a lit rim, used for every control that
 /// floats over the map.
 class LiquidGlass extends StatelessWidget {
@@ -124,11 +146,15 @@ class LiquidGlass extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
     final br = BorderRadius.circular(radius);
-    final fill = tint != null
+    List<Color> fill(bool moving) => tint != null
         ? [tint!.withValues(alpha: 0.94), tint!.withValues(alpha: 0.82)]
         : t.isDark
-            ? const [Color(0x9E2B3344), Color(0x80151A24)]
-            : const [Color(0xC7FFFFFF), Color(0x99FFFFFF)];
+            ? moving
+                ? const [Color(0xE62B3344), Color(0xE0151A24)]
+                : const [Color(0x9E2B3344), Color(0x80151A24)]
+            : moving
+                ? const [Color(0xF0FFFFFF), Color(0xE6FFFFFF)]
+                : const [Color(0xC7FFFFFF), Color(0x99FFFFFF)];
     return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: br,
@@ -142,20 +168,26 @@ class LiquidGlass extends StatelessWidget {
       ),
       child: ClipRRect(
         borderRadius: br,
-        child: BackdropFilter.grouped(
-          filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-          child: CustomPaint(
-            foregroundPainter: _GlassRim(radius, t.isDark, tint != null),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: br,
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: fill,
+        child: ValueListenableBuilder<bool>(
+          valueListenable: MapMotion.moving,
+          child: child,
+          builder: (_, moving, child) => BackdropFilter.grouped(
+            enabled: !moving,
+            filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+            child: CustomPaint(
+              foregroundPainter: _GlassRim(radius, t.isDark, tint != null),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 160),
+                decoration: BoxDecoration(
+                  borderRadius: br,
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: fill(moving),
+                  ),
                 ),
+                child: child,
               ),
-              child: child,
             ),
           ),
         ),

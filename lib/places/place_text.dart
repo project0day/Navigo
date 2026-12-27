@@ -376,9 +376,47 @@ const Map<String, List<String>> _t = {
   'overNone': ['В ближайшие пять дней отсюда ничего яркого не видно. Загляни позже.', 'Nothing bright can be seen from here in the next five days. Look again later.', 'Rien de brillant visible d’ici dans les cinq jours. Revenez plus tard.', 'Nada brillante visible desde aquí en cinco días. Vuelve más tarde.', 'In den nächsten fünf Tagen ist von hier nichts Helles zu sehen. Schau später wieder.'],
   'overRocket': ['Ракеты SpaceX взлетают в США, отсюда их взлёт не увидеть. Их даты есть на глобусе.', 'SpaceX rockets lift off in the USA, far below the horizon in Europe. Their dates are on the globe.', 'Les fusées SpaceX décollent aux États-Unis, invisibles depuis l’Europe. Leurs dates sont sur le globe.', 'Los cohetes de SpaceX despegan en EE. UU. y no se ven desde Europa. Sus fechas están en el globo.', 'SpaceX-Raketen starten in den USA und sind von Europa nicht zu sehen. Die Termine stehen auf dem Globus.'],
   'dirsTo': ['север,северо-восток,восток,юго-восток,юг,юго-запад,запад,северо-запад', 'north,north-east,east,south-east,south,south-west,west,north-west', 'le nord,le nord-est,l’est,le sud-est,le sud,le sud-ouest,l’ouest,le nord-ouest', 'el norte,el noreste,el este,el sureste,el sur,el suroeste,el oeste,el noroeste', 'Norden,Nordosten,Osten,Südosten,Süden,Südwesten,Westen,Nordwesten'],
+  'satDate': ['Орбиты на {d}', 'Orbits of {d}', 'Orbites du {d}', 'Órbitas del {d}', 'Bahnen vom {d}'],
+  'issName': ['МКС', 'ISS', 'ISS', 'EEI', 'ISS'],
+  'cssName': ['Тяньгун', 'Tiangong', 'Tiangong', 'Tiangong', 'Tiangong'],
+  'craftTag': [
+    '{n}, {v} км/ч',
+    '{n}, {v} km/h',
+    '{n}, {v} km/h',
+    '{n}, {v} km/h',
+    '{n}, {v} km/h'
+  ],
+  'craftUp': [
+    '{t}, высота {h} км',
+    '{t}, {h} km up',
+    '{t}, à {h} km',
+    '{t}, a {h} km',
+    '{t}, {h} km hoch'
+  ],
+  'plusMin': ['+{m} мин', '+{m} min', '+{m} min', '+{m} min', '+{m} Min.'],
+  'earthNoData': [
+    'Нет данных, попробуй позже',
+    'No data, try again later',
+    'Pas de données, réessayez plus tard',
+    'Sin datos, inténtalo más tarde',
+    'Keine Daten, später noch einmal'
+  ],
+  'earthLive': [
+    'Сейчас {t}',
+    'Now {t}',
+    'Maintenant {t}',
+    'Ahora {t}',
+    'Jetzt {t}'
+  ],
+  'earthAt': [
+    'Сегодня в {t}',
+    'Today at {t}',
+    "Aujourd'hui à {t}",
+    'Hoy a las {t}',
+    'Heute um {t}'
+  ],
   'earthNow': ['Сейчас', 'Now', 'Maintenant', 'Ahora', 'Jetzt'],
   'earthDate': ['Снимок за {d}', 'Picture of {d}', 'Image du {d}', 'Imagen del {d}', 'Aufnahme vom {d}'],
-  'issTag': ['МКС, {v} км/ч', 'ISS, {v} km/h', 'ISS, {v} km/h', 'EEI, {v} km/h', 'ISS, {v} km/h'],
   'moonOff': ['не мешает', 'not in the way', 'ne gêne pas', 'no molesta', 'stört nicht'],
   'moonAt': ['с {t}', 'from {t}', 'dès {t}', 'desde {t}', 'ab {t}'],
   'sunSoon': ['Солнце в глаза через {t}', 'Sun in your eyes in {t}', 'Soleil de face dans {t}', 'Sol de frente en {t}', 'Tiefe Sonne in {t}'],

@@ -76,7 +76,7 @@ Paris and Berlin, by night and by day.
   French state roads, Bordeaux, Rennes, Nantes, Strasbourg and German
   motorways. Jams colour the route; accidents and closures are announced with
   the distance to them.
-- **Sky and Earth.** Zoom out and the map becomes a live globe with day and
+- **Sky and Earth.** A live globe with day and
   night, city lights, clouds, fires, all Starlink satellites, the space station
   and coming SpaceX launches. One page tells what you can see from
   where you stand: when, which way to look and whether clouds allow it. The Moon, sunset and aurora for the week.

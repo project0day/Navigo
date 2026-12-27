@@ -9,6 +9,7 @@ class ZoomFling {
   ZoomFling({required this.onCam, required this.onTouch}) {
     _ch.setMethodCallHandler((c) async {
       if (c.method == 'log') DLog.w('zoom', '${c.arguments}');
+      if (c.method == 'pace') DLog.w('pace', '${c.arguments}');
       if (c.method == 'cam') onCam(c.arguments as List<double>);
     });
   }

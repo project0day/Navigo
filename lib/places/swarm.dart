@@ -3,6 +3,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show gzip;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -42,12 +43,15 @@ class SwarmFrame {
 }
 
 class Swarm {
-  Swarm._(this._iso, this._port, this._inbox, this.length);
+  Swarm._(this._iso, this._port, this._inbox, this.length, this.epoch);
 
   final Isolate _iso;
   final SendPort _port;
   final ReceivePort _inbox;
   final int length;
+
+  /// The day the orbits were measured.
+  final DateTime? epoch;
   final Map<int, Completer<Object?>> _open = {};
   int _next = 0;
 
@@ -56,18 +60,18 @@ class Swarm {
   static Future<Swarm?> start(Uint8List? csv, Uint8List? stations) async {
     final inbox = ReceivePort();
     final iso = await Isolate.spawn(_work, (inbox.sendPort, csv, stations));
-    final first = Completer<(SendPort, int)>();
+    final first = Completer<(SendPort, int, DateTime?)>();
     Swarm? me;
     inbox.listen((m) {
       switch (m) {
-        case (final SendPort p, final int n):
-          first.complete((p, n));
+        case (final SendPort p, final int n, final DateTime? e):
+          first.complete((p, n, e));
         case (final int id, final Object? r):
           me?._open.remove(id)?.complete(r);
       }
     });
-    final (port, n) = await first.future;
-    return me = Swarm._(iso, port, inbox, n);
+    final (port, n, e) = await first.future;
+    return me = Swarm._(iso, port, inbox, n, e);
   }
 
   Future<T?> _ask<T>(String what, List<Object?> args) {
@@ -96,11 +100,18 @@ class Swarm {
 
   static void _work((SendPort, Uint8List?, Uint8List?) a) {
     List<NamedSat> read(Uint8List? b) =>
-        b == null ? const [] : NamedSat.readAll(utf8.decode(b));
+        b == null
+            ? const []
+            : NamedSat.readAll(
+                utf8.decode(b.first == 0x1F ? gzip.decode(b) : b));
     final all = read(a.$2);
     final big = bright(read(a.$3));
     final inbox = ReceivePort();
-    a.$1.send((inbox.sendPort, all.length));
+    a.$1.send((
+      inbox.sendPort,
+      all.length,
+      all.isEmpty ? null : all[all.length ~/ 2].orbit.epoch,
+    ));
     inbox.listen((m) {
       final (int id, String what, List<Object?> v) = m as (int, String, List<Object?>);
       Object? r;
@@ -176,7 +187,11 @@ class Swarm {
       for (final s in big)
         for (final p in s.orbit.passes(from, lat, lon, hours: 120, max: 8))
           Flyby(s.name, 1, p),
-      for (final t in trains(all))
+      // Low orbits change by the day, old elements point nowhere.
+      for (final t in trains([
+        for (final s in all)
+          if (from.difference(s.orbit.epoch).inDays < 4) s,
+      ]))
         for (final p in t[t.length ~/ 2].orbit.passes(from, lat, lon, max: 2))
           Flyby('Starlink', t.length, p),
     ]..sort((a, b) => a.pass.start.compareTo(b.pass.start));

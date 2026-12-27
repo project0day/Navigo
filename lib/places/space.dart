@@ -4,11 +4,14 @@ library;
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
+import 'swarm.dart';
 import '../core/dlog.dart';
 import '../core/sky.dart';
 
@@ -17,6 +20,7 @@ class Space {
   static final Space I = Space._();
 
   static const _ua = {'User-Agent': 'nav/1.0'};
+  static const _patience = Duration(minutes: 50);
   static const _wms =
       'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS'
       '&REQUEST=GetMap&VERSION=1.1.1&SRS=EPSG:4326&BBOX=-180,-90,180,90'
@@ -41,6 +45,12 @@ class Space {
           DateTime.now().difference(await f.lastModified()) < keep) {
         return await f.readAsBytes();
       }
+      // A server that said no must not be asked again and again.
+      final no = File('${f.path}.no');
+      if (await no.exists() &&
+          DateTime.now().difference(await no.lastModified()) < _patience) {
+        return await f.exists() ? await f.readAsBytes() : null;
+      }
     } catch (_) {}
     try {
       final r = await http
@@ -51,6 +61,7 @@ class Space {
         return r.bodyBytes;
       }
       DLog.w('sky', '$name ${r.statusCode}');
+      if (f != null) await File('${f.path}.no').writeAsString('');
     } catch (e) {
       DLog.w('sky', '$name ${e.runtimeType}');
     }
@@ -78,6 +89,45 @@ class Space {
       return null;
     }
     return _station = s;
+  }
+
+  /// The stations and the ships on their own way to or from them.
+  Future<List<NamedSat>> crafts() async {
+    final (iss, b) = await (station(), stations()).wait;
+    final now = DateTime.now().toUtc();
+    final all = [
+      for (final s in b == null
+          ? const <NamedSat>[]
+          : NamedSat.readAll(utf8.decode(b)))
+        if (now.difference(s.orbit.epoch).inDays <= 6) s,
+    ];
+    final out = craftsOf(all, now);
+    if (iss != null && !out.any((s) => s.name == 'ISS')) {
+      out.insert(0, NamedSat('ISS', '1998-067', iss));
+    }
+    return out;
+  }
+
+  static final _ship = RegExp(
+      r'^(CREW DRAGON|CARGO DRAGON|DRAGON|STARLINER|SOYUZ-MS|PROGRESS-MS|CYGNUS|SHENZHOU|TIANZHOU)\b');
+
+  static List<NamedSat> craftsOf(List<NamedSat> all, DateTime now) {
+    final out = Swarm.bright(all);
+    final homes = [for (final s in out) ?s.orbit.at(now)];
+    for (final s in all) {
+      if (!_ship.hasMatch(s.name)) continue;
+      final p = s.orbit.at(now);
+      // Docked ships share the place of their station.
+      if (p == null ||
+          homes.any((h) =>
+              math.max((h.x - p.x).abs(),
+                  math.max((h.y - p.y).abs(), (h.z - p.z).abs())) <
+              150)) {
+        continue;
+      }
+      out.add(s);
+    }
+    return out;
   }
 
   static List<(DateTime, double)> readKp(String body) => [
@@ -159,7 +209,10 @@ class Space {
       await fetch(
           'starlink2.csv',
           'https://celestrak.org/NORAD/elements/gp.php?GROUP=starlink&FORMAT=csv',
-          const Duration(hours: 10));
+          const Duration(hours: 10)) ??
+      // The server serves one copy per address in two hours, and phones of one
+      // network share theirs: the list from the package fills the gap.
+      (await rootBundle.load('assets/sky/starlink.gz')).buffer.asUint8List();
 
   Future<Uint8List?> stations() => fetch(
       'stations.csv',
