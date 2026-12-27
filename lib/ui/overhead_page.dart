@@ -9,12 +9,13 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/dlog.dart';
 import '../core/sky.dart';
+import '../core/strings.dart';
 import '../places/place_text.dart';
 import '../places/space.dart';
 import '../places/swarm.dart';
 import 'sky_parts.dart';
 
-/// The sky above the user right now and the passes worth looking up for.
+/// The next thing to see in the sky with the naked eye: when and where.
 class OverheadPage extends StatefulWidget {
   const OverheadPage({super.key, required this.lat, required this.lon});
   final double lat, lon;
@@ -24,15 +25,12 @@ class OverheadPage extends StatefulWidget {
 }
 
 class _OverheadPageState extends State<OverheadPage> {
-  Swarm? _swarm;
   Timer? _tick;
   StreamSubscription<CompassEvent>? _compass;
-  final _heading = ValueNotifier<double>(0);
-  final _above = ValueNotifier<List<Overhead>>(const []);
-  final _count = ValueNotifier<int?>(null);
-  List<Flyby>? _next;
+  final _heading = ValueNotifier<double?>(null);
+  final List<Flyby> _all = [];
   Map<DateTime, int> _clouds = const {};
-  bool _busy = false, _failed = false;
+  bool _busy = true, _known = false;
 
   @override
   void initState() {
@@ -40,10 +38,18 @@ class _OverheadPageState extends State<OverheadPage> {
     _compass = FlutterCompass.events?.listen((e) {
       final h = e.heading;
       if (h == null || h.isNaN) return;
+      final was = _heading.value;
+      if (was == null) {
+        _heading.value = h;
+        return;
+      }
       // The sensor trembles by a degree or two.
-      final d = turnDeg(0, h - _heading.value);
-      if (d.abs() > 0.8) _heading.value = turnDeg(0, _heading.value + d * 0.25);
+      final d = turnDeg(0, h - was);
+      if (d.abs() > 0.8) _heading.value = turnDeg(0, was + d * 0.25);
     }, onError: (_) {});
+    _tick = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted) setState(() {});
+    });
     _load();
   }
 
@@ -51,52 +57,91 @@ class _OverheadPageState extends State<OverheadPage> {
     unawaited(Space.I.clouds(widget.lat, widget.lon).then((c) {
       if (mounted) setState(() => _clouds = c);
     }));
-    final (a, b) = await (Space.I.starlink(), Space.I.stations()).wait;
+    // The stations come at once, the long Starlink list follows.
+    await _add(null, await Space.I.stations());
     if (!mounted) return;
-    if (a == null && b == null) return setState(() => _failed = true);
-    final s = await Swarm.start(a, b);
-    if (!mounted) return s?.close();
-    _swarm = s;
-    await _look();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) => _look());
-    final n = await s?.flybys(DateTime.now(), widget.lat, widget.lon);
-    if (!mounted) return;
-    DLog.w('sky', 'overhead ${s?.length} passes ${n?.length}');
-    setState(() => _next = n ?? const []);
+    await _add(await Space.I.starlink(), null);
+    if (mounted) setState(() => _busy = false);
   }
 
-  Future<void> _look() async {
-    if (_busy || !mounted) return;
-    _busy = true;
-    final got = await _swarm?.above(DateTime.now(), widget.lat, widget.lon);
-    _busy = false;
+  Future<void> _add(Uint8List? many, Uint8List? stations) async {
+    if (!mounted || many == null && stations == null) return;
+    final s = await Swarm.start(many, stations);
+    final got = mounted
+        ? await s?.flybys(DateTime.now(), widget.lat, widget.lon)
+        : null;
+    s?.close();
     if (!mounted || got == null) return;
-    _above.value = got;
-    _count.value = got.where((o) => o.index >= 0).length;
+    DLog.w('sky', 'flybys ${got.length}');
+    setState(() {
+      _known = true;
+      _all
+        ..addAll(got)
+        ..sort((a, b) => a.pass.start.compareTo(b.pass.start));
+    });
   }
 
   @override
   void dispose() {
     _tick?.cancel();
     _compass?.cancel();
-    _swarm?.close();
     _heading.dispose();
-    _above.dispose();
-    _count.dispose();
     super.dispose();
   }
 
-  String _dir(double az) => pt('dirs').split(',')[((az + 22.5) ~/ 45) % 8];
+  String _to(double az) => pt('dirsTo').split(',')[((az + 22.5) ~/ 45) % 8];
 
-  int? _cover(DateTime t) {
-    final u = t.toUtc();
+  int? _cover(Flyby f) {
+    final u = f.pass.peak.toUtc();
     return _clouds[DateTime.utc(u.year, u.month, u.day, u.hour)];
   }
 
+  String _name(Flyby f) => pt(f.count > 1
+      ? 'overTrain'
+      : f.name == 'ISS'
+          ? 'overIss'
+          : 'overCss');
+
+  static String _day(DateTime t) {
+    final l = t.toLocal(), n = DateTime.now();
+    final d = DateTime.utc(l.year, l.month, l.day)
+        .difference(DateTime.utc(n.year, n.month, n.day))
+        .inDays;
+    return switch (d) {
+      0 => pt('overToday'),
+      1 => pt('overTomorrow'),
+      _ => dayMonth(t),
+    };
+  }
+
+  static String _wait(Duration d) {
+    final h = d.inHours, m = d.inMinutes % 60;
+    if (h >= 24) {
+      return '${h ~/ 24} ${pt('dayShort')} ${h % 24} ${S.of('h')}';
+    }
+    return h > 0
+        ? '$h ${S.of('h')} $m ${S.of('min')}'
+        : '${math.max(1, m)} ${S.of('min')}';
+  }
+
+  (String, IconData, Color)? _verdict(int? cover) => cover == null
+      ? null
+      : cover < 35
+          ? (pt('overClear'), Symbols.check_circle_rounded, const Color(0xFF6FE0B0))
+          : cover < 70
+              ? (pt('overPart'), Symbols.partly_cloudy_night_rounded, Night.warm)
+              : (pt('overShut'), Symbols.cloud_rounded, Night.muted);
+
   @override
   Widget build(BuildContext context) {
-    final w = MediaQuery.sizeOf(context).width;
-    final side = math.min(w - 40, 420.0);
+    final now = DateTime.now();
+    final next = [
+      for (final f in _all)
+        if (f.pass.end.isAfter(now)) f,
+    ];
+    // The first one the clouds let through.
+    final best = next.where((f) => (_cover(f) ?? 0) < 70).firstOrNull ??
+        next.firstOrNull;
     const muted = TextStyle(fontSize: 13.5, height: 1.4, color: Night.muted);
     return NightPage(
       child: Stack(
@@ -106,7 +151,7 @@ class _OverheadPageState extends State<OverheadPage> {
             bottom: false,
             child: ListView(
               padding: EdgeInsets.fromLTRB(
-                  20, 10, 20, 24 + MediaQuery.paddingOf(context).bottom),
+                  16, 10, 16, 24 + MediaQuery.paddingOf(context).bottom),
               children: [
                 Row(
                   children: [
@@ -124,65 +169,175 @@ class _OverheadPageState extends State<OverheadPage> {
                               color: Night.text,
                             ),
                           ),
-                          ValueListenableBuilder(
-                            valueListenable: _count,
-                            builder: (_, n, _) => Text(
-                              _failed
-                                  ? pt('issNoData')
-                                  : n == null
-                                      ? '…'
-                                      : pt('overCount', {'n': '$n'}),
-                              style: muted,
-                            ),
-                          ),
+                          Text(pt('overSub'), style: muted),
                         ],
                       ),
                     ),
                   ],
                 ),
                 const SizedBox(height: 18),
-                Center(
-                  child: RepaintBoundary(
-                    child: CustomPaint(
-                      size: Size.square(side),
-                      painter: _DomePainter(
-                          _above, _heading, widget.lat, widget.lon),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Text(pt('overHelp'), style: muted),
-                const SizedBox(height: 22),
-                Text(
-                  pt('overNext'),
-                  style: const TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w800,
-                    color: Night.text,
-                  ),
-                ),
-                const SizedBox(height: 4),
-                if (_next == null && !_failed)
+                if (best != null)
+                  _hero(best, now)
+                else if (_busy)
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 18),
+                    padding: EdgeInsets.symmetric(vertical: 90),
                     child: Center(
-                      child: SizedBox.square(
-                        dimension: 22,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2.4, color: Night.warm),
-                      ),
-                    ),
-                  )
-                else if (_next?.isEmpty ?? true)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 12),
-                    child: Text(pt(_failed ? 'issNoData' : 'overNone'),
-                        style: muted),
+                        child: CircularProgressIndicator(color: Night.warm)),
                   )
                 else
-                  for (final f in _next!) _row(f),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(8, 50, 8, 50),
+                    child: Text(
+                      pt(_known ? 'overNone' : 'issNoData'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 17, height: 1.4, color: Night.text),
+                    ),
+                  ),
+                if (next.length > 1) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 24, 4, 4),
+                    child: Text(
+                      pt('overMore'),
+                      style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: Night.text,
+                      ),
+                    ),
+                  ),
+                  for (final f in next.where((f) => f != best).take(6)) _row(f),
+                ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 20, 4, 0),
+                  child: Text(pt('overRocket'), style: muted),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _hero(Flyby f, DateTime now) {
+    final p = f.pass;
+    final live = p.start.isBefore(now);
+    final a = _to(p.from.az), b = _to(p.to.az);
+    final high = p.top.alt < 32 ? 'overLow' : p.top.alt < 62 ? 'overMid' : 'overHigh';
+    final mins = (p.end.difference(p.start).inSeconds / 60).round();
+    final sky = _verdict(_cover(f));
+    const line = TextStyle(fontSize: 15.5, height: 1.4, color: Night.text);
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+          color: Night.card, borderRadius: BorderRadius.circular(28)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  _name(f),
+                  style: const TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                    color: Night.warm,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  live ? pt('overLive') : '${_day(p.start)}, ${hm(p.start)}',
+                  style: const TextStyle(
+                    fontSize: 30,
+                    height: 1.2,
+                    letterSpacing: -0.5,
+                    fontWeight: FontWeight.w800,
+                    color: Night.text,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+                if (!live)
+                  Text(
+                    pt('overIn', {'t': _wait(p.start.difference(now))}),
+                    style: const TextStyle(fontSize: 15, color: Night.muted),
+                  ),
+              ],
+            ),
+          ),
+          _WayPicture(pass: p, train: f.count > 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    ValueListenableBuilder(
+                      valueListenable: _heading,
+                      builder: (_, h, _) => h == null
+                          ? const SizedBox.shrink()
+                          : Padding(
+                              padding: const EdgeInsets.only(right: 14),
+                              child: Tooltip(
+                                message: pt('overThere'),
+                                child: Container(
+                                  width: 52,
+                                  height: 52,
+                                  decoration: const BoxDecoration(
+                                      color: Night.cardOn,
+                                      shape: BoxShape.circle),
+                                  child: Transform.rotate(
+                                    angle: (p.from.az - h) * math.pi / 180,
+                                    child: const Icon(
+                                        Symbols.navigation_rounded,
+                                        fill: 1,
+                                        size: 28,
+                                        color: Night.warm),
+                                  ),
+                                ),
+                              ),
+                            ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        a == b
+                            ? pt('overSame', {'a': a})
+                            : pt('overLook', {'a': a, 'b': b}),
+                        style: const TextStyle(
+                          fontSize: 17,
+                          height: 1.3,
+                          fontWeight: FontWeight.w700,
+                          color: Night.text,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 12),
-                Text(pt('overOnly'), style: muted),
+                Text('${pt(high)}, ${pt('overLasts', {'m': '${math.max(1, mins)}'})}.',
+                    style: line),
+                Text(pt(f.count > 1 ? 'overLikeTrain' : 'overLike'),
+                    style: line),
+                if (sky case (final text, final icon, final tint)) ...[
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Icon(icon, size: 22, color: tint, fill: 1),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          text,
+                          style: line.copyWith(
+                              color: tint, fontWeight: FontWeight.w700),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
@@ -192,29 +347,19 @@ class _OverheadPageState extends State<OverheadPage> {
   }
 
   Widget _row(Flyby f) {
-    final p = f.pass;
-    final cover = _cover(p.peak);
-    final today = p.start.toLocal().day == DateTime.now().day;
+    final sky = _verdict(_cover(f));
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 13),
+      padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 4),
       decoration: const BoxDecoration(
           border: Border(bottom: BorderSide(color: Night.line))),
       child: Row(
         children: [
-          Icon(
-            f.count > 1
-                ? Symbols.more_horiz_rounded
-                : Symbols.satellite_alt_rounded,
-            size: 24,
-            color: f.count > 1 ? Night.cool : Night.warm,
-          ),
-          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  f.count > 1 ? pt('overTrain', {'n': '${f.count}'}) : f.name,
+                  _name(f),
                   style: const TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w700,
@@ -223,36 +368,22 @@ class _OverheadPageState extends State<OverheadPage> {
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  [
-                    pt('overWay', {
-                      'a': _dir(p.from.az),
-                      'b': _dir(p.to.az),
-                      'h': '${p.top.alt.round()}',
-                    }),
-                    if (cover != null) pt('overCloud', {'p': '$cover'}),
-                  ].join(', '),
-                  style: const TextStyle(fontSize: 13.5, color: Night.muted),
+                  sky?.$1 ?? pt('overSame', {'a': _to(f.pass.from.az)}),
+                  style: TextStyle(
+                      fontSize: 13.5, color: sky?.$3 ?? Night.muted),
                 ),
               ],
             ),
           ),
           const SizedBox(width: 10),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              Text(
-                hm(p.start),
-                style: const TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  color: Night.text,
-                  fontFeatures: [FontFeature.tabularFigures()],
-                ),
-              ),
-              if (!today)
-                Text(dayMonth(p.start),
-                    style: const TextStyle(fontSize: 12, color: Night.muted)),
-            ],
+          Text(
+            '${_day(f.pass.start)}, ${hm(f.pass.start)}',
+            style: const TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w800,
+              color: Night.text,
+              fontFeatures: [FontFeature.tabularFigures()],
+            ),
           ),
         ],
       ),
@@ -260,102 +391,152 @@ class _OverheadPageState extends State<OverheadPage> {
   }
 }
 
-class _DomePainter extends CustomPainter {
-  _DomePainter(this.above, this.heading, this.lat, this.lon)
-      : super(repaint: Listenable.merge([above, heading]));
-  final ValueNotifier<List<Overhead>> above;
-  final ValueNotifier<double> heading;
-  final double lat, lon;
+/// The way over the roofs as the eye sees it, facing its highest point.
+class _WayPicture extends StatefulWidget {
+  const _WayPicture({required this.pass, required this.train});
+  final SatPass pass;
+  final bool train;
+
+  @override
+  State<_WayPicture> createState() => _WayPictureState();
+}
+
+class _WayPictureState extends State<_WayPicture>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _run;
+
+  @override
+  void initState() {
+    super.initState();
+    _run = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 5200))
+      ..repeat();
+  }
+
+  @override
+  void dispose() {
+    _run.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+        child: SizedBox(
+          height: 190,
+          child: CustomPaint(
+            painter: _WayPainter(widget.pass, widget.train, _run,
+                DefaultTextStyle.of(context).style.fontFamily),
+          ),
+        ),
+      );
+}
+
+class _WayPainter extends CustomPainter {
+  _WayPainter(this.pass, this.train, this.run, this.font) : super(repaint: run);
+  final SatPass pass;
+  final bool train;
+  final Animation<double> run;
+  final String? font;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final c = size.center(Offset.zero), r = size.width / 2 - 16;
-    Offset spot(SkyPoint p) {
-      final a = (p.az - heading.value) * math.pi / 180;
-      final d = (1 - p.alt.clamp(0, 90) / 90) * r;
-      return c + Offset(math.sin(a), -math.cos(a)) * d;
-    }
-
-    final now = DateTime.now();
-    final sun = sunPoint(now, lat, lon);
-    final day = ((sun.alt + 8) / 14).clamp(0.0, 1.0);
-    canvas.drawCircle(
-      c,
-      r,
+    final w = size.width, h = size.height, floor = h - 40;
+    canvas.drawRect(
+      Offset.zero & size,
       Paint()
-        ..shader = ui.Gradient.radial(c, r, [
-          Color.lerp(const Color(0xFF0C1428), const Color(0xFF1E4C86), day)!,
-          Color.lerp(const Color(0xFF16233F), const Color(0xFF4F86BE), day)!,
-        ]),
+        ..shader = ui.Gradient.linear(Offset.zero, Offset(0, h),
+            const [Color(0xFF0A1330), Color(0xFF27457E)]),
     );
-    final ring = Paint()
-      ..style = PaintingStyle.stroke
-      ..color = Colors.white.withValues(alpha: 0.12);
-    for (final k in const [1 / 3, 2 / 3]) {
-      canvas.drawCircle(c, r * k, ring);
-    }
-    canvas.drawCircle(
-        c, r, ring..color = Colors.white.withValues(alpha: 0.3));
-
-    final dim = <double>[], lit = <double>[];
-    for (final o in above.value) {
-      if (o.index < 0) continue;
-      final p = spot(o.at);
-      (o.lit ? lit : dim)
-        ..add(p.dx)
-        ..add(p.dy);
-    }
-    void dots(List<double> l, double w, double alpha) => canvas.drawRawPoints(
-          ui.PointMode.points,
-          Float32List.fromList(l),
-          Paint()
-            ..strokeWidth = w
-            ..strokeCap = StrokeCap.round
-            ..color = Colors.white.withValues(alpha: alpha),
-        );
-    dots(dim, 2.2, 0.3);
-    dots(lit, 2.8, 0.85);
-
-    if (sun.alt > 0) {
-      canvas.drawCircle(spot(sun), 9, Paint()..color = Night.warm);
-    }
-    final moon = moonPoint(now, lat, lon);
-    if (moon.alt > 0) {
+    final r = math.Random(3), star = Paint();
+    for (var i = 0; i < 46; i++) {
+      star.color = Colors.white.withValues(alpha: 0.15 + r.nextDouble() * 0.4);
       canvas.drawCircle(
-          spot(moon), 7.5, Paint()..color = const Color(0xFFDDE3EE));
+          Offset(r.nextDouble() * w, r.nextDouble() * floor), 0.9, star);
     }
-    for (final o in above.value) {
-      if (o.index >= 0) continue;
-      final p = spot(o.at);
-      canvas.drawCircle(
-          p, 12, Paint()..color = Night.warm.withValues(alpha: 0.28));
-      canvas.drawCircle(p, 5.5, Paint()..color = Night.warm);
-      _text(canvas, o.index == -1 ? 'ISS' : 'Tiangong', p - const Offset(0, 22),
-          Night.text, 12.5);
+
+    final away = turnDeg(0, pass.to.az - pass.top.az);
+    final came = turnDeg(0, pass.from.az - pass.top.az);
+    // Left to right or back, spread out enough to be read.
+    final right = away - came >= 0 ? 1.0 : -1.0;
+    double y(SkyPoint p) => floor - 14 - p.alt / 90 * (floor - 44);
+    final a = Offset(w / 2 - right * w * 0.36, y(pass.from));
+    final b = Offset(w / 2 + right * w * 0.36, y(pass.to));
+    final whole = pass.end.difference(pass.start).inSeconds;
+    final part = whole <= 0
+        ? 0.5
+        : (pass.peak.difference(pass.start).inSeconds / whole).clamp(0.0, 1.0);
+    final top = Offset(a.dx + (b.dx - a.dx) * part, y(pass.top));
+    // Runs through the highest point, wherever in the pass that is.
+    Offset at(double t) {
+      double eased(double k) => math.sin(k * math.pi / 2);
+      final v = t <= part
+          ? a.dy + (top.dy - a.dy) * (part == 0 ? 1 : eased(t / part))
+          : b.dy + (top.dy - b.dy) * eased((1 - t) / (1 - part));
+      return Offset(a.dx + (b.dx - a.dx) * t, v);
+    }
+
+    final dot = Paint()..color = Night.warm.withValues(alpha: 0.6);
+    for (var i = 0; i <= 44; i++) {
+      canvas.drawCircle(at(i / 44), 1.4, dot);
+    }
+
+    final roofs = Path()..moveTo(0, h);
+    const heights = [12, 20, 9, 26, 15, 8, 22, 13, 28, 11, 18, 9, 24, 14];
+    final step = w / heights.length;
+    for (final (i, v) in heights.indexed) {
+      roofs
+        ..lineTo(i * step, floor + 14 - v * 0.55)
+        ..lineTo((i + 0.5) * step, floor + 8 - v)
+        ..lineTo((i + 1) * step, floor + 14 - v * 0.55);
+    }
+    roofs
+      ..lineTo(w, h)
+      ..close();
+    canvas.drawPath(roofs, Paint()..color = const Color(0xFF060A15));
+
+    final k = (run.value * 1.15).clamp(0.0, 1.0);
+    for (var i = 0; i < (train ? 9 : 1); i++) {
+      final t = k - i * 0.022;
+      if (t < 0) break;
+      final p = at(t);
+      if (!train) {
+        canvas.drawCircle(
+            p, 11, Paint()..color = Colors.white.withValues(alpha: 0.22));
+      }
+      canvas.drawCircle(p, train ? 2.6 : 5, Paint()..color = Colors.white);
     }
 
     final names = pt('dirs').split(',');
-    for (var i = 0; i < 4; i++) {
-      final a = (i * 90 - heading.value) * math.pi / 180;
-      final p = c + Offset(math.sin(a), -math.cos(a)) * r;
-      canvas.drawCircle(p, 14, Paint()..color = Night.card);
-      _text(canvas, names[i * 2], p, i == 0 ? Night.warm : Night.text, 14);
+    String dir(double az) => names[((az + 22.5) ~/ 45) % 8];
+    _text(canvas, '${hm(pass.start)}  ${dir(pass.from.az)}',
+        Offset(a.dx, h - 15), w);
+    _text(canvas, '${hm(pass.end)}  ${dir(pass.to.az)}',
+        Offset(b.dx, h - 15), w);
+    if (part > 0.25 && part < 0.75) {
+      _text(canvas, hm(pass.peak), top - const Offset(0, 17), w);
     }
   }
 
-  void _text(Canvas canvas, String s, Offset at, Color color, double size) {
+  void _text(Canvas canvas, String s, Offset at, double w) {
     final t = TextPainter(
       textDirection: TextDirection.ltr,
       text: TextSpan(
         text: s,
         style: TextStyle(
-            fontSize: size, fontWeight: FontWeight.w800, color: color),
+          fontFamily: font,
+          fontSize: 14,
+          fontWeight: FontWeight.w800,
+          color: Night.text,
+        ),
       ),
     )..layout();
-    t.paint(canvas, at - Offset(t.width / 2, t.height / 2));
+    t.paint(
+        canvas,
+        Offset((at.dx - t.width / 2).clamp(8.0, w - t.width - 8),
+            at.dy - t.height / 2));
     t.dispose();
   }
 
   @override
-  bool shouldRepaint(_DomePainter o) => o.above != above;
+  bool shouldRepaint(_WayPainter o) => o.pass != pass;
 }

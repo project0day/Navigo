@@ -11,16 +11,6 @@ import '../core/sky.dart';
 
 const _rad = math.pi / 180;
 
-/// A satellite above the horizon.
-class Overhead {
-  const Overhead(this.index, this.at, this.lit);
-
-  /// Below zero for the stations.
-  final int index;
-  final SkyPoint at;
-  final bool lit;
-}
-
 /// A pass worth going outside for.
 class Flyby {
   const Flyby(this.name, this.count, this.pass);
@@ -92,9 +82,6 @@ class Swarm {
   Future<SatTrack?> track(int index, DateTime at) =>
       _ask('track', [index, at.toUtc()]);
 
-  Future<List<Overhead>?> above(DateTime at, double lat, double lon) =>
-      _ask('above', [at.toUtc(), lat, lon]);
-
   Future<List<Flyby>?> flybys(DateTime from, double lat, double lon) =>
       _ask('flybys', [from.toUtc(), lat, lon]);
 
@@ -120,13 +107,7 @@ class Swarm {
       try {
         r = switch (what) {
           'frame' => frameOf(all, v[0]! as DateTime),
-          'track' => trackOf(
-              (v[0]! as int) < 0
-                  ? big[-(v[0]! as int) - 1]
-                  : all[v[0]! as int],
-              v[1]! as DateTime),
-          'above' =>
-            aboveOf(all, big, v[0]! as DateTime, v[1]! as double, v[2]! as double),
+          'track' => trackOf(all[v[0]! as int], v[1]! as DateTime),
           'flybys' =>
             flybysOf(all, big, v[0]! as DateTime, v[1]! as double, v[2]! as double),
           _ => null,
@@ -175,26 +156,6 @@ class Swarm {
     return SatTrack(s.name, here.height, p, half);
   }
 
-  static List<Overhead> aboveOf(List<NamedSat> all, List<NamedSat> big,
-      DateTime at, double lat, double lon) {
-    final sun = sunAt(at);
-    final out = <Overhead>[];
-    void add(int index, NamedSat s) {
-      final p = s.orbit.at(at);
-      if (p == null) return;
-      final k = Satellite.look(p, at, lat, lon);
-      if (k.alt > 0) out.add(Overhead(index, k, Satellite.sunlit(p, sun)));
-    }
-
-    for (final (i, s) in all.indexed) {
-      add(i, s);
-    }
-    for (final (i, s) in big.indexed) {
-      add(-i - 1, s);
-    }
-    return out;
-  }
-
   /// Fresh launches still fly low and in a row, the famous string of lights.
   static List<List<NamedSat>> trains(List<NamedSat> all) {
     final by = <String, List<NamedSat>>{};
@@ -213,7 +174,8 @@ class Swarm {
       DateTime from, double lat, double lon) {
     final out = [
       for (final s in big)
-        for (final p in s.orbit.passes(from, lat, lon)) Flyby(s.name, 1, p),
+        for (final p in s.orbit.passes(from, lat, lon, hours: 120, max: 8))
+          Flyby(s.name, 1, p),
       for (final t in trains(all))
         for (final p in t[t.length ~/ 2].orbit.passes(from, lat, lon, max: 2))
           Flyby('Starlink', t.length, p),
