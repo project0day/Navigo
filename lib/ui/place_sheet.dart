@@ -15,6 +15,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/strings.dart';
+import '../places/live_places.dart';
+import '../places/photo_credits.dart';
 import '../places/address.dart';
 import '../places/opening_hours.dart';
 import '../places/photo_cache.dart';
@@ -400,6 +402,11 @@ class _PlaceSheetState extends State<PlaceSheet> {
         if (mounted && s != null) setState(() => _fuel = s);
       });
     }
+    if (st.onlineInfoOn && _kindKey == 'charging') {
+      LivePlaces.plugs(widget.place.lat, widget.place.lon).then((l) {
+        if (mounted && l.isNotEmpty) setState(() => _plugs = l);
+      });
+    }
     if (st.onlineInfoOn && _reviewed) {
       OpinionService()
           .of(widget.place.lat, widget.place.lon, widget.place.name, _kindKey)
@@ -528,6 +535,8 @@ class _PlaceSheetState extends State<PlaceSheet> {
 
   OpeningHours? _hours;
   FuelStation? _fuel;
+  List<Plugs> _plugs = const [];
+  ({String? site, String? phone})? _contact;
   Opinions? _opinions;
 
   static const _tables = {
@@ -545,8 +554,16 @@ class _PlaceSheetState extends State<PlaceSheet> {
           }.contains(_kindKey));
 
   Future<void> _askSite(PlaceDetails d) async {
-    final site = d.website;
-    if (site == null || !_reviewed) return;
+    if (!_reviewed) return;
+    var site = d.website;
+    if (site == null || d.phone == null) {
+      final p = widget.place;
+      final c = await LivePlaces.contact(p.name, p.lat, p.lon);
+      if (!mounted) return;
+      if (c != null) setState(() => _contact = c);
+      site ??= c?.site;
+    }
+    if (site == null) return;
     final got = await SitePicture().of(site);
     if (mounted) _queuePhotos(got, rank: 1);
   }
@@ -792,8 +809,8 @@ class _PlaceSheetState extends State<PlaceSheet> {
                 : Symbols.location_on_rounded));
 
     final hours = _hours;
-    final phone = det?.phone?.split(';').first.trim();
-    final site = det?.website;
+    final phone = (det?.phone ?? _contact?.phone)?.split(';').first.trim();
+    final site = det?.website ?? _contact?.site;
     final menu = tags['website:menu'] ?? tags['menu:url'] ?? tags['contact:menu'];
     final email = tags['email'] ?? tags['contact:email'];
     final insta = tags['contact:instagram'] ?? tags['instagram'];
@@ -1105,6 +1122,16 @@ class _PlaceSheetState extends State<PlaceSheet> {
                     child: _Group(
                       title: pt('fuelPrices'),
                       child: FuelCard(station: _fuel!, mine: state.fuel),
+                    ),
+                  ),
+                ),
+              if (_plugs.isNotEmpty)
+                _Reveal(
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 14),
+                    child: _Group(
+                      title: pt('plugsNow'),
+                      child: PlugsCard(plugs: _plugs),
                     ),
                   ),
                 ),
@@ -1758,7 +1785,38 @@ class _PhotoViewerState extends State<_PhotoViewer> {
 
   void _turned(int i) {
     setState(() => _i = i);
+    unawaited(_credit());
     if (i >= _all.length - 3) widget.onNearEnd();
+  }
+
+  Future<void> _credit() async {
+    final near = _all.skip(math.max(0, _i - 5)).take(30);
+    if (await PhotoCredits.I.ask(near) && mounted) setState(() {});
+  }
+
+  Widget _signature(BuildContext context) {
+    final c = PhotoCredits.I.of(_all[_i]);
+    if (c.line.isEmpty) return const SizedBox.shrink();
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: c.page.isEmpty
+          ? null
+          : () => launchUrl(Uri.parse(c.page),
+              mode: LaunchMode.externalApplication),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.5),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Text(
+          c.line,
+          textAlign: TextAlign.center,
+          style: const TextStyle(
+              color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
+        ),
+      ),
+    );
   }
 
   @override
@@ -1769,6 +1827,7 @@ class _PhotoViewerState extends State<_PhotoViewer> {
     _i = _all.indexOf(widget.start).clamp(0, _all.length);
     if (_i >= _all.length - 3) widget.onNearEnd();
     _pc = PageController(initialPage: _i);
+    unawaited(_credit());
   }
 
   @override
@@ -1813,6 +1872,13 @@ class _PhotoViewerState extends State<_PhotoViewer> {
               ),
             ),
           ),
+          if (_all.isNotEmpty)
+            Positioned(
+              left: 24,
+              right: 24,
+              bottom: MediaQuery.paddingOf(context).bottom + 14,
+              child: Center(child: _signature(context)),
+            ),
           if (_all.length > 1)
             Positioned(
               right: 16,

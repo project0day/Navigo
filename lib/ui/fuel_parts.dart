@@ -6,6 +6,7 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/app_state.dart';
 import '../places/fuel.dart';
+import '../places/live_places.dart';
 import '../places/opening_hours.dart';
 import '../places/place_text.dart';
 import 'widgets.dart';
@@ -67,8 +68,12 @@ class FuelBar extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
         children: [
-          chip(pt('cheapest'), cheap, () => onCheap(!cheap),
-              icon: Symbols.arrow_downward_rounded),
+          chip(
+            pt('cheapest'),
+            cheap,
+            () => onCheap(!cheap),
+            icon: Symbols.arrow_downward_rounded,
+          ),
           Container(
             width: 1,
             margin: const EdgeInsets.fromLTRB(3, 6, 10, 6),
@@ -90,9 +95,11 @@ class FuelCard extends StatelessWidget {
 
   static String _when(DateTime at) {
     final now = DateTime.now();
-    final days = DateTime.utc(now.year, now.month, now.day)
-        .difference(DateTime.utc(at.year, at.month, at.day))
-        .inDays;
+    final days = DateTime.utc(
+      now.year,
+      now.month,
+      now.day,
+    ).difference(DateTime.utc(at.year, at.month, at.day)).inDays;
     String two(int n) => n.toString().padLeft(2, '0');
     return switch (days) {
       <= 0 => '${pt('today')}, ${OpeningHours.clock(at)}',
@@ -146,8 +153,8 @@ class FuelCard extends StatelessWidget {
                     color: station.missing.contains(k)
                         ? t.textMuted
                         : k == mine
-                            ? t.primary
-                            : t.onBackground,
+                        ? t.primary
+                        : t.onBackground,
                     fontFeatures: const [FontFeature.tabularFigures()],
                   ),
                 ),
@@ -162,8 +169,55 @@ class FuelCard extends StatelessWidget {
                 Icon(Symbols.credit_card_rounded, size: 16, color: t.textMuted),
                 const SizedBox(width: 7),
                 Expanded(
-                  child: Text(pt('pumpAllDay'),
-                      style: TextStyle(fontSize: 13, color: t.textMuted)),
+                  child: Text(
+                    pt('pumpAllDay'),
+                    style: TextStyle(fontSize: 13, color: t.textMuted),
+                  ),
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// Free plugs of a charging station right now.
+class PlugsCard extends StatelessWidget {
+  const PlugsCard({super.key, required this.plugs});
+  final List<Plugs> plugs;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = luxThemeOf(context);
+    return Column(
+      children: [
+        for (final p in plugs)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            child: Row(
+              children: [
+                Icon(Symbols.ev_station_rounded, size: 22, color: t.primary),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    [
+                      if (p.name.isNotEmpty) p.name,
+                      if (p.kw > 0) pt('power', {'n': '${p.kw.round()}'}),
+                    ].join(', '),
+                    style: TextStyle(fontSize: 14.5, color: t.onBackground),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  pt('plugsFree', {'n': '${p.free}', 'm': '${p.total}'}),
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: p.free > 0
+                        ? t.onBackground
+                        : const Color(0xFFD93A32),
+                  ),
                 ),
               ],
             ),

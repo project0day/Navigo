@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 import '../places/traffic.dart';
 import '../map/map_extras.dart';
 import '../core/app_state.dart';
+import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../places/place_text.dart';
 import '../route/route_service.dart' show RouteKind;
@@ -240,12 +241,16 @@ class RoutePreviewCard extends StatelessWidget {
     required this.onEdit,
     required this.onSteps,
     this.onParking,
+    this.onWhenGo,
   });
 
   final VoidCallback onEdit, onSteps;
 
   /// Lists car parks around the destination.
   final VoidCallback? onParking;
+
+  /// Compares the hours to leave at.
+  final VoidCallback? onWhenGo;
 
   final AppState state;
   final VoidCallback onStart;
@@ -343,36 +348,23 @@ class RoutePreviewCard extends StatelessWidget {
             _AvoidRow(state: state, onChanged: () => onModeChanged(state.mode)),
             if (onParking != null) ...[
               const SizedBox(height: 8),
-              Material(
-                color: t.surfaceAlt,
-                borderRadius: BorderRadius.circular(12),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                  onTap: onParking,
-                  child: Padding(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                    child: Row(
-                      children: [
-                        Icon(Symbols.local_parking_rounded,
-                            size: 19, color: t.primary),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text(
-                            pt('parkNear'),
-                            style: TextStyle(
-                              fontSize: 13.5,
-                              fontWeight: FontWeight.w600,
-                              color: t.onBackground,
-                            ),
-                          ),
-                        ),
-                        Icon(Symbols.chevron_right_rounded,
-                            size: 20, color: t.textMuted),
-                      ],
+              Row(
+                children: [
+                  if (onWhenGo != null) ...[
+                    Expanded(
+                      child: _tile(t, Symbols.schedule_rounded, pt('whenGo'),
+                          onWhenGo!),
                     ),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: _tile(
+                        t,
+                        Symbols.local_parking_rounded,
+                        pt(onWhenGo == null ? 'parkNear' : 'parkShort'),
+                        onParking!),
                   ),
-                ),
+                ],
               ),
             ],
           ],
@@ -442,6 +434,38 @@ class RoutePreviewCard extends StatelessWidget {
       ),
     );
   }
+
+  static Widget _tile(
+          LuxTheme t, IconData icon, String label, VoidCallback onTap) =>
+      Material(
+        color: t.surfaceAlt,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            child: Row(
+              children: [
+                Icon(icon, size: 19, color: t.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: t.onBackground,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
 
   static Widget _more(IconData icon, String text, VoidCallback onTap) =>
       TextButton.icon(

@@ -20,6 +20,7 @@ void main() {
       node(3, 0.002, {'highway': 'crossing', 'crossing': 'unmarked'}),
       node(4, 0.003, {'highway': 'crossing'}),
       node(9, 0.009, {'highway': 'crossing'}),
+      node(7, 0.0, {'highway': 'stop'}),
       {
         'type': 'way',
         'id': 5,
@@ -38,6 +39,7 @@ void main() {
     expect(zebras.first.road, 'secondary');
     expect(lights, hasLength(1));
     expect(lights.single.lat.abs(), greaterThan(0));
+    expect(bits.where((b) => b.kind == BitKind.stop), hasLength(1));
     final again = StreetBit.read(lights.single.toJson());
     expect(again.lon, closeTo(lights.single.lon, 1e-6));
   });

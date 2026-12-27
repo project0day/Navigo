@@ -159,6 +159,10 @@ before downloading regions.
 Speed limits, cameras and opening hours come from open data and can be
 incomplete. The signs on the road always come first.
 
+## Privacy
+
+No accounts, no ads, no trackers. What is sent and to whom: [PRIVACY.md](PRIVACY.md).
+
 ## Support
 
 Navigo is free and has no ads. If you like it, you can buy me a coffee:

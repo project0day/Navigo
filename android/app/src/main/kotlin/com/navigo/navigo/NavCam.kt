@@ -1,11 +1,15 @@
 package com.navigo.navigo
 
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Resources
 import android.graphics.PointF
+import android.os.BatteryManager
 import android.view.Choreographer
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -44,6 +48,7 @@ class NavCam(engine: FlutterEngine) : Choreographer.FrameCallback {
 
     private companion object {
         const val FRAME = 0.012
+        const val THRIFTY = 0.031
         const val CATCH_UP = 0.9
         const val AHEAD = 2.5
         const val BLEND = 0.9
@@ -100,6 +105,9 @@ class NavCam(engine: FlutterEngine) : Choreographer.FrameCallback {
     var onTakeOver: () -> Unit = {}
 
     private var quiet = 0
+    private var swing = 0.0
+    private var plugged = false
+    private var askedAt = 0L
 
     private val onMove = object : MapLibreMap.OnMoveListener {
         override fun onMoveBegin(d: org.maplibre.android.gestures.MoveGestureDetector) = release()
@@ -308,7 +316,7 @@ class NavCam(engine: FlutterEngine) : Choreographer.FrameCallback {
             return
         }
         val dt = (ns - last) / 1e9
-        if (dt < FRAME) return
+        if (dt < frame(ns)) return
         last = ns
         // Nothing moves at a red light, so nothing is redrawn.
         if (quiet > 30) return
@@ -317,6 +325,22 @@ class NavCam(engine: FlutterEngine) : Choreographer.FrameCallback {
         } catch (_: Exception) {
             puck = null
         }
+    }
+
+    /** On battery a straight road is drawn at half the pace, turns are not. */
+    private fun frame(ns: Long): Double {
+        if (ns - askedAt > 20_000_000_000L) {
+            askedAt = ns
+            plugged = try {
+                MapLibre.getApplicationContext()
+                    .registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    ?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            } catch (_: Exception) {
+                false
+            }
+        }
+        val lively = follow && (blend < 1.0 || abs(swing) > 1.0 || abs(wantZoom - zoom) > 0.12)
+        return if (plugged || lively) FRAME else THRIFTY
     }
 
     private fun step(dt: Double) {
@@ -341,7 +365,7 @@ class NavCam(engine: FlutterEngine) : Choreographer.FrameCallback {
 
         val goalBrg = if (northUp) 0.0 else brg
         val goalTilt = if (northUp) 0.0 else wantTilt
-        val swing = turn(camBrg, goalBrg)
+        swing = turn(camBrg, goalBrg)
         camBrg = wrap(camBrg + swing * (1 - exp(-dt / 0.35)))
         zoom += (wantZoom - zoom) * (1 - exp(-dt / 1.1))
         tilt += (goalTilt - tilt) * (1 - exp(-dt / 0.6))

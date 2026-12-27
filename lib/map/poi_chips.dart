@@ -69,6 +69,7 @@ const List<_ChipSpec> _kChips = [
   _ChipSpec('a-hotel', poiGlyphHotel, _kTeal, _kTealD),
   _ChipSpec('a-parking', poiGlyphParking, _kBlue, _kBlueD),
   _ChipSpec('a-fuel', poiGlyphFuel, _kGray, _kGrayD),
+  _ChipSpec('a-bike', _gBike, _kBlue, _kBlueD),
   _ChipSpec('a-worship', _gWorship, _kBrown, _kBrownD),
   _ChipSpec('a-sport', _gSport, _kGreen, _kGreenD),
   _ChipSpec('a-camp', _gCamp, _kGreen, _kGreenD),
@@ -235,6 +236,30 @@ Path _gCamp() => Path()
   ..lineTo(10.6, 20.5)
   ..lineTo(2, 20.5)
   ..close();
+
+Path _gBike() {
+  Path bar(double x1, double y1, double x2, double y2) {
+    final d = Offset(x2 - x1, y2 - y1), n = Offset(-d.dy, d.dx) / d.distance * 0.8;
+    final a = Offset(x1, y1), b = Offset(x2, y2);
+    return Path()..addPolygon([a + n, b + n, b - n, a - n], true);
+  }
+
+  Path wheel(double x) => Path.combine(
+      PathOperation.difference,
+      Path()..addOval(Rect.fromCircle(center: Offset(x, 15.2), radius: 4.4)),
+      Path()..addOval(Rect.fromCircle(center: Offset(x, 15.2), radius: 2.8)));
+  return [
+    wheel(18.2),
+    bar(5.8, 15.2, 9, 8.6),
+    bar(9, 8.6, 15.8, 8.6),
+    bar(9, 8.6, 11.8, 15.2),
+    bar(5.8, 15.2, 11.8, 15.2),
+    bar(11.8, 15.2, 15.8, 8.6),
+    bar(14.8, 5.6, 18.2, 15.2),
+    bar(14.6, 5.6, 17.6, 5.6),
+    bar(7.2, 7.8, 10.6, 7.8),
+  ].fold(wheel(5.8), (a, b) => Path.combine(PathOperation.union, a, b));
+}
 
 Path _gInfo() => Path()
   ..addOval(Rect.fromCircle(center: Offset(12, 5.4), radius: 1.9))

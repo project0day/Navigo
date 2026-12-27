@@ -92,6 +92,7 @@ extension _HomeSky on _HomeScreenState {
     _sunSaid = -1e9;
     _sunHushed = -1;
     _roadSaid.clear();
+    _seekAfter = DateTime(2000);
     st.sunAlert = null;
     st.roadAhead = null;
     st.glares = const [];
@@ -148,9 +149,105 @@ extension _HomeSky on _HomeScreenState {
             'pace=${got.pace?.toStringAsFixed(2)}');
       }
       await _syncJams(st);
+      if (going && nav == n) unawaited(_seekDetour(n, st));
     } catch (e) {
       DLog.w('traffic', 'route $e');
     }
+  }
+
+  // ── A way around ─────────────────────────────────────────────────────
+  static bool _shut(RouteTraffic t, double from) =>
+      t.events.any((e) => e.$1 > from && e.$2.kind == RoadEventKind.closed);
+
+  /// Looks for a faster way. The one found is timed over the roads the
+  /// guidance would really take, by the same service as the present one.
+  Future<void> _seekDetour(NavSession n, AppState st) async {
+    final pace = st.traffic.pace, to = st.destination;
+    if (_seeking ||
+        st.detour != null ||
+        !LiveTraffic.I.ready ||
+        pace == null ||
+        to == null ||
+        n.offRoute ||
+        n.remainM < 3000 ||
+        DateTime.now().isBefore(_seekAfter)) {
+      return;
+    }
+    final shut = _shut(st.traffic, n.s + 300);
+    final chosen = st.tripKind == RouteKind.short ||
+        st.tripKind == RouteKind.freeShort;
+    if (!shut && (st.traffic.minutes < 3 || chosen)) return;
+    _seeking = true;
+    _seekAfter = DateTime.now().add(const Duration(minutes: 7));
+    try {
+      final o = _options(st), at = n.position;
+      final left = [
+        for (final p in st.routeStops.skip(n.viasDone)) (p.lat, p.lon),
+      ];
+      final way = await LiveTraffic.I.find(
+        [(at[0], at[1]), ...left, _endOf(to)],
+        heading: n.track.bearingAt(n.s),
+        avoid: [
+          // Nobody is led onto a toll road without having asked for one.
+          if (o.avoidTolls || !n.route.hasToll) 'tollRoads',
+          if (o.avoidMotorways) 'motorways',
+          if (o.avoidFerries) 'ferries',
+        ],
+      );
+      if (way == null || !mounted || nav != n) return;
+      double now() => n.plannedS * pace;
+      if (!shut && now() - way.seconds < Detour.worth(now())) {
+        return DLog.w('traffic', 'no better way');
+      }
+      final r = await routes.retrace(way.line, left);
+      if (r == null) return DLog.w('traffic', 'detour not repeated');
+      final track = RouteTrack(r.line);
+      final live = await LiveTraffic.I.along(track, r.planned);
+      if (live == null || !mounted || nav != n || n.offRoute) return;
+      if (shut && _shut(live, 0)) return;
+      final real = r.planned * live.pace!, won = now() - real;
+      if (!shut && won < Detour.worth(now())) {
+        return DLog.w('traffic', 'detour wins ${won.round()}s only');
+      }
+      final fork = Detour.forkOf(n.track, n.s, track);
+      if (fork == null || fork - n.s < _forkRoom(n) + 150) return;
+      _live[r.line] = live;
+      _askedAt = _offeredAt = DateTime.now();
+      final d = Detour(r.lasting(real), (won / 60).round(), fork,
+          track.length - n.remainM, shut);
+      st.detour = d;
+      DLog.w('traffic', 'detour -${d.saved}min in ${(fork - n.s).round()}m');
+      unawaited(engine.extras.markWay(r.line));
+      voice?.speak(detourText(d));
+      _update(() {});
+    } catch (e) {
+      DLog.w('traffic', 'detour $e');
+    } finally {
+      _seeking = false;
+    }
+  }
+
+  /// Metres before the fork at which it is too late to decide.
+  static double _forkRoom(NavSession n) => math.max(100, n.speed * 7);
+
+  void _dropDetour([Duration? pause]) {
+    final st = context.read<AppState>();
+    if (pause != null) _seekAfter = DateTime.now().add(pause);
+    if (st.detour == null) return;
+    st.detour = null;
+    unawaited(engine.extras.markWay(const []));
+    if (mounted) _update(() {});
+  }
+
+  Future<void> _takeDetour() async {
+    final n = nav, st = context.read<AppState>(), d = st.detour;
+    if (n == null || d == null || _rerouting) return;
+    DLog.w('traffic', 'detour taken');
+    final left = st.routeStops.skip(n.viasDone).toList();
+    _useRoute(d.route, left);
+    unawaited(navCam.route(d.route.line));
+    await _drawEnds(st);
+    if (_lastFix case final f? when nav != null) _guide(f, st);
   }
 
   Future<void> _syncJams(AppState st) async {
@@ -173,8 +270,41 @@ extension _HomeSky on _HomeScreenState {
     ]);
   }
 
+  /// Keeps the lights and stop signs of the next kilometres on the map.
+  Future<void> _watchSigns(NavSession n) async {
+    if (n.mode != TravelMode.car ||
+        _signsTo >= n.track.length ||
+        n.s < _signsTo - 3000 ||
+        DateTime.now().difference(_signsAt).inSeconds < 60) {
+      return;
+    }
+    _signsAt = DateTime.now();
+    final from = math.max(n.s, _signsTo);
+    final got = await RoadSigns.load(overpass, n.track, from);
+    if (got == null || !mounted || nav != n) return;
+    _signsAt = DateTime(2000);
+    _signsTo = from + RoadSigns.reach;
+    _signs = [..._signs.where((r) => r.s > n.s - 500), ...got];
+    DLog.w('nav', 'signs +${got.length}');
+    await engine.extras.showSigns(_signs);
+  }
+
+  void _dropSigns() {
+    _signsTo = 0;
+    _signsAt = DateTime(2000);
+    if (_signs.isEmpty) return;
+    _signs = const [];
+    unawaited(engine.extras.showSigns(const []));
+  }
+
   void _watchTraffic(NavSession n, AppState st, bool off) {
     if (n.mode != TravelMode.car) return;
+    if (st.detour case final d?
+        when off ||
+            d.fork - n.s < _forkRoom(n) ||
+            DateTime.now().difference(_offeredAt).inSeconds > 40) {
+      _dropDetour(const Duration(minutes: 8));
+    }
     if (!off && DateTime.now().difference(_flowAt).inMinutes >= 4) {
       unawaited(_probeTraffic(n.route));
     }

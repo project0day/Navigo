@@ -99,7 +99,7 @@ class ZoomFling(
             }
             shown = view
             view.getMapAsync { m ->
-                pace.watch(view)
+                pace.watch(view, m)
                 if (m !== map) {
                     finish("replaced")
                     map?.removeOnScaleListener(this)

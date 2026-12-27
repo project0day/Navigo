@@ -17,8 +17,8 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace = "com.navigo.navigo"
     compileSdk = flutter.compileSdkVersion
-    // No plugin in this project ships native C/C++ code, so no NDK pin is
-    // needed; leaving the default avoids a mandatory NDK download.
+    // The version maplibre_gl asks for.
+    ndkVersion = "28.2.13676358"
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

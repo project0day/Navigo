@@ -2,7 +2,7 @@ name: navigo
 description: "Navigo: a calm Android navigator with its own map style, voice guidance and offline maps."
 publish_to: 'none'
 
-version: 6.20.4+11933
+version: 6.22.3+11942
 
 environment:
   sdk: ^3.9.2

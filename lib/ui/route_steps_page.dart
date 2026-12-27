@@ -1,20 +1,67 @@
 /// A road route as a list of turns.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
+import '../places/street_photos.dart';
 import '../route/maneuver_text.dart';
 import '../route/route_service.dart';
+import '../route/route_track.dart';
 import 'page_parts.dart';
 import 'route_panel.dart';
+import 'street_view.dart';
 import 'widgets.dart';
 
-class RouteStepsPage extends StatelessWidget {
+class RouteStepsPage extends StatefulWidget {
   const RouteStepsPage({super.key, required this.route});
   final LuxRoute route;
+
+  @override
+  State<RouteStepsPage> createState() => _RouteStepsPageState();
+}
+
+class _RouteStepsPageState extends State<RouteStepsPage> {
+  LuxRoute get route => widget.route;
+  late final RouteTrack _track = RouteTrack(route.line);
+  int _busy = -1;
+
+  /// Opens the street a little before the turn, looking the way one drives.
+  Future<void> _look(int i) async {
+    if (_busy >= 0) return;
+    final s = route.steps[i];
+    final m = _track.match(s.lat, s.lon, maxOffset: 60);
+    final at = math.max(0.0, (m?.s ?? 0) - 22);
+    final p = m == null ? [s.lat, s.lon] : _track.pointAt(at);
+    setState(() => _busy = i);
+    final it = await StreetPhotos.I
+        .nearest(p[0], p[1])
+        .timeout(const Duration(seconds: 12), onTimeout: () => null)
+        .catchError((_) => null);
+    if (!mounted) return;
+    setState(() => _busy = -1);
+    if (it == null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(S.of('noStreet'))));
+      return;
+    }
+    await openStreetView(
+      context,
+      collection: it.collection,
+      id: it.id,
+      host: it.host,
+      heading: m == null ? null : _track.bearingAt(at, back: 8, ahead: 14),
+      targetLat: s.lat,
+      targetLon: s.lon,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -74,6 +121,20 @@ class RouteStepsPage extends StatelessWidget {
                         ],
                       ),
                     ),
+                    if (st.onlineInfoOn && !s.key.startsWith('depart'))
+                      IconButton(
+                        tooltip: pt('turnView'),
+                        onPressed: () => _look(i - 1),
+                        icon: _busy == i - 1
+                            ? const SizedBox(
+                                width: 20,
+                                height: 20,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2.2),
+                              )
+                            : Icon(Symbols.streetview_rounded,
+                                size: 24, color: t.primary),
+                      ),
                     if (s.meters >= 10) ...[
                       const SizedBox(width: 10),
                       Text(

@@ -170,8 +170,39 @@ extension _HomeTouch on _HomeScreenState {
     _restoreLayer();
   }
 
+  void _setRuler(List<List<double>>? points) {
+    _update(() => _ruler = points);
+    unawaited(engine.extras.drawRuler(points ?? const []));
+  }
+
+  /// Shows the way into the building of [p], once it is known.
+  Future<void> _showDoor(LuxPlace p) async {
+    const wide = {
+      'city', 'town', 'village', 'suburb', 'street', 'state', 'region',
+      'country', 'county', 'quarter', 'municipality', 'capital',
+    };
+    final key = _doorOf = '${p.lat},${p.lon}';
+    await engine.extras.showDoor(null);
+    if (wide.contains(p.category)) return;
+    final d = await Doors.I.of(overpass, p.lat, p.lon);
+    if (mounted && _doorOf == key && d != null) await engine.extras.showDoor(d);
+  }
+
+  void _hideDoor() {
+    _doorOf = '';
+    unawaited(engine.extras.showDoor(null));
+  }
+
+  /// Where the road to [p] ends.
+  Door _endOf(LuxPlace p) => Doors.I.peek(p.lat, p.lon) ?? (p.lat, p.lon);
+
   Future<void> _onMapTap(math.Point<double> point, ml.LatLng coords) async {
     final state = context.read<AppState>();
+    if (_ruler case final r? when state.navPhase == NavPhase.idle) {
+      HapticFeedback.selectionClick();
+      _setRuler([...r, [coords.latitude, coords.longitude]]);
+      return;
+    }
     if (state.navPhase == NavPhase.navigating ||
         state.navPhase == NavPhase.rerouting) {
       return;
@@ -280,9 +311,10 @@ extension _HomeTouch on _HomeScreenState {
     }
   }
 
-  Future<void> _openCard(LuxPlace place, {BuildingInfo? building}) {
+  Future<void> _openCard(LuxPlace place, {BuildingInfo? building}) async {
+    unawaited(_showDoor(place));
     unawaited(_liftIntoView(place.lat, place.lon));
-    return showPlaceSheet(
+    await showPlaceSheet(
       context,
       place,
       onRoute: _goTo,
@@ -290,6 +322,13 @@ extension _HomeTouch on _HomeScreenState {
       from: _from,
       building: building,
     );
+    if (!mounted) return;
+    final to = context.read<AppState>().destination;
+    if (to == null) {
+      _hideDoor();
+    } else if (to.lat != place.lat || to.lon != place.lon) {
+      unawaited(_showDoor(to));
+    }
   }
 
   /// Keeps the chosen point in the part of the map above the card.
@@ -339,7 +378,7 @@ extension _HomeTouch on _HomeScreenState {
         state.navPhase == NavPhase.rerouting) {
       return;
     }
-    if (_sheetBusy || luxSheetOpen) return;
+    if (_sheetBusy || luxSheetOpen || _ruler != null) return;
     _sheetBusy = true;
     try {
       await _dropPin(coords.latitude, coords.longitude);
@@ -376,6 +415,11 @@ extension _HomeTouch on _HomeScreenState {
           onFavorite: () async {
             Navigator.of(context).pop();
             await editPlace(context, place.copyWith(kind: 'pin'));
+          },
+          onMeasure: () {
+            Navigator.of(context).pop();
+            if (state.navPhase != NavPhase.idle) _closeRoute();
+            _setRuler([[place.lat, place.lon]]);
           },
           onShare: () {
             Navigator.of(context).pop();

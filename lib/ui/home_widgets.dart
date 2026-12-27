@@ -239,6 +239,7 @@ class _MapLongPressMenu extends StatelessWidget {
     required this.onRouteFrom,
     required this.onFavorite,
     required this.onShare,
+    required this.onMeasure,
   });
 
   final LuxPlace place;
@@ -247,6 +248,7 @@ class _MapLongPressMenu extends StatelessWidget {
   final VoidCallback onRouteFrom;
   final VoidCallback onFavorite;
   final VoidCallback onShare;
+  final VoidCallback onMeasure;
 
   @override
   Widget build(BuildContext context) {
@@ -382,6 +384,8 @@ class _MapLongPressMenu extends StatelessWidget {
                 tint: const Color(0xFFF2A93B)),
             const SizedBox(width: 8),
             action(Symbols.ios_share_rounded, S.of('share'), onShare),
+            const SizedBox(width: 8),
+            action(Symbols.straighten_rounded, pt('ruler'), onMeasure),
           ],
         ),
         const SizedBox(height: 4),
@@ -514,11 +518,13 @@ class _BottomPanel extends StatelessWidget {
     required this.onEdit,
     required this.onSteps,
     required this.onParking,
+    this.onWhenGo,
     required this.onWhen,
     required this.onSort,
   });
 
   final VoidCallback onEdit, onSteps, onParking;
+  final VoidCallback? onWhenGo;
   final ValueChanged<TransitWhen> onWhen;
   final ValueChanged<TransitSort> onSort;
   final VoidCallback? onToggleSound;
@@ -583,6 +589,7 @@ class _BottomPanel extends StatelessWidget {
           onEdit: onEdit,
           onSteps: onSteps,
           onParking: onParking,
+          onWhenGo: onWhenGo,
           onClose: onClose,
           onModeChanged: onModeChanged,
           onPickAlt: onPickAlt,

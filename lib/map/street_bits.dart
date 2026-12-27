@@ -8,9 +8,9 @@ import 'package:path_provider/path_provider.dart';
 import '../route/overpass.dart';
 import 'transit_net.dart';
 
-enum BitKind { zebra, light }
+enum BitKind { zebra, light, stop }
 
-/// A crossing or a traffic light on a road of class [road].
+/// A thing on the street, on a road of class [road].
 class StreetBit {
   const StreetBit(this.kind, this.lat, this.lon, this.turn, this.road);
   final BitKind kind;
@@ -74,7 +74,7 @@ class StreetBits {
     final box =
         [b.$1, b.$2, b.$3, b.$4].map((v) => v.toStringAsFixed(5)).join(',');
     return '[out:json][timeout:20];'
-        'node["highway"~"^(crossing|traffic_signals)\$"]($box)->.n;'
+        'node["highway"~"^(crossing|traffic_signals|stop)\$"]($box)->.n;'
         '.n out body qt;'
         'way(bn.n)["highway"~"^(${_classes.keys.join('|')})(_link)?\$"];'
         'out body geom qt;';
@@ -105,12 +105,13 @@ class StreetBits {
       }
     }
     final zebras = <StreetBit>[], lights = <StreetBit>[], maybe = <StreetBit>[];
+    final others = <StreetBit>[];
     for (final n in elements) {
       if (n is! Map || n['type'] != 'node') continue;
+      final lat = (n['lat'] as num).toDouble(), lon = (n['lon'] as num).toDouble();
       final road = roads[(n['id'] as num).toInt()];
       if (road == null) continue;
       final t = (n['tags'] as Map?) ?? const {};
-      final lat = (n['lat'] as num).toDouble(), lon = (n['lon'] as num).toDouble();
       final (rank, turn) = road;
       StreetBit bit(BitKind k, double side) {
         // Lights stand at the kerb.
@@ -127,6 +128,10 @@ class StreetBits {
       }
 
       final side = _kerb[_rank[rank]]!;
+      if (t['highway'] == 'stop') {
+        others.add(bit(BitKind.stop, t['direction'] == 'backward' ? -side : side));
+        continue;
+      }
       if (t['highway'] == 'traffic_signals') {
         lights.add(bit(BitKind.light, side));
         if (!t.containsKey('crossing')) continue;
@@ -156,7 +161,7 @@ class StreetBits {
     for (final l in maybe) {
       put(l, 16);
     }
-    return [...zebras, ...kept];
+    return [...zebras, ...kept, ...others];
   }
 
   Future<List<StreetBit>?> tile(int x, int y) async {
@@ -168,7 +173,8 @@ class StreetBits {
       if (file != null && await file.exists()) {
         old = [
           for (final j in jsonDecode(await file.readAsString()) as List)
-            StreetBit.read(j as List),
+            if ((j as List)[0] as int < BitKind.values.length)
+              StreetBit.read(j),
         ];
         if (DateTime.now().difference(await file.lastModified()) < _fresh) {
           return _keep(key, old);
@@ -220,9 +226,10 @@ class StreetBits {
     try {
       var d = _dir;
       if (d == null) {
-        d = await Directory(
-                '${(await getApplicationCacheDirectory()).path}/bits')
-            .create(recursive: true);
+        final home = (await getApplicationCacheDirectory()).path;
+        d = await Directory('$home/bits2').create(recursive: true);
+        final old = Directory('$home/bits');
+        if (await old.exists()) await old.delete(recursive: true);
         _dir = d;
         await for (final f in d.list()) {
           if (f is File &&

@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import 'sky_parts.dart';
+import '../route/detour.dart';
 import '../route/sun_glare.dart';
 import '../core/app_state.dart';
 import '../core/strings.dart';
@@ -258,7 +259,9 @@ class RoadCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final r = state.camAlert == null ? state.roadAhead : null;
+    final r = state.camAlert == null && state.detour == null
+        ? state.roadAhead
+        : null;
     return AnimatedSwitcher(
       duration: const Duration(milliseconds: 260),
       layoutBuilder: (now, old) =>
@@ -337,6 +340,139 @@ class RoadCard extends StatelessWidget {
   }
 }
 
+String detourText(Detour d) => d.saved < 1
+    ? pt('detourShut')
+    : pt(d.closed ? 'detourShutSay' : 'detourSay', {'m': '${d.saved}'});
+
+/// A faster way: take it or stay.
+class DetourCard extends StatelessWidget {
+  const DetourCard(
+      {super.key,
+      required this.state,
+      required this.onTake,
+      required this.onStay});
+  final AppState state;
+  final VoidCallback onTake, onStay;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = state.detour;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 260),
+      layoutBuilder: (now, old) =>
+          Stack(alignment: Alignment.topLeft, children: [...old, ?now]),
+      child: d == null ? const SizedBox.shrink() : _card(context, d),
+    );
+  }
+
+  Widget _card(BuildContext context, Detour d) {
+    final t = luxThemeOf(context);
+    final far = state.formatDistance(d.extra.abs());
+    final sub = [
+      pt(d.closed ? 'detourClosed' : 'detourJam'),
+      if (d.extra.abs() >= 300) d.extra > 0 ? '+$far' : '−$far',
+    ].join(', ');
+    final shape =
+        RoundedRectangleBorder(borderRadius: BorderRadius.circular(16));
+    Text label(String key) => Text(pt(key),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700));
+    return Container(
+      key: ValueKey(d),
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: t.outline),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.24),
+            blurRadius: 14,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration:
+                    BoxDecoration(color: t.primary, shape: BoxShape.circle),
+                child: Icon(Symbols.alt_route_rounded,
+                    color: t.onPrimary, size: 27),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      d.saved < 1
+                          ? pt('detourShut')
+                          : pt('detourWin', {'m': '${d.saved}'}),
+                      style: TextStyle(
+                        fontSize: 19,
+                        height: 1.15,
+                        fontWeight: FontWeight.w800,
+                        color: t.onBackground,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      sub,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: t.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: TextButton(
+                  onPressed: onStay,
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                    backgroundColor: t.surfaceAlt,
+                    foregroundColor: t.onBackground,
+                    shape: shape,
+                  ),
+                  child: label('detourStay'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: FilledButton(
+                  onPressed: onTake,
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(50),
+                    backgroundColor: t.primary,
+                    foregroundColor: t.onPrimary,
+                    shape: shape,
+                  ),
+                  child: label('detourTake'),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// Warns that a low sun will shine into the eyes. A tap puts it away.
 class SunCard extends StatelessWidget {
   const SunCard({super.key, required this.state, required this.onHush});
@@ -345,7 +481,9 @@ class SunCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final g = state.camAlert == null && state.roadAhead == null
+    final g = state.camAlert == null &&
+            state.roadAhead == null &&
+            state.detour == null
         ? state.sunAlert
         : null;
     return AnimatedSwitcher(

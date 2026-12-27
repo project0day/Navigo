@@ -14,6 +14,7 @@ import '../core/app_state.dart';
 import 'elevation.dart';
 import 'offline_router.dart';
 import 'route_choice.dart';
+import 'detour.dart';
 import 'route_track.dart';
 
 /// One lane before a maneuver.
@@ -606,6 +607,32 @@ class RouteService {
       throw Exception('OSRM HTTP ${res.statusCode}');
     }
     return parseOsrm(jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>);
+  }
+
+  /// A route with its turns over the very roads of [way].
+  Future<LuxRoute?> retrace(
+      List<List<double>> way, List<(double, double)> stops) async {
+    final track = RouteTrack(way);
+    for (final (i, base) in _osrmBases(TravelMode.car).indexed) {
+      final ask = Detour.retrace(track, stops, gap: i == 0 ? 1500 : 800);
+      if (ask == null) return null;
+      try {
+        final res = await _client
+            .get(Uri.parse('$base/route/v1/driving/$ask'),
+                headers: {'User-Agent': 'Navigo/3.0 (Android)'})
+            .timeout(const Duration(seconds: 8));
+        if (res.statusCode != 200) continue;
+        final r = parseOsrm(
+                jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>)
+            .first;
+        final t = RouteTrack(r.line);
+        if ((t.length - track.length).abs() <= 200 + track.length * 0.04 &&
+            Detour.strays(track, t) <= 6) {
+          return r;
+        }
+      } catch (_) {}
+    }
+    return null;
   }
 
   static List<LuxRoute> parseOsrm(Map<String, dynamic> body) {

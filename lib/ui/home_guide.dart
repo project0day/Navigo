@@ -76,6 +76,7 @@ extension _HomeGuide on _HomeScreenState {
     if (transitRide == null) {
       _watchSun(n, state, off);
       _watchTraffic(n, state, off);
+      if (!off) unawaited(_watchSigns(n));
     }
     if (transitRide == null) _watchClosing(state);
     final next = n.next, after = n.afterNext;
@@ -350,6 +351,8 @@ extension _HomeGuide on _HomeScreenState {
       ),
       after: nav,
     );
+    _dropDetour();
+    _dropSigns();
     _offline = false;
     _camWatch = null;
     _camsLoading = false;
@@ -404,8 +407,8 @@ extension _HomeGuide on _HomeScreenState {
         mode: st.mode,
         fromLat: f.lat,
         fromLon: f.lon,
-        toLat: st.destination!.lat,
-        toLon: st.destination!.lon,
+        toLat: _endOf(st.destination!).$1,
+        toLon: _endOf(st.destination!).$2,
         via: left,
         options: _options(st),
         heading: f.speed > 2.5 ? f.heading : null,
@@ -462,8 +465,8 @@ extension _HomeGuide on _HomeScreenState {
         mode: st.mode,
         fromLat: lat,
         fromLon: lon,
-        toLat: st.destination!.lat,
-        toLon: st.destination!.lon,
+        toLat: _endOf(st.destination!).$1,
+        toLon: _endOf(st.destination!).$2,
         via: stops,
         options: _options(st),
         heading: f != null && f.speed > 2.5 ? f.heading : null,
@@ -510,6 +513,8 @@ extension _HomeGuide on _HomeScreenState {
   /// Switches off everything that runs only during guidance.
   Future<void> _endGuidance() async {
     nav = null;
+    _dropDetour();
+    _dropSigns();
     _blind?.cancel();
     if (mounted) context.read<AppState>().setTunnel(false);
     _shutThen = null;
@@ -620,6 +625,7 @@ extension _HomeGuide on _HomeScreenState {
     if (!mounted) return;
     state.resetRoute();
     await engine.drawRoute(null);
+    _hideDoor();
     await engine.drawJams(const []);
     await engine.drawEvents(const []);
     await engine.drawTraveled(const []);

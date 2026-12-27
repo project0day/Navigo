@@ -214,6 +214,7 @@ const Map<String, List<String>> _chipClasses = {
   'a-hotel': ['lodging', 'hotel', 'hostel', 'motel', 'guest_house'],
   'a-parking': ['parking'],
   'a-fuel': ['fuel', 'charging_station', 'car', 'car_repair', 'car_rental'],
+  'a-bike': ['bicycle_rental', 'bicycle'],
   'a-worship': ['place_of_worship'],
   'a-sport': [
     'stadium', 'sports', 'sports_centre', 'pitch', 'golf', 'ice_rink',
@@ -529,6 +530,19 @@ String buildCartoStyle({
       'line-width': expZoom([14, 0.7, 16, 2.4, 18, 8, 21, 56]),
     },
   );
+  add(
+    'road-steps',
+    'line',
+    sourceLayer: 'transportation',
+    minzoom: 16.5,
+    filter: walks(['steps']),
+    paint: {
+      'line-color': p.labelMuted,
+      'line-opacity': 0.55,
+      'line-width': expZoom([16.5, 2, 18, 6, 21, 34]),
+      'line-dasharray': ['literal', [0.12, 0.2]],
+    },
+  );
   final notTunnel = notIn('brunnel', ['tunnel']);
   final roads = <({
     String id,
@@ -621,6 +635,25 @@ String buildCartoStyle({
 
   // ── Labels: streets ───────────────────────────────────────────────────
   add(
+    'house-number',
+    'symbol',
+    sourceLayer: 'housenumber',
+    minzoom: 17,
+    layout: {
+      'text-field': ['get', 'housenumber'],
+      'text-font': regular,
+      'text-size': zoom([17, 10, 19, 12.5]),
+      'text-padding': 3,
+      'text-max-width': 6,
+    },
+    paint: {
+      'text-color': p.labelMuted,
+      'text-halo-color': p.halo,
+      'text-halo-width': 1.0,
+      'text-opacity': zoom([17, 0, 17.4, 0.9]),
+    },
+  );
+  add(
     'road-label',
     'symbol',
     sourceLayer: 'transportation_name',
@@ -634,7 +667,8 @@ String buildCartoStyle({
       'text-letter-spacing': 0.06,
       if (dark && !plain) 'text-transform': 'uppercase',
       'text-max-angle': 30,
-      'symbol-spacing': 320,
+      // Copies double with every zoom and are all worked on, seen or not.
+      'symbol-spacing': zoom([16, 320, 17, 400, 18, 600, 19, 900, 20, 1400]),
     },
     paint: {
       'text-color': p.roadLabel,

@@ -3,6 +3,7 @@ library;
 
 import '../map/map_glass.dart';
 import '../places/traffic.dart';
+import '../route/detour.dart';
 import '../route/sun_glare.dart';
 import '../places/opening_hours.dart';
 import '../places/street_photos.dart';
@@ -25,7 +26,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '6.20.4';
+const String kAppVersion = '6.22.3';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -671,6 +672,9 @@ class AppState extends ChangeNotifier {
 
   /// The next trouble on the route.
   RoadAhead? roadAhead;
+
+  /// A faster way that waits for an answer.
+  Detour? detour;
   List<Glare> glares = const [];
 
   /// True when the transport profile is active.
@@ -1381,6 +1385,7 @@ class AppState extends ChangeNotifier {
     camAlert = null;
     sunAlert = null;
     roadAhead = null;
+    detour = null;
     glares = const [];
     traffic = RouteTraffic.none;
     notifyListeners();

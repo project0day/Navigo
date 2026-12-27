@@ -78,6 +78,8 @@ extension _HomeRoute on _HomeScreenState {
     if (_from != null) _update(() => _from = null);
     state.setDestination(to);
     unawaited(_askHours(state, to));
+    if (_doorOf != '${to.lat},${to.lon}') unawaited(_showDoor(to));
+    if (_ruler != null) _setRuler(null);
     state.beginRouting(from: from, stops: stops);
     if (state.isTransit) return _planTransit(from, to, token);
     final fLat = from?.lat ?? lat;
@@ -87,8 +89,8 @@ extension _HomeRoute on _HomeScreenState {
         mode: state.mode,
         fromLat: fLat,
         fromLon: fLon,
-        toLat: to.lat,
-        toLon: to.lon,
+        toLat: _endOf(to).$1,
+        toLon: _endOf(to).$2,
         via: stops,
         options: RouteOptions(
           avoidTolls: state.avoidTolls,
@@ -343,6 +345,7 @@ extension _HomeRoute on _HomeScreenState {
       );
 
   void _closeRoute() {
+    _hideDoor();
     _routeToken++;
     context.read<AppState>().resetRoute();
     engine.drawRoute(null);

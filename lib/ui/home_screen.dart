@@ -40,6 +40,7 @@ import '../route/route_track.dart';
 import 'about_page.dart';
 import 'map_mark.dart';
 import 'nav_hud.dart';
+import '../places/doors.dart';
 import '../places/flyby_alarm.dart';
 import '../places/geocoding.dart';
 import '../places/live_traffic.dart';
@@ -51,10 +52,12 @@ import '../places/place_hours.dart';
 import '../places/place_text.dart';
 import '../places/street_cover.dart';
 import '../places/street_photos.dart';
+import '../route/detour.dart';
 import '../route/incidents.dart';
 import '../route/nav_notifications.dart';
 import '../route/nav_session.dart';
 import '../route/overpass.dart';
+import '../route/road_signs.dart';
 import '../route/route_service.dart';
 import '../route/official_radars.dart';
 import '../route/speed_cameras.dart';
@@ -77,6 +80,7 @@ import 'place_editor.dart';
 import 'place_parts.dart';
 import 'place_sheet.dart';
 import 'ride_hud.dart';
+import 'ruler_card.dart';
 import 'route_panel.dart';
 import 'route_planner_sheet.dart';
 import 'route_steps_page.dart';
@@ -86,6 +90,7 @@ import 'settings_sheet.dart';
 import 'overhead_page.dart' show OverheadPage, SkySpot, SkySpots, SpotKind;
 import 'sky_page.dart';
 import 'street_view.dart';
+import 'when_sheet.dart';
 import 'transit_page.dart';
 import 'weather_chip.dart';
 import 'widgets.dart';
@@ -127,6 +132,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime _sunAt = DateTime(2000), _flowAt = DateTime(2000);
   double _sunSaid = -1e9, _sunHushed = -1;
   final Set<String> _roadSaid = {};
+  bool _seeking = false;
+
+  /// Points of the ruler, null while nothing is measured.
+  List<List<double>>? _ruler;
+  String _doorOf = '';
+  List<RoadSign> _signs = const [];
+  double _signsTo = 0;
+  DateTime _signsAt = DateTime(2000);
+  DateTime _seekAfter = DateTime(2000), _offeredAt = DateTime(2000);
   CamWatch? _camWatch;
   bool _camsLoading = false;
   String _camsShown = '';
@@ -843,7 +857,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final state = context.read<AppState>();
     final guiding = state.navPhase == NavPhase.navigating ||
         state.navPhase == NavPhase.rerouting;
-    if (!guiding && _from != null) {
+    if (_ruler != null) {
+      _setRuler(null);
+    } else if (!guiding && _from != null) {
       setState(() => _from = null);
     } else if (!guiding &&
         (state.navPhase != NavPhase.idle || state.destination != null)) {
@@ -913,7 +929,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // v5.4: the right button cluster sits above the panel when one is up.
     final panelUp =
         state.navPhase != NavPhase.idle || state.destination != null;
-    final clusterBottom = (panelUp ? _panelBottom(state) : 18.0) + bottomInset;
+    final measuring = _ruler != null && !panelUp;
+    final clusterBottom =
+        (panelUp ? _panelBottom(state) : measuring ? 116.0 : 18.0) + bottomInset;
 
     return PopScope(
       canPop: false,
@@ -936,6 +954,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             child: RepaintBoundary(
             key: _mapKey,
             child: ml.MapLibreMap(
+            // Looking for something to drag stalls every push.
+            dragEnabled: false,
             // v6.1 WAKE FIX v2: the key bumps after every lock-screen wake —
             // Flutter then builds a FRESH native map view. The native
             // SurfaceView (the fast, hardware-composited path) is back for
@@ -1074,6 +1094,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         _closingNote(state),
                         const SizedBox(height: 10),
                         CameraCard(state: state),
+                        DetourCard(
+                          state: state,
+                          onTake: () => unawaited(_takeDetour()),
+                          onStay: () => _dropDetour(const Duration(minutes: 15)),
+                        ),
                         RoadCard(state: state),
                         SunCard(
                           state: state,
@@ -1141,7 +1166,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             bottom: clusterBottom,
             child: Column(
               children: [
-                if (!panelUp) ...[
+                if (!panelUp && !measuring) ...[
                   PegmanButton(
                     active: state.streetLayer,
                     onTap: state.toggleStreetLayer,
@@ -1226,7 +1251,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: _ScaleBar(engine: engine),
             ),
 
-          if (_everLoaded && !panelUp)
+          if (measuring)
+            Positioned(
+              left: 10,
+              right: 10,
+              bottom: 10 + bottomInset,
+              child: RulerCard(
+                points: _ruler!,
+                onUndo: () =>
+                    _setRuler(_ruler!.sublist(0, _ruler!.length - 1)),
+                onClose: () => _setRuler(null),
+              ),
+            ),
+
+          if (_everLoaded && !panelUp && !measuring)
             Positioned(
               left: 72,
               right: 72,
@@ -1247,7 +1285,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
 
           // Travel mode capsule (bottom-left, above the panel).
-          if (state.navPhase == NavPhase.idle && state.destination == null)
+          if (state.navPhase == NavPhase.idle &&
+              state.destination == null &&
+              !measuring)
             Positioned(
               left: 12,
               bottom: 18 + bottomInset,
@@ -1299,6 +1339,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 onEdit: _editRoute,
                 onSteps: _openSteps,
                 onParking: _parkingAtEnd,
+                onWhenGo: !LiveTraffic.on || state.mode != TravelMode.car
+                    ? null
+                    : () => showWhenSheet(context, state.routeLine),
                 onWhen: (w) async {
                   state.setTransitWhen(w);
                   await _rebuildForMode();

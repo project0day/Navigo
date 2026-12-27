@@ -14,7 +14,7 @@ class PhotoCache {
   PhotoCache._();
   static final PhotoCache I = PhotoCache._();
 
-  static const _ua = {
+  static const ua = {
     'User-Agent':
         'Navigo/6.1 (https://github.com/navigo-navigator/navigo; '
         'navigo-navigator@users.noreply.github.com)',
@@ -132,7 +132,7 @@ class PhotoCache {
     }
     try {
       final res = await http
-          .get(Uri.parse(StreetPhotos.fetchUrl(url)), headers: _ua)
+          .get(Uri.parse(StreetPhotos.fetchUrl(url)), headers: ua)
           .timeout(const Duration(seconds: 8));
       final type = res.headers['content-type'] ?? '';
       if (res.statusCode == 200 &&

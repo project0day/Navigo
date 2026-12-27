@@ -39,6 +39,7 @@ const Map<String, ChipTone> kChipTones = {
   'a-hotel': _lodging,
   'a-parking': _car,
   'a-fuel': _car,
+  'a-bike': _car,
   'a-worship': _worship,
   'a-sport': _nature,
   'a-camp': _nature,

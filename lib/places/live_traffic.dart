@@ -55,13 +55,13 @@ class LiveTraffic {
   LiveTraffic._();
   static final LiveTraffic I = LiveTraffic._();
 
-  static const _host = String.fromEnvironment('TRAFFIC_URL');
-  static const on = _host != '';
-  static const _ua = {'User-Agent': 'nav/1.0'};
+  static const host = String.fromEnvironment('TRAFFIC_URL');
+  static const on = host != '';
+  static const ua = {'User-Agent': 'nav/1.0'};
   static const _fresh = Duration(minutes: 4);
 
   /// Speed against that of an empty road, drawn by the map itself.
-  static const flowTiles = '$_host/flow/{z}/{x}/{y}.pbf';
+  static const flowTiles = '$host/flow/{z}/{x}/{y}.pbf';
   static const flowLayer = 'Traffic flow';
 
   final Map<String, (DateTime, List<RoadEvent>)> _have = {};
@@ -102,8 +102,8 @@ class LiveTraffic {
     try {
       final r = await http
           .get(
-              Uri.parse('$_host/events/$z/$x/$y.pbf?language=$_lang'),
-              headers: _ua)
+              Uri.parse('$host/events/$z/$x/$y.pbf?language=$_lang'),
+              headers: ua)
           .timeout(const Duration(seconds: 10));
       if (_refused(r.statusCode, 'events')) return null;
       final l = readEvents(r.bodyBytes, z, x, y);
@@ -122,9 +122,9 @@ class LiveTraffic {
     try {
       final r = await http
           .get(
-              Uri.parse('$_host/near/${e.lat.toStringAsFixed(3)},'
+              Uri.parse('$host/near/${e.lat.toStringAsFixed(3)},'
                   '${e.lon.toStringAsFixed(3)}?language=$_lang'),
-              headers: _ua)
+              headers: ua)
           .timeout(const Duration(seconds: 4));
       if (_refused(r.statusCode, 'details')) return null;
       return readDetails(utf8.decode(r.bodyBytes), e);
@@ -266,8 +266,8 @@ class LiveTraffic {
     try {
       final r = await http
           .post(
-            Uri.parse('$_host/route/${at(pts.first)}:${at(pts.last)}'),
-            headers: {..._ua, 'Content-Type': 'application/json'},
+            Uri.parse('$host/route/${at(pts.first)}:${at(pts.last)}'),
+            headers: {...ua, 'Content-Type': 'application/json'},
             body: jsonEncode({
               'supportingPoints': [
                 for (final p in pts) {'latitude': p[0], 'longitude': p[1]},
@@ -282,6 +282,97 @@ class LiveTraffic {
       DLog.w('traffic', 'live route ${e.runtimeType}');
       return null;
     }
+  }
+
+  /// Seconds the whole [track] takes when leaving at [when].
+  Future<double?> forecast(RouteTrack track, DateTime when) async {
+    if (!on || track.length < 300) return null;
+    final step = math.max(80.0, track.length / 250);
+    final pts = [
+      for (var s = 0.0; s < track.length; s += step) track.pointAt(s),
+      track.line.last,
+    ];
+    String at(List<double> p) =>
+        '${p[0].toStringAsFixed(6)},${p[1].toStringAsFixed(6)}';
+    final t = '${when.toUtc().toIso8601String().substring(0, 19)}Z';
+    for (var go = 0; go < 3; go++) {
+      try {
+        final r = await http
+            .post(
+              Uri.parse('$host/route/${at(pts.first)}:${at(pts.last)}?at=$t'),
+              headers: {...ua, 'Content-Type': 'application/json'},
+              body: jsonEncode({
+                'supportingPoints': [
+                  for (final p in pts) {'latitude': p[0], 'longitude': p[1]},
+                ],
+              }),
+            )
+            .timeout(const Duration(seconds: 12));
+        if (r.statusCode == 200) {
+          final sum = (((jsonDecode(r.body) as Map)['routes'] as List).first
+              as Map)['summary'] as Map;
+          return (sum['travelTimeInSeconds'] as num).toDouble();
+        }
+        if (r.statusCode != 429) {
+          DLog.w('traffic', 'forecast ${r.statusCode}');
+          return null;
+        }
+      } catch (e) {
+        DLog.w('traffic', 'forecast ${e.runtimeType}');
+      }
+      await Future<void>.delayed(Duration(milliseconds: 1300 * (go + 1)));
+    }
+    return null;
+  }
+
+  /// The fastest way now through [points], the first being the car: its line
+  /// and the seconds it takes.
+  Future<({List<List<double>> line, double seconds})?> find(
+      List<(double, double)> points,
+      {double? heading, List<String> avoid = const []}) async {
+    if (!ready || points.length < 2 || points.length > 12) return null;
+    final at = [
+      for (final (lat, lon) in points)
+        '${lat.toStringAsFixed(6)},${lon.toStringAsFixed(6)}',
+    ].join(':');
+    final ask = [
+      if (heading != null) 'heading=${heading.round() % 360}',
+      for (final a in avoid) 'avoid=$a',
+    ].join('&');
+    try {
+      final r = await http
+          .get(Uri.parse('$host/find/$at?$ask'), headers: ua)
+          .timeout(const Duration(seconds: 12));
+      if (_refused(r.statusCode, 'find')) return null;
+      final body = r.body;
+      return await Isolate.run(() => readWay(body));
+    } catch (e) {
+      DLog.w('traffic', 'live find ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  static ({List<List<double>> line, double seconds})? readWay(String body) {
+    final all = (jsonDecode(body) as Map)['routes'] as List?;
+    if (all == null || all.isEmpty) return null;
+    final r = all.first as Map;
+    final line = <List<double>>[];
+    for (final l in r['legs'] as List) {
+      for (final p in (l as Map)['points'] as List) {
+        final q = [
+          ((p as Map)['latitude'] as num).toDouble(),
+          (p['longitude'] as num).toDouble(),
+        ];
+        if (line.isEmpty || line.last[0] != q[0] || line.last[1] != q[1]) {
+          line.add(q);
+        }
+      }
+    }
+    if (line.length < 2) return null;
+    return (
+      line: line,
+      seconds: ((r['summary'] as Map)['travelTimeInSeconds'] as num).toDouble(),
+    );
   }
 
   static Future<RouteTraffic?> _readOff(
