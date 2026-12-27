@@ -9,6 +9,7 @@ import '../core/app_state.dart';
 import '../core/licenses.dart';
 import '../core/strings.dart';
 import '../places/place_text.dart';
+import 'donate_page.dart';
 import 'page_parts.dart';
 import 'widgets.dart';
 
@@ -78,6 +79,17 @@ class AboutPage extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            LuxCard(
+              child: _About(
+                Symbols.favorite_rounded,
+                const Color(0xFFFF5E5B),
+                pt('donate'),
+                pt('donateRow'),
+                trailing: chevron,
+                onTap: () => openDonate(context),
               ),
             ),
             const SizedBox(height: 26),

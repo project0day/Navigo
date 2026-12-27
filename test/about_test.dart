@@ -24,7 +24,7 @@ void main() {
       }
 
       await put(const AboutPage());
-      expect(find.textContaining('6.10.0'), findsOneWidget);
+      expect(find.textContaining(kAppVersion), findsOneWidget);
       expect(find.text('github.com/project0day/Navigo'), findsOneWidget);
       await put(const DataPage());
       expect(find.textContaining('OpenStreetMap'), findsOneWidget);

@@ -2,7 +2,7 @@ name: navigo
 description: "Navigo: a calm Android navigator with its own map style, voice guidance and offline maps."
 publish_to: 'none'
 
-version: 6.10.0+11901
+version: 6.10.1+11902
 
 environment:
   sdk: ^3.9.2
@@ -45,6 +45,7 @@ dependencies:
   url_launcher: ^6.3.3
   material_symbols_icons: ^4.2960.0
   smooth_sheets: 1.4.0
+  qr: ^4.0.0
 
 # Sandbox build constraint: path_provider_android >=2.3 pulls the `jni`
 # package which compiles native C++ via CMake/NDK; 2.2.x ships the same
