@@ -6,10 +6,14 @@ uniform float uRadius;
 uniform vec2 uView;
 uniform vec2 uSun;
 uniform vec3 uShow;
+uniform vec4 uBox;
+uniform float uNear;
 uniform sampler2D uDay;
 uniform sampler2D uNight;
 uniform sampler2D uCloud;
 uniform sampler2D uFire;
+uniform sampler2D uDayNear;
+uniform sampler2D uNightNear;
 
 out vec4 fragColor;
 
@@ -43,6 +47,18 @@ void main() {
   vec2 uv = vec2(fract(lon / (2.0 * PI) + 0.5), 0.5 - lat / PI);
   vec3 ground = texture(uDay, uv).rgb;
   vec3 dark = texture(uNight, uv).rgb;
+  if (uNear > 0.0) {
+    // A sharp picture of the part in view.
+    vec2 q = vec2(uv.x * 360.0 - 180.0 - uBox.x, uBox.w - lat * 180.0 / PI);
+    q /= vec2(uBox.z - uBox.x, uBox.w - uBox.y);
+    vec2 edge = smoothstep(vec2(0.0), vec2(0.04), q) *
+                smoothstep(vec2(0.0), vec2(0.04), 1.0 - q);
+    float k = edge.x * edge.y * uNear;
+    if (k > 0.0) {
+      ground = mix(ground, texture(uDayNear, q).rgb, k);
+      dark = mix(dark, texture(uNightNear, q).rgb, k);
+    }
+  }
   float lum = max(dark.r, max(dark.g, dark.b));
   vec3 lamps = clamp(lum - 0.22, 0.0, 1.0) * vec3(1.25, 0.96, 0.52) * 1.35;
   vec3 night = ground * vec3(0.055, 0.075, 0.14) + dark * 0.55 * uShow.x + lamps * uShow.x;

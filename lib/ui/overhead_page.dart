@@ -15,10 +15,40 @@ import '../places/space.dart';
 import '../places/swarm.dart';
 import 'sky_parts.dart';
 
+enum SpotKind { gps, last, home, map }
+
+/// A place to look at the sky from.
+class SkySpot {
+  const SkySpot(this.kind, this.lat, this.lon);
+  final SpotKind kind;
+  final double lat, lon;
+
+  String get title => switch (kind) {
+        SpotKind.gps => pt('spotGps'),
+        SpotKind.last => pt('spotLast'),
+        SpotKind.home => S.of('home'),
+        SpotKind.map => pt('spotMap'),
+      };
+
+  String get how => pt(switch (kind) {
+        SpotKind.gps => 'byGps',
+        SpotKind.last => 'byLast',
+        SpotKind.home => 'byHome',
+        SpotKind.map => 'byMap',
+      });
+}
+
+/// The places to choose from and the way to their names.
+class SkySpots {
+  const SkySpots(this.all, this.town);
+  final List<SkySpot> all;
+  final Future<String?> Function(double lat, double lon) town;
+}
+
 /// The next thing to see in the sky with the naked eye: when and where.
 class OverheadPage extends StatefulWidget {
-  const OverheadPage({super.key, required this.lat, required this.lon});
-  final double lat, lon;
+  const OverheadPage({super.key, required this.spots});
+  final SkySpots spots;
 
   @override
   State<OverheadPage> createState() => _OverheadPageState();
@@ -31,6 +61,9 @@ class _OverheadPageState extends State<OverheadPage> {
   final List<Flyby> _all = [];
   Map<DateTime, int> _clouds = const {};
   bool _busy = true, _known = false;
+  late SkySpot _spot = widget.spots.all.first;
+  String? _town;
+  int _gen = 0;
 
   @override
   void initState() {
@@ -53,25 +86,42 @@ class _OverheadPageState extends State<OverheadPage> {
     _load();
   }
 
-  Future<void> _load() async {
-    unawaited(Space.I.clouds(widget.lat, widget.lon).then((c) {
-      if (mounted) setState(() => _clouds = c);
-    }));
-    // The stations come at once, the long Starlink list follows.
-    await _add(null, await Space.I.stations());
-    if (!mounted) return;
-    await _add(await Space.I.starlink(), null);
-    if (mounted) setState(() => _busy = false);
+  void _choose(SkySpot s) {
+    if (s == _spot) return;
+    setState(() {
+      _spot = s;
+      _town = null;
+      _clouds = const {};
+      _all.clear();
+      _busy = true;
+      _known = false;
+    });
+    _load();
   }
 
-  Future<void> _add(Uint8List? many, Uint8List? stations) async {
+  Future<void> _load() async {
+    final gen = ++_gen, at = _spot;
+    unawaited(widget.spots.town(at.lat, at.lon).then((t) {
+      if (mounted && gen == _gen) setState(() => _town = t);
+    }));
+    unawaited(Space.I.clouds(at.lat, at.lon).then((c) {
+      if (mounted && gen == _gen) setState(() => _clouds = c);
+    }));
+    // The stations come at once, the long Starlink list follows.
+    await _add(gen, null, await Space.I.stations());
+    if (!mounted || gen != _gen) return;
+    await _add(gen, await Space.I.starlink(), null);
+    if (mounted && gen == _gen) setState(() => _busy = false);
+  }
+
+  Future<void> _add(int gen, Uint8List? many, Uint8List? stations) async {
     if (!mounted || many == null && stations == null) return;
     final s = await Swarm.start(many, stations);
     final got = mounted
-        ? await s?.flybys(DateTime.now(), widget.lat, widget.lon)
+        ? await s?.flybys(DateTime.now(), _spot.lat, _spot.lon)
         : null;
     s?.close();
-    if (!mounted || got == null) return;
+    if (!mounted || gen != _gen || got == null) return;
     DLog.w('sky', 'flybys ${got.length}');
     setState(() {
       _known = true;
@@ -175,7 +225,9 @@ class _OverheadPageState extends State<OverheadPage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 18),
+                const SizedBox(height: 16),
+                _from(),
+                const SizedBox(height: 14),
                 if (best != null)
                   _hero(best, now)
                 else if (_busy)
@@ -219,6 +271,78 @@ class _OverheadPageState extends State<OverheadPage> {
       ),
     );
   }
+
+  Widget _from() => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const SizedBox(width: 4),
+              const Icon(Symbols.location_on_rounded,
+                  size: 20, color: Night.warm, fill: 1),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text.rich(
+                  TextSpan(
+                    children: [
+                      if ((_town ?? '').isNotEmpty)
+                        TextSpan(
+                          text: '$_town  ',
+                          style: const TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: Night.text,
+                          ),
+                        ),
+                      TextSpan(text: _spot.how),
+                    ],
+                  ),
+                  style: const TextStyle(
+                      fontSize: 13.5, height: 1.35, color: Night.muted),
+                ),
+              ),
+            ],
+          ),
+          if (widget.spots.all.length > 1) ...[
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final s in widget.spots.all)
+                  Semantics(
+                    button: true,
+                    selected: s == _spot,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => _choose(s),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        height: 42,
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        decoration: BoxDecoration(
+                          color: s == _spot ? Night.warm : Night.card,
+                          borderRadius: BorderRadius.circular(21),
+                        ),
+                        child: Center(
+                          widthFactor: 1,
+                          child: Text(
+                            s.title,
+                            style: TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w700,
+                              color: s == _spot ? Night.onWarm : Night.text,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      );
 
   Widget _hero(Flyby f, DateTime now) {
     final p = f.pass;

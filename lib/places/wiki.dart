@@ -198,6 +198,7 @@ class WikiService {
       pageUrl: page,
       lat: lat,
       lon: lon,
+      qid: j['wikibase_item'] as String?,
     );
   }
 
@@ -355,10 +356,65 @@ class WikiService {
     caseSensitive: false,
   );
 
+  /// Pictures of an album on Commons, the most relevant first.
+  Future<List<String>> _album(String category) async {
+    final name = category
+        .replaceFirst(RegExp(r'^category:', caseSensitive: false), '')
+        .replaceAll('_', ' ')
+        .replaceAll('"', '')
+        .trim();
+    if (name.isEmpty) return const [];
+    Future<List<String>> ask(String word) async {
+      final j = await _getJson(
+        'https://commons.wikimedia.org/w/api.php'
+        '?action=query&format=json&origin=*&generator=search'
+        '&gsrsearch=${Uri.encodeComponent('$word:"$name" filetype:bitmap')}'
+        '&gsrnamespace=6&gsrlimit=30'
+        '&prop=imageinfo&iiprop=url%7Cmime%7Csize&iiurlwidth=960',
+        timeout: const Duration(seconds: 8),
+      );
+      return albumOf(j);
+    }
+
+    final own = await ask('incategory');
+    if (own.length >= 4) return own;
+    return {...own, ...await ask('deepcat')}.toList();
+  }
+
+  /// Usable photographs of a Commons answer in the order of the search.
+  static List<String> albumOf(Map<String, dynamic>? j) {
+    final pages = [
+      for (final p in (j?['query']?['pages'] as Map?)?.values ?? const [])
+        if (p is Map<String, dynamic>) p,
+    ]..sort((a, b) =>
+        ((a['index'] as num?) ?? 99).compareTo((b['index'] as num?) ?? 99));
+    final wide = <String>[], tall = <String>[];
+    for (final p in pages) {
+      if (_junkFile.hasMatch('${p['title']}')) continue;
+      final ii = (p['imageinfo'] as List?)?.firstOrNull;
+      if (ii is! Map || ii['mime'] != 'image/jpeg') continue;
+      final w = (ii['width'] as num?) ?? 0, h = (ii['height'] as num?) ?? 0;
+      final u = (ii['thumburl'] ?? ii['url']) as String?;
+      if (u == null || u.isEmpty || w < 640 || h == 0 || w / h > 3) continue;
+      (w >= h ? wide : tall).add(u);
+    }
+    return [...wide, ...tall];
+  }
+
+  static const _wideWords = [
+    'park', 'garden', 'forest', 'wood', 'nature_reserve', 'zoo', 'cemetery',
+    'beach', 'golf', 'theme_park', 'lake', 'water',
+  ];
+
+  /// How far from the tapped point a picture may be taken.
+  static int reachOf(String? category) =>
+      _wideWords.any((category ?? '').toLowerCase().contains) ? 800 : 160;
+
   /// Commons files geolocated around the point — accepted ONLY when the
   /// title passes [nameMatches].
-  Future<List<String>> commonsNear(double lat, double lon, String name) =>
-      _commonsAround(lat, lon, name).catchError((_) => const <String>[]);
+  Future<List<String>> commonsNear(double lat, double lon, String name,
+          {String? category}) =>
+      _commonsAround(lat, lon, name, radiusM: reachOf(category)).catchError((_) => const <String>[]);
 
   Future<List<String>> _commonsAround(
     double lat,
@@ -370,7 +426,7 @@ class WikiService {
       'https://commons.wikimedia.org/w/api.php'
       '?action=query&format=json&origin=*'
       '&generator=geosearch&ggscoord=$lat%7C$lon'
-      '&ggsradius=${radiusM.clamp(10, 10000)}&ggslimit=30&ggsnamespace=6'
+      '&ggsradius=${radiusM.clamp(10, 10000)}&ggslimit=60&ggsnamespace=6'
       '&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=960',
       timeout: const Duration(seconds: 7),
     );
@@ -435,7 +491,7 @@ class WikiService {
     final isLandmark = const [
       'monument', 'memorial', 'attraction', 'castle', 'fort', 'museum',
       'historic', 'church', 'cathedral', 'tower', 'palace', 'artwork',
-      'ruins', 'archaeological',
+      'ruins', 'archaeological', ..._wideWords,
     ].any(cls.contains);
 
     final langOrder = <String>[
@@ -451,7 +507,7 @@ class WikiService {
     // (a) Strict Commons geosearch — extra angles of THIS place.
     final commonsF = commonsEarly ?? (placeName.isNotEmpty &&
             (isCityLike || isLandmark || placeName.length >= 4)
-        ? _commonsAround(lat, lon, placeName)
+        ? _commonsAround(lat, lon, placeName, radiusM: reachOf(category))
         : Future<List<String>>.value(const []));
     commonsF.then((l) {
       if (l.isNotEmpty) onPhotos?.call(l, 2);
@@ -475,7 +531,8 @@ class WikiService {
     if (imageFile == null && commonsTag != null && commonsTag.isNotEmpty) {
       if (commonsTag.toLowerCase().startsWith('file:')) {
         imageFile = commonsTag;
-      } else if (!commonsTag.contains('/')) {
+      } else if (!commonsTag.toLowerCase().startsWith('category:') &&
+          !commonsTag.contains('/')) {
         imageFile = 'File:$commonsTag';
       }
     }
@@ -561,7 +618,21 @@ class WikiService {
       onPhotos?.call([pageImage], 1);
     }
 
-    // 3 ── collect the strict geosearch photos (already running).
+    // 3 ── the album of the place, found by its tag, entity or article.
+    final page = ent == null && sum?.qid != null && !isCityLike
+        ? await _entityFull(sum!.qid!)
+        : ent;
+    final tagged = commonsTag != null &&
+            commonsTag.toLowerCase().startsWith('category:')
+        ? commonsTag
+        : null;
+    final named = page == null ? null : _bestClaim(page.claims, 'P373');
+    final album = tagged ?? (named is String ? named : null);
+    if (album != null && !isCityLike) {
+      final got = await _album(album);
+      if (got.isNotEmpty) onPhotos?.call(got.take(12).toList(), 2);
+      photos.addAll(got);
+    }
     photos.addAll(await commonsF);
 
     // 4 ── Resolve File: titles → thumb URLs (ONE batched call) and the
@@ -595,7 +666,7 @@ class WikiService {
     final unique = <String>[];
     for (final p in photos) {
       if (seen.add(p)) unique.add(p);
-      if (unique.length >= 8) break;
+      if (unique.length >= 14) break;
     }
 
     final small = await smallF;
@@ -634,7 +705,7 @@ class WikiService {
       name: name.trim(),
       langOrder: <String>[locale, 'ru', 'fr', 'en'].toSet().toList(),
       isCityLike: _cityWords.any(cls.contains),
-      isLandmark: _landmarkWords.any(cls.contains),
+      isLandmark: [..._landmarkWords, ..._wideWords].any(cls.contains),
     );
     if (s == null) return null;
     final w = PlaceWiki(
@@ -780,8 +851,10 @@ class _Sum {
     this.pageUrl,
     this.lat,
     this.lon,
+    this.qid,
   });
   final String title;
+  final String? qid;
   final String lang;
   final String? description;
   final String? extract;

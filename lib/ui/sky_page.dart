@@ -16,10 +16,12 @@ class SkyPage extends StatefulWidget {
     super.key,
     required this.lat,
     required this.lon,
+    required this.spots,
     this.where,
   });
 
   final double lat, lon;
+  final SkySpots spots;
   final Future<String?>? where;
 
   @override
@@ -253,7 +255,7 @@ class _SkyPageState extends State<SkyPage> {
                     text: pt('overOpen'),
                     onTap: () => openLuxPage<void>(
                       context,
-                      OverheadPage(lat: widget.lat, lon: widget.lon),
+                      OverheadPage(spots: widget.spots),
                     ),
                   ),
                 ),

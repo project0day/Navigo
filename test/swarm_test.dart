@@ -3,7 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:navigo/core/sky.dart';
 import 'package:navigo/places/space.dart';
 import 'package:navigo/places/swarm.dart';
-import 'package:navigo/ui/earth_page.dart';
+import 'package:navigo/places/world.dart';
 import 'package:navigo/places/traffic.dart';
 
 const _head = 'OBJECT_NAME,OBJECT_ID,EPOCH,MEAN_MOTION,ECCENTRICITY,'
@@ -89,17 +89,16 @@ void main() {
         ('Falcon 9', 'Starlink Group 15-19', 'Vandenberg SFB', true));
   });
 
-  test('a track crosses the date line in one piece', () {
-    final s = NamedSat.readAll('$_head\n'
-            'ISS (ZARYA),1998-067A,2026-12-27T01:00:00.000000,15.49,.0007,51.63,120,80,150,0,U,1,999,1,.0002,.0001,0,0,x')
-        .single;
-    for (var h = 0; h < 4; h++) {
-      final (way, at) = craftWay(s.orbit, DateTime.utc(2026, 12, 27, 2 + h))!;
-      expect(way, hasLength(46));
-      expect(at, way.first);
-      for (var i = 1; i < way.length; i++) {
-        expect((way[i][0] - way[i - 1][0]).abs(), lessThan(12));
-      }
+  test('countries have a name in every language', () async {
+    final w = await World.load();
+    expect(w.countries.length, greaterThan(200));
+    final fr = w.countries.firstWhere((c) => c.names[1] == 'France');
+    expect([for (final l in ['ru', 'en', 'fr', 'es', 'de']) fr.name(l)],
+        ['Франция', 'France', 'France', 'Francia', 'Frankreich']);
+    expect(w.countries.every((c) => c.names.length == 5), isTrue);
+    expect(w.countries.first.from, lessThan(2));
+    for (var i = 0; i < w.borders.length; i += 999) {
+      expect(w.borders[i].abs(), lessThanOrEqualTo(1));
     }
   });
 

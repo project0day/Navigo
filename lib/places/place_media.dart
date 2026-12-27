@@ -201,10 +201,14 @@ class PlaceMedia {
         wiki: Future<PlaceWiki?>.value(hit.wiki),
       );
     }
-    final stored = PlaceStore.get('w|$key', age: const Duration(days: 30));
-    final known = stored is Map<String, dynamic>
-        ? PlaceWiki.fromJson(stored)
-        : null;
+    PlaceWiki? kept(int days) {
+      final j = PlaceStore.get('w2|$key', age: Duration(days: days));
+      return j is Map<String, dynamic> ? PlaceWiki.fromJson(j) : null;
+    }
+
+    // Few pictures may only mean a bad connection: asked again soon.
+    final full = kept(30);
+    final known = full != null && full.photos.length > 2 ? full : kept(2);
     if (known != null) {
       onWiki?.call(known);
       if (known.photos.isNotEmpty) onPhotos?.call(known.photos, 0);
@@ -230,7 +234,7 @@ class PlaceMedia {
       }).catchError((_) {});
     }
     final early = known == null && name.trim().length >= 4
-        ? _wiki.commonsNear(lat, lon, name.trim())
+        ? _wiki.commonsNear(lat, lon, name.trim(), category: category)
         : null;
     final detF = details(
       lat,
@@ -256,7 +260,7 @@ class PlaceMedia {
       final det = r[0] as PlaceDetails;
       final wiki = r[1] as PlaceWiki?;
       if (known == null && wiki != null && wiki.hasAny) {
-        PlaceStore.put('w|$key', wiki.toJson());
+        PlaceStore.put('w2|$key', wiki.toJson());
       }
       // No answer is not an answer: it is asked for again.
       if (det.address.isEmpty) return;

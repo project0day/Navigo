@@ -351,6 +351,43 @@ const Map<String, List<String>> _t = {
   'roadLost': ['+{m} мин', '+{m} min', '+{m} min', '+{m} min', '+{m} Min.'],
   'dayShort': ['д', 'd', 'j', 'd', 'T.'],
   'overTitle': ['Что увижу в небе', 'What I can see', 'Ce que je verrai', 'Qué podré ver', 'Was ich sehen kann'],
+  'spotGps': ['Где я', 'My place', 'Ma position', 'Mi posición', 'Mein Ort'],
+  'spotLast': [
+    'Последнее место',
+    'Last place',
+    'Dernière position',
+    'Última posición',
+    'Letzter Ort'
+  ],
+  'spotMap': [
+    'Центр карты',
+    'Map centre',
+    'Centre de la carte',
+    'Centro del mapa',
+    'Kartenmitte'
+  ],
+  'byGps': ['по GPS', 'by GPS', 'par GPS', 'por GPS', 'per GPS'],
+  'byLast': [
+    'GPS пока нет, взято последнее место',
+    'no GPS yet, last known place',
+    'pas encore de GPS, dernière position',
+    'aún sin GPS, última posición',
+    'noch kein GPS, letzter Ort'
+  ],
+  'byHome': [
+    'по отметке «Дом»',
+    'by your Home pin',
+    'selon votre Maison',
+    'según tu Casa',
+    'nach deinem Zuhause'
+  ],
+  'byMap': [
+    'по центру карты',
+    'by the map centre',
+    'selon le centre de la carte',
+    'según el centro del mapa',
+    'nach der Kartenmitte'
+  ],
   'overOpen': ['Что я увижу в небе', 'What I can see in the sky', 'Ce que je verrai dans le ciel', 'Qué veré en el cielo', 'Was ich am Himmel sehe'],
   'overSub': ['Только то, что видно глазом', 'Only what the eye can see', 'Seulement à l’œil nu', 'Solo a simple vista', 'Nur mit bloßem Auge'],
   'overIss': ['МКС', 'Space station', 'Station spatiale', 'Estación espacial', 'Raumstation ISS'],

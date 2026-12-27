@@ -9,26 +9,16 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/dlog.dart';
 import '../core/sky.dart';
+import '../core/strings.dart';
 import '../places/place_text.dart';
 import '../places/space.dart';
 import '../places/swarm.dart';
+import '../places/world.dart';
 import 'overhead_page.dart';
 import 'page_parts.dart';
 import 'sky_parts.dart';
 
 const _rad = math.pi / 180;
-
-/// Where the globe was left for the flat map, how large it was and which
-/// craft was being followed.
-class EarthExit {
-  const EarthExit(this.lat, this.lon, this.radius, this.craft);
-  final double lat, lon, radius;
-  final NamedSat? craft;
-}
-
-/// Zoom of a web map with the scale of a globe, in its middle.
-double mapZoom(double radius, double lat) =>
-    math.log(radius * math.pi * math.cos(lat * _rad) / 256) / math.ln2;
 
 String craftName(NamedSat s) => switch (s.name) {
   'ISS' => pt('issName'),
@@ -40,24 +30,16 @@ String craftName(NamedSat s) => switch (s.name) {
         .join(' '),
 };
 
-/// The way of the next 45 minutes and the place at [now], longitude first.
-/// Longitudes run on over the date line, so the line never jumps back.
-(List<List<double>>, List<double>)? craftWay(Satellite s, DateTime now) {
-  final t = now.toUtc();
-  final way = <List<double>>[];
-  for (var m = 0; m <= 45; m++) {
-    final p = s.at(t.add(Duration(minutes: m)));
-    if (p == null) continue;
-    final last = way.isEmpty ? p.lon : way.last[0];
-    way.add([last + turnDeg(last, p.lon), p.lat]);
-  }
-  return way.length < 2 ? null : (way, way.first);
-}
-
-/// The turning Earth with day, night, satellites and launches. Zooming in
-/// far enough leads to the map.
+/// The turning Earth with day, night, satellites and launches.
 class EarthPage extends StatefulWidget {
-  const EarthPage({super.key, required this.lat, required this.lon, this.me});
+  const EarthPage({
+    super.key,
+    required this.lat,
+    required this.lon,
+    required this.spots,
+    this.me,
+  });
+  final SkySpots spots;
   final double lat, lon;
   final (double, double)? me;
 
@@ -68,9 +50,8 @@ class EarthPage extends StatefulWidget {
 class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
   late double _lat = widget.lat.clamp(-75.0, 75.0), _lon = widget.lon;
   double _zoom = 1, _zoom0 = 1;
-  bool _left = false;
   double _pull = 0;
-  static const _most = 4.0;
+  static const _most = 14.0;
   double _vx = 0, _vy = 0;
   late final Ticker _spin;
   Duration _spunAt = Duration.zero;
@@ -96,6 +77,16 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
   SatTrack? _track;
   List<Launch>? _launches;
   Launch? _pad;
+
+  World? _world;
+  _Near? _near;
+  double _nearMix = 0;
+  String _nearKey = '';
+  Timer? _nearWait;
+  late final AnimationController _nearIn = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 350),
+  )..addListener(() => setState(() => _nearMix = _nearIn.value));
 
   late final AnimationController _ease;
   (double, double, double) _fromView = (0, 0, 1), _toView = (0, 0, 1);
@@ -130,6 +121,9 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
   }
 
   Future<void> _load() async {
+    World.load().then((w) {
+      if (mounted) setState(() => _world = w);
+    }, onError: (Object e) => DLog.w('sky', 'world $e'));
     Space.I.crafts().then((s) {
       if (mounted) setState(() => _crafts = s);
     });
@@ -167,6 +161,39 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
     }
   }
 
+  /// Asks for a sharp picture of the view once the globe rests.
+  void _sharpen(Size size) {
+    if (_zoom < 1.7) return;
+    final box = _Near.boxFor(_lat, _lon, size, _radius);
+    final key = '$box';
+    if (key == _nearKey) return;
+    _nearKey = key;
+    _nearWait?.cancel();
+    _nearWait = Timer(const Duration(milliseconds: 350), () async {
+      final (w, s, e, n) = box;
+      final got = await (
+        Space.I.ground(w, s, e, n, night: false),
+        Space.I.ground(w, s, e, n, night: true),
+      ).wait;
+      if (!mounted || key != _nearKey) return;
+      if (got.$1 == null || got.$2 == null) return;
+      try {
+        final (a, b) = await (decodeImage(got.$1!), decodeImage(got.$2!)).wait;
+        if (!mounted || key != _nearKey) {
+          a.dispose();
+          b.dispose();
+          return;
+        }
+        final old = _near;
+        setState(() => _near = _Near(box, a, b));
+        old?.dispose();
+        _nearIn.forward(from: 0);
+      } catch (e) {
+        DLog.w('sky', 'ground $e');
+      }
+    });
+  }
+
   void _fly(double lat, double lon, double zoom, int ms) {
     _spin.stop();
     _fromView = (_lat, _lon, _zoom);
@@ -199,7 +226,7 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
     if (p == null) return _say();
     if (_picked != null) unawaited(_pick(null));
     setState(() => _chased = s);
-    _fly(p.lat, p.lon, _zoom.clamp(1.2, 1.6), 900);
+    _fly(p.lat, p.lon, _zoom.clamp(1.2, 6.0), 900);
   }
 
   /// Keeps the chosen craft in the middle.
@@ -320,15 +347,6 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
     unawaited(_pick(best));
   }
 
-  /// Down to the flat map at the same place and scale.
-  void _dive() {
-    if (_left) return;
-    _left = true;
-    _spin.stop();
-    _ease.stop();
-    Navigator.of(context).pop(EarthExit(_lat, _lon, _radius, _chased));
-  }
-
   DateTime? get _old {
     final e = _swarm?.epoch;
     return e != null && DateTime.now().difference(e).inDays > 4 ? e : null;
@@ -340,6 +358,9 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
   @override
   void dispose() {
     _ease.dispose();
+    _nearIn.dispose();
+    _nearWait?.cancel();
+    _near?.dispose();
     _swarm?.close();
     _clock?.cancel();
     _spin.dispose();
@@ -392,15 +413,8 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
           final base = math.min(w * 0.54, h * 0.33);
           final ready = _shader != null;
           _radius = base * _zoom;
-          // Close to the map everything but the globe steps aside.
-          final near = Curves.easeInOut.transform(
-            ((_zoom - 1.7) / 1.4).clamp(0.0, 1.0),
-          );
-          final center = _center = Offset(w / 2, h * (0.40 + 0.10 * near));
-          Widget aside(Widget child) => IgnorePointer(
-            ignoring: near > 0.5,
-            child: Opacity(opacity: 1 - near, child: child),
-          );
+          final center = _center = Offset(w / 2, h * 0.40);
+          _sharpen(Size(w, h));
           return Stack(
             fit: StackFit.expand,
             children: [
@@ -415,7 +429,6 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
                     _pull = 0;
                   },
                   onScaleUpdate: (d) {
-                    if (_left) return;
                     setState(() {
                       _zoom = (_zoom0 * d.scale).clamp(0.8, _most);
                       if (_chased != null) {
@@ -429,10 +442,8 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
                         _radius,
                       );
                     });
-                    if (_zoom >= _most) _dive();
                   },
                   onScaleEnd: (d) {
-                    if (_left) return;
                     final v = d.velocity.pixelsPerSecond;
                     if (_chased != null ||
                         v.distance < 60 ||
@@ -457,6 +468,10 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
                                 night: _night!,
                                 clouds: _clouds ?? _blank,
                                 fires: _fires ?? _blank,
+                                near: _near,
+                                nearMix: _nearMix,
+                                blank: _blank,
+                                world: _world,
                                 lights: _lightsOn,
                                 cloudsOn: _cloudsOn && _clouds != null,
                                 firesOn: _firesOn && _fires != null,
@@ -477,52 +492,48 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
               ),
               Align(
                 alignment: Alignment.topCenter,
-                child: aside(
-                  SafeArea(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                      child: Row(
-                        children: [
-                          const NightBack(),
-                          const SizedBox(width: 14),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  pt('earthTitle'),
-                                  style: const TextStyle(
-                                    fontSize: 21,
-                                    fontWeight: FontWeight.w800,
-                                    color: Night.text,
-                                  ),
+                child: SafeArea(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+                    child: Row(
+                      children: [
+                        const NightBack(),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                pt('earthTitle'),
+                                style: const TextStyle(
+                                  fontSize: 21,
+                                  fontWeight: FontWeight.w800,
+                                  color: Night.text,
                                 ),
-                                Text(
-                                  _fault ??
-                                      (_cloudsOn || _firesOn
-                                          ? pt('earthDate', {
-                                              'd': dayMonth(
-                                                now.subtract(
-                                                  const Duration(hours: 30),
-                                                ),
+                              ),
+                              Text(
+                                _fault ??
+                                    (_cloudsOn || _firesOn
+                                        ? pt('earthDate', {
+                                            'd': dayMonth(
+                                              now.subtract(
+                                                const Duration(hours: 30),
                                               ),
-                                            })
-                                          : _swarmOn && _old != null
-                                          ? pt('satDate', {
-                                              'd': dayMonth(_old!),
-                                            })
-                                          : '${dayMonth(at)}, ${hm(at)}'),
-                                  style: const TextStyle(
-                                    fontSize: 13.5,
-                                    color: Night.muted,
-                                  ),
+                                            ),
+                                          })
+                                        : _swarmOn && _old != null
+                                        ? pt('satDate', {'d': dayMonth(_old!)})
+                                        : '${dayMonth(at)}, ${hm(at)}'),
+                                style: const TextStyle(
+                                  fontSize: 13.5,
+                                  color: Night.muted,
                                 ),
-                              ],
-                            ),
+                              ),
+                            ],
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -531,25 +542,20 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
                 left: 14,
                 right: 14,
                 bottom: 14 + MediaQuery.paddingOf(context).bottom,
-                child: aside(
-                  Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      _panel(at),
-                      const SizedBox(height: 10),
-                      NightButton(
-                        icon: Symbols.explore_rounded,
-                        text: pt('overOpen'),
-                        onTap: () => openLuxPage<void>(
-                          context,
-                          OverheadPage(
-                            lat: widget.me?.$1 ?? widget.lat,
-                            lon: widget.me?.$2 ?? widget.lon,
-                          ),
-                        ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _panel(at),
+                    const SizedBox(height: 10),
+                    NightButton(
+                      icon: Symbols.explore_rounded,
+                      text: pt('overOpen'),
+                      onTap: () => openLuxPage<void>(
+                        context,
+                        OverheadPage(spots: widget.spots),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
             ],
@@ -751,6 +757,49 @@ class _EarthPageState extends State<EarthPage> with TickerProviderStateMixin {
   );
 }
 
+/// A sharp picture of a part of the ground.
+class _Near {
+  const _Near(this.box, this.day, this.night);
+
+  /// West, south, east, north.
+  final (double, double, double, double) box;
+  final ui.Image day, night;
+
+  void dispose() {
+    day.dispose();
+    night.dispose();
+  }
+
+  /// The view with some room, in steps, so that small moves need no new one.
+  static (double, double, double, double) boxFor(
+    double lat,
+    double lon,
+    Size size,
+    double radius,
+  ) {
+    final seen = math.min(1.0, size.height * 0.45 / radius);
+    final half = math.asin(seen) / _rad * 1.15;
+    final step = half > 24
+        ? 15.0
+        : half > 10
+        ? 5.0
+        : 2.0;
+    double down(double v) => (v / step).floorToDouble() * step;
+    double up(double v) => (v / step).ceilToDouble() * step;
+    final s = math.max(-90.0, down(lat - half));
+    final n = math.min(90.0, up(lat + half));
+    final side = math.asin(math.min(1.0, size.width / 2 / radius)) / _rad;
+    final across = math.min(
+        70.0, side * 1.15 / math.cos(math.min(70, lat.abs() + half * 0.6) * _rad));
+    return (
+      math.max(-180.0, down(lon - across)),
+      s,
+      math.min(180.0, up(lon + across)),
+      n,
+    );
+  }
+}
+
 /// Projection of the globe on the screen.
 class GlobeView {
   const GlobeView(this.center, this.radius, this.lat, this.lon);
@@ -811,6 +860,10 @@ class _GlobePainter extends CustomPainter {
     required this.night,
     required this.clouds,
     required this.fires,
+    required this.near,
+    required this.nearMix,
+    required this.blank,
+    required this.world,
     required this.lights,
     required this.cloudsOn,
     required this.firesOn,
@@ -827,6 +880,10 @@ class _GlobePainter extends CustomPainter {
 
   final ui.FragmentShader shader;
   final ui.Image day, night, clouds, fires;
+  final _Near? near;
+  final double nearMix;
+  final ui.Image blank;
+  final World? world;
   final bool lights, cloudsOn, firesOn;
   final GlobeView view;
   final SwarmFrame? frame;
@@ -850,10 +907,17 @@ class _GlobePainter extends CustomPainter {
       view.lat * _rad, view.lon * _rad,
       sLat * _rad, sLon * _rad,
       lights ? 1.0 : 0.0, cloudsOn ? 1.0 : 0.0, firesOn ? 1.0 : 0.0,
+      near?.box.$1 ?? 0,
+      near?.box.$2 ?? 0,
+      near?.box.$3 ?? 1,
+      near?.box.$4 ?? 1,
+      near == null ? 0.0 : nearMix,
     ]) {
       shader.setFloat(i++, v);
     }
-    for (final (k, img) in [day, night, clouds, fires].indexed) {
+    for (final (k, img) in [
+      day, night, clouds, fires, near?.day ?? blank, near?.night ?? blank, //
+    ].indexed) {
       shader.setImageSampler(k, img, filterQuality: FilterQuality.medium);
     }
     canvas.drawRect(
@@ -864,6 +928,10 @@ class _GlobePainter extends CustomPainter {
       Paint()..shader = shader,
     );
 
+    if (world case final w?) {
+      _borders(canvas, size, w);
+      _names(canvas, size, w);
+    }
     if (me case (final a, final b)) {
       final s = view.spot(a, b);
       if (s.$2 > 0) {
@@ -878,6 +946,81 @@ class _GlobePainter extends CustomPainter {
     if (chased case final s?) _craft(canvas, size, s);
     if (picked case final t?) _orbit(canvas, size, t);
     _launches(canvas, size);
+  }
+
+  void _borders(Canvas canvas, Size size, World w) {
+    final b = w.borders;
+    final cc = math.cos(view.lat * _rad), sc = math.sin(view.lat * _rad);
+    final cl = math.cos(view.lon * _rad), sl = math.sin(view.lon * _rad);
+    final r = view.radius, cx = view.center.dx, cy = view.center.dy;
+    final out = Float32List(b.length ~/ 3 * 2);
+    var n = 0;
+    for (var i = 0; i < b.length; i += 6) {
+      final h = b[i] * cl + b[i + 1] * sl, z = b[i + 2];
+      if (z * sc + h * cc < 0.02) continue;
+      final x = cx + (b[i + 1] * cl - b[i] * sl) * r;
+      final y = cy - (z * cc - h * sc) * r;
+      if (x < -60 || y < -60 || x > size.width + 60 || y > size.height + 60) {
+        continue;
+      }
+      final h2 = b[i + 3] * cl + b[i + 4] * sl;
+      out[n++] = x;
+      out[n++] = y;
+      out[n++] = cx + (b[i + 4] * cl - b[i + 3] * sl) * r;
+      out[n++] = cy - (b[i + 5] * cc - h2 * sc) * r;
+    }
+    canvas.drawRawPoints(
+      ui.PointMode.lines,
+      Float32List.sublistView(out, 0, n),
+      Paint()
+        ..color = Colors.white.withValues(alpha: 0.34)
+        ..strokeWidth = r > 700 ? 1.1 : 0.7,
+    );
+  }
+
+  static final Map<String, TextPainter> _texts = {};
+  static String _lang = '';
+
+  void _names(Canvas canvas, Size size, World w) {
+    final lang = S.current.languageCode;
+    if (lang != _lang) {
+      for (final t in _texts.values) {
+        t.dispose();
+      }
+      _texts.clear();
+      _lang = lang;
+    }
+    final zoom = math.log(view.radius * math.pi / 256) / math.ln2;
+    final taken = <Rect>[];
+    for (final c in w.countries) {
+      if (c.from > zoom + 0.8) break;
+      final s = view.spot(c.lat, c.lon);
+      if (s.$2 < 0.3 || !(Offset.zero & size).contains(s.$1)) continue;
+      final big = c.rank <= 2;
+      final t = _texts[c.names[1]] ??= TextPainter(
+        textDirection: TextDirection.ltr,
+        textAlign: TextAlign.center,
+        maxLines: 2,
+        text: TextSpan(
+          text: c.name(lang),
+          style: TextStyle(
+            fontSize: big ? 13.5 : 12,
+            height: 1.1,
+            fontWeight: big ? FontWeight.w800 : FontWeight.w600,
+            color: Colors.white,
+            shadows: const [Shadow(blurRadius: 5), Shadow(blurRadius: 2)],
+          ),
+        ),
+      )..layout(maxWidth: 110);
+      final box = Rect.fromCenter(
+        center: s.$1,
+        width: t.width + 8,
+        height: t.height + 4,
+      );
+      if (taken.any(box.overlaps)) continue;
+      taken.add(box);
+      t.paint(canvas, s.$1 - Offset(t.width / 2, t.height / 2));
+    }
   }
 
   void _swarm(Canvas canvas, SwarmFrame f) {

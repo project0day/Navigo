@@ -24,7 +24,6 @@ import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
 import '../core/lux_theme.dart';
-import '../core/sky.dart' show NamedSat;
 import '../core/strings.dart';
 import '../core/suncalc.dart';
 import '../map/location_stream.dart';
@@ -78,6 +77,7 @@ import 'route_steps_page.dart';
 import 'saved_sheet.dart';
 import 'search_page.dart';
 import 'settings_sheet.dart';
+import 'overhead_page.dart' show SkySpot, SkySpots, SpotKind;
 import 'sky_page.dart';
 import 'street_view.dart';
 import 'transit_page.dart';
@@ -118,7 +118,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   late final SpeedLimits limits = SpeedLimits(overpass);
   late final CameraStore cameras = CameraStore(overpass);
   bool _overcast = false;
-  Timer? _craftTick;
   DateTime _sunAt = DateTime(2000), _flowAt = DateTime(2000);
   double _sunSaid = -1e9, _sunHushed = -1;
   final Set<String> _roadSaid = {};
@@ -186,10 +185,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   final ValueNotifier<double> _bearing = ValueNotifier(0);
   late final ZoomFling _fling =
-      ZoomFling(onCam: (v) {
-    MapMotion.touch();
-    engine.onMomentum(v);
-  }, onTouch: engine.placeNames.cancel);
+      ZoomFling(onCam: engine.onMomentum, onTouch: engine.placeNames.cancel);
 
   double? _camT0, _camZ0, _camZ1, _camLast, _camGap;
   ml.CameraPosition? _camP0, _camP1;
@@ -551,7 +547,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         state.navPhase == NavPhase.rerouting;
     final dev = state.deviceHeading;
     final bearing = (custom && !navActive && dev != null) ? dev : heading;
-    final sig = '$kind|$custom|$lat,$lon,$bearing';
+    final sig = custom ? '$kind|$lat,$lon,$bearing' : '$kind';
     if (sig == _puckSig) return;
     _puckSig = sig;
     engine.setPuck(
@@ -599,7 +595,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _guide(f, state);
       return;
     }
-    setState(put);
+    // A phone that lies still changes nothing on the screen.
+    if (!_hasRealFix || _locating || la != lat || lo != lon ||
+        (f.speed * 3.6 - state.speedKmh).abs() > 0.5) {
+      setState(put);
+    } else {
+      put();
+    }
     state.speedKmh = f.speed * 3.6;
     _syncPuck(state);
     if (firstFix && _restoredCamera && _farFromCamera(la, lo)) {
@@ -968,7 +970,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             // next launch opens exactly here, not in Paris.
             onCameraIdle: _onCameraIdlePersist,
             onCameraMove: (pos) {
-              MapMotion.touch();
               if (navCam.following) {
                 if ((_bearing.value - pos.bearing).abs() > 1.2) {
                   _bearing.value = pos.bearing;
@@ -1452,7 +1453,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     SchedulerBinding.instance.removeTimingsCallback(_onTimings);
     _bearing.dispose();
-    _craftTick?.cancel();
     _scrimGuard?.cancel();
     _compassSub?.cancel();
     _boundState?.removeListener(_syncFavorites);

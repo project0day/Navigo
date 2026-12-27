@@ -44,7 +44,6 @@ const String kTransitSrc = 'lux-transit';
 const String kCamSrc = 'lux-cams';
 const String kJamSrc = 'lux-jam';
 const String kEventSrc = 'lux-event';
-const String kCraftSrc = 'lux-craft';
 const String kBldSrc = 'lux-bldsel';
 
 /// Layer properties cross the platform channel, whose codec cannot encode
@@ -515,7 +514,7 @@ class MapEngine {
       } catch (_) {}
     }
     for (final src in const [
-      kRouteSrc, kJamSrc, kEventSrc, kCraftSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
+      kRouteSrc, kJamSrc, kEventSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
       kTransitSrc, kCamSrc, kBldSrc, kTailSrc,
     ]) {
       try {
@@ -926,76 +925,6 @@ class MapEngine {
 
   /// Slow parts painted over the route: line and level.
   /// Accidents, closures and works that lie on the route.
-  /// A station or a ship over the map, [way] is its track of longitude and
-  /// latitude. An empty [way] takes it away.
-  Future<void> drawCraft(List<List<double>> way, List<double> at,
-      String label) async {
-    final c = _c;
-    if (c == null || !_styleReady) return;
-    final data = _fc([
-      if (way.isNotEmpty) ...[
-        feature('LineString', way),
-        feature('Point', at, {'n': label}),
-      ],
-    ]);
-    try {
-      await c.setGeoJsonSource(kCraftSrc, data);
-    } catch (_) {
-      if (way.isEmpty) return;
-      try {
-        await c.addGeoJsonSource(kCraftSrc, data);
-        await c.addLineLayer(
-          kCraftSrc,
-          'ov-craft-way',
-          const LineLayerProperties(
-            lineColor: '#ffc16b',
-            lineWidth: 2.2,
-            lineDasharray: ['literal', [0.1, 2.4]],
-            lineCap: 'round',
-          ),
-          filter: ['==', ['geometry-type'], 'LineString'],
-          maxzoom: 9,
-          enableInteraction: false,
-        );
-        await c.addCircleLayer(
-          kCraftSrc,
-          'ov-craft',
-          const CircleLayerProperties(
-            circleRadius: 7,
-            circleColor: '#ffc16b',
-            circleStrokeWidth: 8,
-            circleStrokeColor: '#ffc16b',
-            circleStrokeOpacity: 0.28,
-          ),
-          filter: ['has', 'n'],
-          maxzoom: 9,
-          enableInteraction: false,
-        );
-        await c.addSymbolLayer(
-          kCraftSrc,
-          'ov-craft-name',
-          const SymbolLayerProperties(
-            textField: ['get', 'n'],
-            textFont: ['literal', ['Noto Sans Bold']],
-            textSize: 14,
-            textOffset: ['literal', [0, -1.5]],
-            textAnchor: 'bottom',
-            textColor: '#ffffff',
-            textHaloColor: '#10141d',
-            textHaloWidth: 2,
-            textAllowOverlap: true,
-            textIgnorePlacement: true,
-          ),
-          filter: ['has', 'n'],
-          maxzoom: 9,
-          enableInteraction: false,
-        );
-      } catch (e) {
-        DLog.w('sky', 'craft layer $e');
-      }
-    }
-  }
-
   Future<void> drawEvents(List<RoadEvent> events) async {
     final c = _c;
     if (c == null || !_styleReady) return;
@@ -1471,11 +1400,6 @@ class MapEngine {
       );
     } catch (_) {}
   }
-
-  /// North up and flat, as the globe shows it.
-  Future<void> jumpTo(LatLng target, double zoom) async =>
-      _c?.moveCamera(CameraUpdate.newCameraPosition(
-          CameraPosition(target: target, zoom: zoom)));
 
   Future<void> moveTo(LatLng target, {double? zoom, Duration duration = const Duration(milliseconds: 700)}) async {
     final c = _c;

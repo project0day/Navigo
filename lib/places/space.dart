@@ -2,6 +2,7 @@
 /// daily pictures of the whole Earth.
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
@@ -191,6 +192,39 @@ class Space {
       '$_wms&LAYERS=VIIRS_NOAA20_CorrectedReflectance_TrueColor'
           '&FORMAT=image/jpeg&TIME=${_yesterday()}',
       const Duration(hours: 10));
+
+  /// Only the latest pieces of ground stay on the disk.
+  Future<void> _trim() async {
+    try {
+      final dir = Directory('${(await getTemporaryDirectory()).path}/sky');
+      final all = [
+        await for (final f in dir.list())
+          if (f is File && f.path.contains('ground_')) (f, f.statSync().modified),
+      ]..sort((a, b) => b.$2.compareTo(a.$2));
+      for (final (f, _) in all.skip(60)) {
+        await f.delete();
+      }
+    } catch (_) {}
+  }
+
+  /// A sharp piece of the ground by day or by night, NASA, 500 m a pixel.
+  Future<Uint8List?> ground(
+      double west, double south, double east, double north,
+      {required bool night}) {
+    final name = 'ground_${night ? 'n' : 'd'}_${west}_${south}_${east}_$north.jpg';
+    unawaited(_trim());
+    final wide = (east - west) >= (north - south);
+    final w = wide ? 2200 : (2200 * (east - west) / (north - south)).round();
+    final h = wide ? (2200 * (north - south) / (east - west)).round() : 2200;
+    return fetch(
+      name,
+      'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS'
+      '&REQUEST=GetMap&VERSION=1.1.1&SRS=EPSG:4326'
+      '&BBOX=$west,$south,$east,$north&WIDTH=$w&HEIGHT=$h&FORMAT=image/jpeg'
+      '&STYLES=&LAYERS=${night ? 'VIIRS_Black_Marble&TIME=2016-01-01' : 'BlueMarble_ShadedRelief_Bathymetry'}',
+      const Duration(days: 60),
+    );
+  }
 
   Future<Uint8List?> firePicture() => fetch(
       'earth_fires.png',
