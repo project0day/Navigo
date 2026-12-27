@@ -13,26 +13,43 @@ for and nothing to pay.
 
 ## Screens
 
-Atlas by day, Onyx by night — the same city at four scales, from the
-motorway grid down to individual POI chips.
+Paris and Berlin, by night and by day.
 
 <table>
   <tr>
-    <td align="center">
-      <img src="docs/screens/atlas-city-2km.jpg" width="228" alt="Atlas theme, city scale"><br>
-      <b>Atlas</b> · 2 km — road hierarchy, ring motorways, rail
+    <td align="center" valign="top">
+      <img src="docs/screens/paris-lines-dark.jpg" width="228" alt="Paris, metro and RER lines on the dark map"><br>
+      Paris metro and RER, each line in its own colour
     </td>
-    <td align="center">
-      <img src="docs/screens/atlas-poi-200m.jpg" width="228" alt="Atlas theme, POI chips"><br>
-      <b>Atlas</b> · 200 m — category chips over the old centre
+    <td align="center" valign="top">
+      <img src="docs/screens/paris-guidance-dark.jpg" width="228" alt="Turn-by-turn guidance in Paris on the dark map"><br>
+      Guidance with the speed limit and arrival time
     </td>
-    <td align="center">
-      <img src="docs/screens/onyx-region-200km.jpg" width="228" alt="Onyx theme, regional scale"><br>
-      <b>Onyx</b> · 200 km — the night network at country scale
+    <td align="center" valign="top">
+      <img src="docs/screens/paris-berlin-dark.jpg" width="228" alt="Paris to Berlin with fastest, toll-free and shortest routes"><br>
+      Paris to Berlin: fastest, toll-free or shortest
     </td>
-    <td align="center">
-      <img src="docs/screens/onyx-poi-100m.jpg" width="228" alt="Onyx theme, POI chips"><br>
-      <b>Onyx</b> · 100 m — muted chips on charcoal
+    <td align="center" valign="top">
+      <img src="docs/screens/berlin-lines-dark.jpg" width="228" alt="Berlin trams, U-Bahn and S-Bahn on the dark map"><br>
+      Berlin trams, U-Bahn and S-Bahn
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/screens/berlin-lines-light.jpg" width="228" alt="Berlin transit lines on the light map"><br>
+      The same city by day
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/screens/berlin-museums-light.jpg" width="228" alt="Museum Island in Berlin with place badges"><br>
+      Museum Island up close
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/screens/air-fires-light.jpg" width="228" alt="Air quality and fire hot spots over western Europe"><br>
+      Air quality and fires of the last 24 hours
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/screens/layers-light.jpg" width="228" alt="Map layers sheet"><br>
+      Map layers, one tap each
     </td>
   </tr>
 </table>

@@ -320,7 +320,10 @@ class NetBuilder {
   late final List<NetLine> _lines;
 
   static const _cell = 40.0, _step = 30.0;
-  double get _reach => kind == NetKind.rail ? 13 : 15;
+  /// How far apart, in metres, two tracks of one line and of different lines
+  /// may be to count as one.
+  double get _reach => kind == NetKind.rail ? 20 : 15;
+  double get _apart => kind == NetKind.rail ? 9 : 15;
 
   double _lat0 = 0, _lon0 = 0, _kx = 1;
   static const _ky = 111320.0;
@@ -343,7 +346,7 @@ class NetBuilder {
     _lat0 = first[0];
     _lon0 = first[1];
     _kx = _ky * math.cos(_lat0 * math.pi / 180);
-    final runs = _chain(_runs());
+    final runs = _prune(_chain(_runs()));
     _face(runs);
     return NetShape(
       [for (final r in runs) ..._features(r)],
@@ -366,7 +369,7 @@ class NetBuilder {
       final row = <_Piece?>[];
       final fresh = <_Piece>[];
       for (final (x0, y0, x1, y1) in _cut(_ways[id]!)) {
-        final twin = _near(x0, y0, x1, y1, id);
+        final twin = _near(x0, y0, x1, y1, id, on[id]!);
         if (twin != null) {
           twin.lines.addAll(on[id]!);
           row.add(null);
@@ -392,7 +395,7 @@ class NetBuilder {
         final r = run;
         run = null;
         if (r == null) return;
-        r.pts = _joined(r.pts, way);
+        r.pts = _joined(r.pts, way, r.lines);
         out.add(r);
       }
 
@@ -482,7 +485,8 @@ class NetBuilder {
     }
   }
 
-  _Piece? _near(double x0, double y0, double x1, double y1, int way) {
+  _Piece? _near(double x0, double y0, double x1, double y1, int way,
+      Set<int> lines) {
     final x = (x0 + x1) / 2, y = (y0 + y1) / 2;
     final a = math.atan2(y1 - y0, x1 - x0);
     _Piece? best;
@@ -492,7 +496,7 @@ class NetBuilder {
       if (!p.beside(x, y)) continue;
       final (nx, ny) = p.nearest(x, y);
       final d = math.sqrt((nx - x) * (nx - x) + (ny - y) * (ny - y));
-      if (d >= bd) continue;
+      if (d >= bd || d > _apart && !p.lines.any(lines.contains)) continue;
       final turn = (math.atan2(p.y1 - p.y0, p.x1 - p.x0) - a).abs() % math.pi;
       if (math.min(turn, math.pi - turn) > 0.45) continue;
       bd = d;
@@ -502,12 +506,13 @@ class NetBuilder {
   }
 
   /// Ends that stop beside a dropped twin are led onto the line kept.
-  List<(double, double)> _joined(List<(double, double)> pts, int way) {
+  List<(double, double)> _joined(
+      List<(double, double)> pts, int way, Set<int> lines) {
     (double, double)? link((double, double) e) {
       (double, double)? best;
       var bd = _reach + 6;
       for (final p in _around(e.$1, e.$2)) {
-        if (p.way == way) continue;
+        if (p.way == way || !p.lines.any(lines.contains)) continue;
         final n = p.nearest(e.$1, e.$2);
         final d = math.sqrt(math.pow(n.$1 - e.$1, 2) + math.pow(n.$2 - e.$2, 2));
         if (d < 0.5) return null;
@@ -558,6 +563,45 @@ class NetBuilder {
       out.add(_Run(_thin(pts), runs[i].lines));
     }
     return out;
+  }
+
+  /// Sidings and crossovers at stations: short ends that lead nowhere.
+  List<_Run> _prune(List<_Run> runs) {
+    if (kind == NetKind.bus) return runs;
+    var list = runs;
+    for (var pass = 0; pass < 2; pass++) {
+      final ends = <(int, int), int>{};
+      for (final r in list) {
+        for (final p in [r.pts.first, r.pts.last]) {
+          ends.update(_at(p), (n) => n + 1, ifAbsent: () => 1);
+        }
+      }
+      bool stub(_Run r) {
+        var len = 0.0;
+        for (var i = 1; i < r.pts.length; i++) {
+          len += math.sqrt(math.pow(r.pts[i].$1 - r.pts[i - 1].$1, 2) +
+              math.pow(r.pts[i].$2 - r.pts[i - 1].$2, 2));
+          if (len > 160) return false;
+        }
+        bool free((double, double) e) =>
+            ends[_at(e)] == 1 && !list.any((o) => o != r && _touches(o, e));
+        return free(r.pts.first) || free(r.pts.last);
+      }
+
+      final kept = [for (final r in list) if (!stub(r)) r];
+      if (kept.length == list.length || kept.isEmpty) break;
+      list = _chain(kept);
+    }
+    return list;
+  }
+
+  static bool _touches(_Run r, (double, double) e) {
+    for (var i = 1; i < r.pts.length; i++) {
+      final a = r.pts[i - 1], b = r.pts[i];
+      final n = _Piece(a.$1, a.$2, b.$1, b.$2, 0, const {}).nearest(e.$1, e.$2);
+      if ((n.$1 - e.$1).abs() < 2 && (n.$2 - e.$2).abs() < 2) return true;
+    }
+    return false;
   }
 
   static List<(double, double)> _thin(List<(double, double)> p) {
@@ -658,6 +702,8 @@ class NetBuilder {
     }
   }
 
+  static final _night = RegExp(r'^N\d');
+
   static const _plain = {
     'train': '#5B6B8C',
     'metro': '#3E6FB5',
@@ -684,7 +730,12 @@ class NetBuilder {
     final n = groups.length;
     final tight = n > 6 ? 6 / n : 1.0;
     for (final (i, g) in groups.entries.indexed) {
-      final refs = {for (final l in g.value) if (l.ref.isNotEmpty) l.ref};
+      var refs = {for (final l in g.value) if (l.ref.isNotEmpty) l.ref};
+      if (kind == NetKind.bus) {
+        // Night buses are named only where no day line runs.
+        final day = refs.where((r) => !_night.hasMatch(r)).toSet();
+        if (day.isNotEmpty) refs = day;
+      }
       yield {
         'type': 'Feature',
         'geometry': {'type': 'LineString', 'coordinates': coords},
@@ -693,8 +744,8 @@ class NetBuilder {
           'd': lift(g.key),
           't': luma(g.key) > 0.62 ? '#1B2230' : '#FFFFFF',
           'o': (i - (n - 1) / 2) * tight,
-          'r': refs.length > 5
-              ? '${refs.take(5).join(' · ')} …'
+          'r': refs.length > 4
+              ? '${refs.take(4).join(' · ')} …'
               : refs.join(' · '),
         },
       };
