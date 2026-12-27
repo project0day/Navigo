@@ -288,6 +288,7 @@ extension _HomeCover on _HomeScreenState {
             state.navPhase == NavPhase.navigating ||
             state.navPhase == NavPhase.rerouting)) {
       await engine.drawRoute(state.routeLine);
+      await _syncJams(state);
       if (state.traveledLine.length >= 2) {
         await engine.drawTraveled(state.traveledLine);
       }

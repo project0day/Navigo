@@ -19,7 +19,7 @@ class PlaceTranslit {
   final Map<String, String> _memo = {};
   bool _enabled = false;
   Timer? _timer;
-  bool _busy = false;
+  bool _busy = false, _moved = false;
   int _lastSig = 0;
   int _retries = 0;
 
@@ -36,7 +36,10 @@ class PlaceTranslit {
   }
 
   /// Any camera motion postpones the pending refresh.
-  void cancel() => _timer?.cancel();
+  void cancel() {
+    _timer?.cancel();
+    _moved = true;
+  }
 
   void _arm(MapLibreMapController c, Duration d) {
     _timer?.cancel();
@@ -48,6 +51,7 @@ class PlaceTranslit {
   Future<void> _refresh(MapLibreMapController c) async {
     if (!_enabled || _busy) return;
     _busy = true;
+    _moved = false;
     final sw = Stopwatch()..start();
     try {
       final raw = await c.querySourceFeatures('openmaptiles', 'place', [
@@ -87,6 +91,9 @@ class PlaceTranslit {
         DLog.w('translit', 'same ${q}ms ${raw.length}');
         return;
       }
+      // Labels laid out anew in the middle of a gesture cost frames; the next
+      // stop asks again.
+      if (_moved) return;
       _lastSig = sig;
       if (_retries-- > 0) _arm(c, const Duration(milliseconds: 2000));
       await c.setGeoJsonSource(kPlaceTrSource, {

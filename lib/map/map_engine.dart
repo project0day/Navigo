@@ -40,6 +40,7 @@ const String kIncSrc = 'lux-inc';
 const String kPuckSrc = 'lux-puck';
 const String kTransitSrc = 'lux-transit';
 const String kCamSrc = 'lux-cams';
+const String kJamSrc = 'lux-jam';
 const String kBldSrc = 'lux-bldsel';
 
 /// Layer properties cross the platform channel, whose codec cannot encode
@@ -140,6 +141,7 @@ class MapEngine {
   void attach(MapLibreMapController c) {
     _c = c;
     _styleReady = false;
+    _jamSig = '';
     _streetBuilt = false;
     _pegBuilt = false;
     _momentum = null;
@@ -385,6 +387,7 @@ class MapEngine {
     final c = _c;
     if (c == null) return;
     _styleReady = true;
+    _jamSig = '';
     _streetBuilt = false;
     _pegBuilt = false;
     try {
@@ -496,7 +499,7 @@ class MapEngine {
     final traveledHex = lightMap ? '#9AA6B8' : '#5E6B80';
 
     for (final id in const [
-      'ov-route-casing', 'ov-route-line', 'ov-route-traveled',
+      'ov-route-casing', 'ov-route-line', 'ov-jam', 'ov-route-traveled',
       'ov-route-tail',
       'ov-sel-halo', 'ov-sel-core', 'ov-pins', 'ov-favs', 'ov-fav-names',
       'ov-incidents', 'ov-puck',
@@ -508,7 +511,7 @@ class MapEngine {
       } catch (_) {}
     }
     for (final src in const [
-      kRouteSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
+      kRouteSrc, kJamSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
       kTransitSrc, kCamSrc, kBldSrc, kTailSrc,
     ]) {
       try {
@@ -915,6 +918,46 @@ class MapEngine {
     }
   }
 
+  String _jamSig = '';
+
+  /// Slow parts painted over the route: line and level.
+  Future<void> drawJams(List<(List<List<double>>, int)> parts) async {
+    final c = _c;
+    if (c == null || !_styleReady) return;
+    final sig = parts
+        .map((p) => '${p.$2}${p.$1.first}${p.$1.length}')
+        .join('|');
+    if (sig == _jamSig) return;
+    final data = _fc([
+      for (final (l, level) in parts)
+        feature('LineString', _line(l), {'v': level}),
+    ]);
+    try {
+      await c.setGeoJsonSource(kJamSrc, data);
+      _jamSig = sig;
+    } catch (_) {
+      if (parts.isEmpty) return;
+      try {
+        await c.addGeoJsonSource(kJamSrc, data);
+        await c.addLineLayer(
+          kJamSrc,
+          'ov-jam',
+          const LineLayerProperties(
+            lineColor: MapExtras.flowColour,
+            lineWidth: ['interpolate', ['linear'], ['zoom'], 6, 3, 12, 4.5, 17, 9],
+            lineCap: 'round',
+            lineJoin: 'round',
+          ),
+          belowLayerId: 'ov-route-traveled',
+          enableInteraction: false,
+        );
+        _jamSig = sig;
+      } catch (e) {
+        DLog.w('traffic', 'jam layer $e');
+      }
+    }
+  }
+
   Future<void> drawTraveled(List<List<double>> line) async {
     final c = _c;
     if (c == null || !_styleReady) return;
@@ -1090,7 +1133,7 @@ class MapEngine {
     try {
       final feats = await c.queryRenderedFeatures(
         math.Point<double>(screenPoint.dx, screenPoint.dy),
-        [..._poiLayers, if (extras.hasStops) MapExtras.stopLayer],
+        [..._poiLayers, ...extras.tapLayers],
         null,
       );
       if (feats.isEmpty) return null;

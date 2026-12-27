@@ -4,13 +4,17 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 class Fire {
-  const Fire(this.lat, this.lon, this.count, this.power, this.seen);
+  const Fire(this.lat, this.lon, this.count, this.power, this.seen,
+      [this.from = 0]);
   final double lat, lon;
 
   /// Satellite pixels merged here, and their radiated power in MW.
   final int count;
   final double power;
   final DateTime seen;
+
+  /// The zoom it shows from: far away only the strongest of a crowd does.
+  final int from;
 }
 
 /// Hot spots of the last 24 hours seen by the VIIRS satellites, NASA FIRMS.
@@ -142,6 +146,66 @@ class FireService {
             s.$4.isAfter(f.seen) ? s.$4 : f.seen);
       }
     }
-    return [for (final f in out) if (f.count > 1 || f.power >= 1.5) f];
+    return thin([for (final f in out) if (f.count > 1 || f.power >= 1.5) f]);
   }
+
+  static const _apart = 46.0, _all = 11;
+
+  /// Gives every fire the zoom where it is the strongest within a badge.
+  static List<Fire> thin(List<Fire> all) {
+    var rest = [...all]..sort((a, b) => b.power.compareTo(a.power));
+    final out = <Fire>[];
+    final kept = <(double, double)>[];
+    for (var z = 0; z <= _all && rest.isNotEmpty; z++) {
+      final world = 512.0 * (1 << z);
+      final grid = <(int, int), List<(double, double)>>{};
+      bool put(double x, double y) {
+        final px = x * world, py = y * world;
+        final gx = px ~/ _apart, gy = py ~/ _apart;
+        for (var i = gx - 1; i <= gx + 1; i++) {
+          for (var j = gy - 1; j <= gy + 1; j++) {
+            for (final o in grid[(i, j)] ?? const <(double, double)>[]) {
+              final dx = o.$1 - px, dy = o.$2 - py;
+              if (dx * dx + dy * dy < _apart * _apart) return false;
+            }
+          }
+        }
+        (grid[(gx, gy)] ??= []).add((px, py));
+        return true;
+      }
+
+      for (final k in kept) {
+        put(k.$1, k.$2);
+      }
+      final later = <Fire>[];
+      for (final f in rest) {
+        final x = (f.lon + 180) / 360;
+        final s = math.sin(f.lat.clamp(-85, 85) * math.pi / 180);
+        final y = 0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi);
+        if (z < _all && !put(x, y)) {
+          later.add(f);
+          continue;
+        }
+        kept.add((x, y));
+        out.add(Fire(f.lat, f.lon, f.count, f.power, f.seen, z));
+      }
+      rest = later;
+    }
+    return out;
+  }
+
+  /// What a view at [zoom] needs, with some room to move and zoom in.
+  static List<Fire> near(List<Fire> all, double lat, double lon, double zoom) {
+    final far = room(zoom);
+    return [
+      for (final f in all)
+        if (f.from <= zoom.floor() + 1 &&
+            (f.lat - lat).abs() < far &&
+            (f.lon - lon).abs() < far)
+          f,
+    ];
+  }
+
+  static double room(double zoom) =>
+      math.max(1.5, 1000 / math.pow(2, zoom.floor()));
 }

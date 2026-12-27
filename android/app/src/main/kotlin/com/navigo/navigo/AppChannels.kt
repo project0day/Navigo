@@ -43,6 +43,7 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
     init {
         SatTiles.install(context)
         RoadsChannel(context, engine)
+        PlaceIndex(context, messenger)
         Desk.attach(context, messenger)
         nav.setMethodCallHandler(::onNav)
         links.setMethodCallHandler { call, result ->

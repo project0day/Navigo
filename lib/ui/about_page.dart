@@ -179,6 +179,15 @@ class DataPage extends StatelessWidget {
     ('dataTransit', 'Transitous, GTFS, OpenStreetMap (ODbL)'),
     ('dataSky', 'Copernicus CAMS, Open-Meteo (CC BY 4.0), NASA FIRMS'),
     (
+      'dataTraffic',
+      'Bison Futé, DIR, Bordeaux Métropole, Rennes Métropole, '
+          'Nantes Métropole, Strasbourg, Autobahn GmbH'
+    ),
+    (
+      'dataSpace',
+      'NASA (Blue Marble, Black Marble, GIBS, Moon), CelesTrak, NOAA SWPC'
+    ),
+    (
       'dataPlaces',
       'Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata, '
           'Wikimedia Commons, Mangrove, Alim’confiance'

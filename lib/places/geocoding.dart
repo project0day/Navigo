@@ -11,6 +11,7 @@ import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/strings.dart';
 import '../offline/address_book.dart';
+import '../offline/place_index.dart';
 import 'address.dart';
 import 'place_media.dart';
 import 'place_sources.dart';
@@ -71,9 +72,11 @@ class Geocoding {
         });
 
     // What is on the device needs no network and comes first.
-    final kept = russian || q.length < 3
-        ? const <Found>[]
-        : await AddressBook.I.find(q, near: near);
+    final own = await Future.wait([
+      if (!russian && q.length > 2) AddressBook.I.find(q, near: near),
+      if (q.length > 2) PlaceIndex.find(q, near: near),
+    ]);
+    final kept = [for (final l in own) ...l];
     if (kept.isNotEmpty) {
       yield order(kept, words, anchor: near, near: near);
     }

@@ -33,6 +33,16 @@ const List<String> kTranslitClasses = [
 /// ~21 dp disc on screen.
 const double kChipIconSize = 0.32;
 
+/// Style of the landmark names drawn over the basemap by [MapExtras].
+({String park, String shop, String halo}) landmarkInk(bool dark) {
+  final p = dark ? CartoPalette.night : CartoPalette.day;
+  return (
+    park: p.chipText('a-park'),
+    shop: p.chipText('a-shop'),
+    halo: p.halo,
+  );
+}
+
 const List<String> kCartoPoiLayers = [
   'poi-airport',
   'poi-station',
@@ -71,10 +81,10 @@ const List<String> _hiddenSubclasses = [
   'bicycle_parking',
 ];
 
-/// Tier 1 (z13): large venues by class or subclass.
+/// Tier 1 (z13.4): large venues by class or subclass.
 const List<String> _tier1 = [
   'stadium', 'museum', 'attraction', 'castle', 'monument', 'zoo',
-  'hospital', 'university', 'mall', 'department_store', 'supermarket',
+  'hospital', 'university', 'mall', 'department_store',
   'marketplace', 'theatre', 'cinema', 'aquarium', 'theme_park', 'golf',
   'golf_course', 'racetrack', 'college', 'sports_centre',
 ];
@@ -84,7 +94,7 @@ const List<String> _tier2 = [
   'lodging', 'hotel', 'library', 'town_hall', 'place_of_worship',
   'park', 'garden', 'post', 'police', 'fire_station', 'arts_centre',
   'art_gallery', 'fuel', 'parking', 'pharmacy', 'school', 'courthouse',
-  'embassy', 'swimming', 'camp_site',
+  'embassy', 'swimming', 'camp_site', 'supermarket',
 ];
 
 /// Tier 3 (z16): food, drink and money.
@@ -606,7 +616,7 @@ String buildCartoStyle({
     notTier(_tier1),
     tier(_tier2),
   ], padding: 6);
-  poi('poi-landmark', 13, [
+  poi('poi-landmark', 13.4, [
     'all',
     notTransit,
     tier(_tier1),

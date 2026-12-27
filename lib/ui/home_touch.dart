@@ -190,6 +190,12 @@ extension _HomeTouch on _HomeScreenState {
         await showFireSheet(context, fire);
         return;
       }
+      if (engine.extras.eventAt(coords.latitude, coords.longitude,
+          _metresFor(coords.latitude, 24)) case final event?) {
+        _sheetBusy = false;
+        await showRoadEvent(context, event);
+        return;
+      }
       if (state.car case final car?) {
         final r = _metresFor(coords.latitude, 24);
         if (distanceM(coords.latitude, coords.longitude, car.lat, car.lon) < r) {

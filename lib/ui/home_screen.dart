@@ -38,6 +38,7 @@ import 'about_page.dart';
 import 'map_mark.dart';
 import 'nav_hud.dart';
 import '../places/geocoding.dart';
+import '../places/traffic.dart';
 import '../places/photo_cache.dart';
 import '../places/place_store.dart';
 import '../places/pin_names.dart';
@@ -52,13 +53,16 @@ import '../route/overpass.dart';
 import '../route/route_service.dart';
 import '../route/speed_cameras.dart';
 import '../route/speed_limits.dart';
+import '../route/sun_glare.dart';
 import '../route/transit_model.dart';
 import '../route/transit_service.dart';
 import '../route/transit_session.dart';
 import '../route/voice.dart';
 import '../places/along.dart';
 import '../core/desk.dart';
+import '../offline/place_index.dart';
 import 'along_sheet.dart';
+import 'earth_page.dart';
 import 'go_buttons.dart';
 import 'layers_sheet.dart';
 import 'page_parts.dart';
@@ -73,6 +77,7 @@ import 'route_steps_page.dart';
 import 'saved_sheet.dart';
 import 'search_page.dart';
 import 'settings_sheet.dart';
+import 'sky_page.dart';
 import 'street_view.dart';
 import 'transit_page.dart';
 import 'weather_chip.dart';
@@ -82,6 +87,7 @@ part 'home_cover.dart';
 part 'home_route.dart';
 part 'home_guide.dart';
 part 'home_ride.dart';
+part 'home_sky.dart';
 part 'home_touch.dart';
 part 'home_widgets.dart';
 
@@ -110,6 +116,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Overpass overpass = Overpass();
   late final SpeedLimits limits = SpeedLimits(overpass);
   late final CameraStore cameras = CameraStore(overpass);
+  bool _earthUp = false, _earthArmed = false, _overcast = false;
+  DateTime _sunAt = DateTime(2000), _flowAt = DateTime(2000);
+  double _sunSaid = -1e9, _sunHushed = -1, _jamSaid = -1e9;
   CamWatch? _camWatch;
   bool _camsLoading = false;
   String _camsShown = '';
@@ -439,6 +448,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     location.listen(_take);
     Timer(const Duration(seconds: 20), () {
+      if (mounted && nav == null) unawaited(PlaceIndex.build());
+    });
+    Timer(const Duration(seconds: 20), () {
       if (mounted && !_hasRealFix && _locating) {
         setState(() => _locating = false);
       }
@@ -627,6 +639,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!_mapOnScreen) return;
     _goodCam = engine.cameraPosition ?? _goodCam;
     final target = _goodCam?.target;
+    if (_goodCam case final c?) _maybeEarth(c.zoom);
     if (target != null &&
         (_wxLat == null ||
             WeatherService.cell(target.latitude, target.longitude) !=
@@ -829,13 +842,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       engine.setStreetLayer(state.streetLayer);
     }
     final covered = state.navPhase != NavPhase.idle;
-    final extras = '${state.linesOn}|${state.airOn}|${state.fireOn}|$covered';
+    final extras = '${state.linesOn}|${state.airOn}|${state.fireOn}|'
+        '${state.trafficOn}|$covered';
     if (_appliedExtras != extras) {
       _appliedExtras = extras;
       unawaited(engine.extras.set(
         lines: state.linesOn,
         air: state.airOn,
         fire: state.fireOn,
+        traffic: state.trafficOn,
         hidden: covered,
       ));
     }
@@ -1029,6 +1044,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         _closingNote(state),
                         const SizedBox(height: 10),
                         CameraCard(state: state),
+                        SunCard(
+                          state: state,
+                          onHush: () {
+                            _sunHushed = state.sunAlert?.to ?? -1;
+                            setState(() => state.sunAlert = null);
+                          },
+                        ),
                       ],
                     )
                   : navSheet
@@ -1071,6 +1093,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           WeatherChip(
                             lat: _wxLat ?? _initCam?.lat ?? lat,
                             lon: _wxLon ?? _initCam?.lon ?? lon,
+                            onSky: _openSky,
                           ),
                         ],
                       ],
@@ -1400,7 +1423,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openLayers() async {
-    await showLayersSheet(context);
+    final c = _viewCam();
+    final pick = await showLayersSheet(context,
+        lat: c?.lat ?? lat, lon: c?.lon ?? lon);
+    if (!mounted) return;
+    switch (pick) {
+      case LayerPick.sky:
+        await _openSky();
+      case LayerPick.earth:
+        await _openEarth();
+      case null:
+    }
   }
 
   Future<void> _openSettings() async {

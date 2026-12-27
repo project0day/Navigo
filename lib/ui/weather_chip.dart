@@ -8,6 +8,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../core/strings.dart';
 import '../places/air.dart';
 import '../places/place_text.dart';
+import 'sky_parts.dart';
 import 'widgets.dart';
 
 class Weather {
@@ -125,8 +126,10 @@ class WeatherService {
 /// Small glass chip with the local temperature; a tap unfolds the next
 /// hours, feels-like and wind.
 class WeatherChip extends StatefulWidget {
-  const WeatherChip({super.key, required this.lat, required this.lon});
+  const WeatherChip(
+      {super.key, required this.lat, required this.lon, this.onSky});
   final double lat, lon;
+  final VoidCallback? onSky;
 
   @override
   State<WeatherChip> createState() => _WeatherChipState();
@@ -305,6 +308,39 @@ class _WeatherChipState extends State<WeatherChip> {
                           ),
                       ],
                     ),
+                    if (widget.onSky != null) ...[
+                      const SizedBox(height: 10),
+                      GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: widget.onSky,
+                        child: Container(
+                          height: 44,
+                          padding: const EdgeInsets.fromLTRB(10, 0, 14, 0),
+                          decoration: BoxDecoration(
+                            color: Night.ground,
+                            borderRadius: BorderRadius.circular(22),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              MoonView(
+                                  at: DateTime.now(),
+                                  size: 26,
+                                  south: widget.lat < 0),
+                              const SizedBox(width: 10),
+                              Text(
+                                pt('skyTitle'),
+                                style: const TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w700,
+                                  color: Night.text,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
                 ],
               ),

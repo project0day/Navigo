@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
 
+import '../places/traffic.dart';
+import '../map/map_extras.dart';
 import '../core/app_state.dart';
 import '../core/strings.dart';
 import '../places/place_text.dart';
@@ -402,7 +404,10 @@ class RoutePreviewCard extends StatelessWidget {
             duration: const Duration(milliseconds: 240),
             curve: Curves.easeOutCubic,
             alignment: Alignment.topCenter,
-            child: _badgeCount(state) > 0 || state.incidentsCount > 0
+            child: _badgeCount(state) > 0 ||
+                    state.incidentsCount > 0 ||
+                    state.traffic.jams.isNotEmpty ||
+                    state.traffic.events.isNotEmpty
                 ? Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: _BadgesRow(state: state),
@@ -623,6 +628,18 @@ class _BadgesRow extends StatelessWidget {
       if (a != null && a.hasFerry)
         _badge(Symbols.directions_boat_rounded, S.of('badgeFerry'),
             Colors.teal.shade300),
+      if (state.traffic.jams.isNotEmpty)
+        _badge(
+          Symbols.traffic_rounded,
+          state.traffic.minutes < 1
+              ? '${pt('traffic')}: ${state.formatDistance(state.traffic.jams.fold(0.0, (a, j) => a + j.$2 - j.$1))}'
+              : '${pt('traffic')}: +${state.traffic.minutes} ${S.of('min')}',
+          const Color(0xFFD9502F),
+        ),
+      for (final k in {for (final e in state.traffic.events) e.$2.kind})
+        if (k != RoadEventKind.works)
+          _badge(MapExtras.eventLook(k).$1, pt('ev_${k.name}'),
+              MapExtras.eventLook(k).$2),
       if (state.incidentsCount > 0)
         _badge(
           Symbols.construction_rounded,

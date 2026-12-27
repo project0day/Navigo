@@ -2,7 +2,7 @@ name: navigo
 description: "Navigo: a calm Android navigator with its own map style, voice guidance and offline maps."
 publish_to: 'none'
 
-version: 6.11.0+11903
+version: 6.12.0+11904
 
 environment:
   sdk: ^3.9.2
@@ -63,6 +63,8 @@ flutter:
   uses-material-design: true
   shaders:
     - shaders/pano.frag
+    - shaders/moon.frag
+    - shaders/earth.frag
 
   # The espeak-ng phonemizer tables Piper voices need (~400 KB). Ships as one
   # zip because Flutter cannot declare a directory tree in one line; the app
@@ -70,3 +72,5 @@ flutter:
   assets:
     - assets/tts/espeak-ng-data.zip
     - assets/brand/icon.png
+    - assets/sky/
+    - assets/traffic/

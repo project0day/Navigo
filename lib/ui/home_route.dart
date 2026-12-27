@@ -72,6 +72,8 @@ extension _HomeRoute on _HomeScreenState {
       return;
     }
     final token = ++_routeToken;
+    state.setTraffic(RouteTraffic.none);
+    unawaited(engine.drawJams(const []));
     if (_from != null) _update(() => _from = null);
     state.setDestination(to);
     unawaited(_askHours(state, to));
@@ -140,6 +142,7 @@ extension _HomeRoute on _HomeScreenState {
       await engine.fitLine(r.line);
       await engine.clearSelection();
       _probeIncidents(r.line);
+      unawaited(_probeTraffic(r));
       // ignore: unawaited_futures
       state.addRecent(to);
       if (from != null) _keepTrip(state);
@@ -173,6 +176,9 @@ extension _HomeRoute on _HomeScreenState {
     await _drawEnds(state);
     await engine.fitLine(a.line);
     _probeIncidents(a.line);
+    state.setTraffic(RouteTraffic.none);
+    await engine.drawJams(const []);
+    if (i < _variants.length) unawaited(_probeTraffic(_variants[i]));
   }
 
   /// v5.5: roadworks / closures along the route — asynchronous, never
@@ -337,6 +343,7 @@ extension _HomeRoute on _HomeScreenState {
     _routeToken++;
     context.read<AppState>().resetRoute();
     engine.drawRoute(null);
+    engine.drawJams(const []);
     engine.drawTraveled(const []);
     engine.drawTransit(null);
     engine.setPins(points: []);

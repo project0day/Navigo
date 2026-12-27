@@ -11,6 +11,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../map/style_pack.dart';
+import '../offline/place_index.dart';
 import '../offline/regions.dart';
 import '../offline/road_tiles.dart';
 import 'address_section.dart';
@@ -168,6 +169,7 @@ class _OfflinePageState extends State<OfflinePage> {
             case ml.Success():
               setState(() => _active.remove(key));
               _refreshInstalled();
+              unawaited(PlaceIndex.build());
             case ml.Error():
               failed();
           }

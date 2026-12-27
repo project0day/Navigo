@@ -3,9 +3,12 @@ library;
 
 import 'dart:async';
 
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
+import 'sky_parts.dart';
+import '../route/sun_glare.dart';
 import '../core/app_state.dart';
 import '../core/strings.dart';
 import '../route/maneuver_text.dart';
@@ -246,6 +249,121 @@ class ManeuverBanner extends StatelessWidget {
 }
 
 /// Camera ahead: limit sign, countdown and what to do.
+/// Warns that a low sun will shine into the eyes. A tap puts it away.
+class SunCard extends StatelessWidget {
+  const SunCard({super.key, required this.state, required this.onHush});
+  final AppState state;
+  final VoidCallback onHush;
+
+  @override
+  Widget build(BuildContext context) {
+    final g = state.camAlert == null ? state.sunAlert : null;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 260),
+      layoutBuilder: (now, old) =>
+          Stack(alignment: Alignment.topLeft, children: [...old, ?now]),
+      child: g == null
+          ? const SizedBox.shrink()
+          : GestureDetector(
+              key: ValueKey(g.to.round()),
+              onTap: onHush,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.fromLTRB(16, 11, 16, 11),
+                decoration: BoxDecoration(
+                  color: Night.warm,
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.22),
+                      blurRadius: 14,
+                      offset: const Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Symbols.wb_sunny_rounded,
+                        size: 27, fill: 1, color: Night.onWarm),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _title(g),
+                            style: const TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: Night.onWarm,
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            pt('sunLen', {
+                              'd': state.formatDistance(g.length),
+                              't': hm(g.end),
+                            }),
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w500,
+                              color: Night.onWarm,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+    );
+  }
+
+  static String _title(Glare g) {
+    final wait = g.start.difference(DateTime.now()).inSeconds;
+    return wait < 25
+        ? pt('sunNow')
+        : pt('sunSoon', {'t': '${(wait / 60).ceil()} ${S.of('min')}'});
+  }
+}
+
+/// The road to the finish: driven part, slow traffic and low sun.
+class _TripBar extends CustomPainter {
+  _TripBar(this.done, this.left, this.jams, this.glares, this.ink, this.back);
+  final double done, left;
+  final List<(double, double, int)> jams;
+  final List<Glare> glares;
+  final Color ink, back;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final all = done + left;
+    if (all <= 0) return;
+    void bar(double a, double b, Color c) {
+      final x = (a / all).clamp(0.0, 1.0) * size.width;
+      final y = (b / all).clamp(0.0, 1.0) * size.width;
+      if (y - x < 0.5) return;
+      canvas.drawRect(Rect.fromLTRB(x, 0, y, size.height), Paint()..color = c);
+    }
+
+    canvas.clipRRect(RRect.fromRectAndRadius(
+        Offset.zero & size, Radius.circular(size.height / 2)));
+    bar(0, all, back);
+    for (final g in glares) {
+      bar(g.from, g.to, Night.warm);
+    }
+    for (final (a, b, level) in jams) {
+      bar(a, b, level > 1 ? const Color(0xFFE5402F) : const Color(0xFFF6A02D));
+    }
+    bar(0, done, ink);
+  }
+
+  @override
+  bool shouldRepaint(_TripBar o) =>
+      o.done != done || o.jams != jams || o.glares != glares || o.ink != ink;
+}
+
 class CameraCard extends StatelessWidget {
   const CameraCard({super.key, required this.state});
   final AppState state;
@@ -511,16 +629,15 @@ class _NavHudState extends State<NavHud> {
             ),
             if (expanded) ...[
               const SizedBox(height: 14),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(4),
-                child: LinearProgressIndicator(
-                  value: st.routeMeters <= 0
-                      ? 0
-                      : (1 - st.remainingMeters / st.routeMeters)
-                          .clamp(0.0, 1.0),
-                  minHeight: 5,
-                  backgroundColor: t.surfaceAlt,
-                  color: t.primary,
+              CustomPaint(
+                size: const Size(double.infinity, 6),
+                painter: _TripBar(
+                  math.max(0, st.routeMeters - st.remainingMeters),
+                  st.remainingMeters,
+                  st.traffic.jams,
+                  st.glares,
+                  t.primary,
+                  t.surfaceAlt,
                 ),
               ),
               const SizedBox(height: 12),

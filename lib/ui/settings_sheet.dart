@@ -181,6 +181,16 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
                 _Row(
+                  icon: Symbols.wb_twilight_rounded,
+                  tint: const Color(0xFFE59A2F),
+                  title: pt('sunWarn'),
+                  subtitle: pt('sunWarnSub'),
+                  trailing: _Toggle(
+                    value: state.sunWarnOn,
+                    onChanged: read.setSunWarn,
+                  ),
+                ),
+                _Row(
                   icon: Symbols.vibration_rounded,
                   tint: const Color(0xFFC2459B),
                   title: S.of('hapticsOn'),

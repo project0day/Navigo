@@ -10,9 +10,9 @@ const kLuxAmber = Color(0xFFD98300);
 const kLuxGreen = Color(0xFF2FA24F);
 const kLuxRed = Color(0xFFE0484F);
 
-Future<void> openLuxPage(BuildContext context, Widget page) =>
+Future<T?> openLuxPage<T>(BuildContext context, Widget page) =>
     Navigator.of(context).push(
-      PageRouteBuilder(
+      PageRouteBuilder<T>(
         transitionDuration: const Duration(milliseconds: 320),
         reverseTransitionDuration: const Duration(milliseconds: 240),
         pageBuilder: (_, _, _) => page,

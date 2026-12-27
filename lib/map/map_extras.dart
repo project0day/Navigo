@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -10,7 +11,9 @@ import 'package:material_symbols_icons/symbols.dart';
 import '../core/dlog.dart';
 import '../places/air.dart';
 import '../places/fires.dart';
+import '../places/traffic.dart';
 import 'carto/carto_style.dart';
+import 'landmarks.dart';
 import 'poi_chips.dart';
 import 'transit_net.dart';
 
@@ -20,18 +23,27 @@ class MapExtras {
   final Future<void> Function() _calm;
 
   static const _over = 'road-label';
-  static const stopLayer = 'ln-rail-stops';
+  static const stopLayer = 'ln-rail-stops', _markLayer = 'lm-name';
 
   MapLibreMapController? _c;
   bool _ready = false, _dark = false;
   bool _lines = false, _air = false, _fire = false, _hidden = false;
+  bool _flow = false;
+  Timer? _tick;
+  List<RoadEvent> _events = const [];
   final Set<String> _built = {};
   final Map<String, String> _shown = {};
   int _gen = 0;
   AirGrid? _grid;
   List<Fire> _fires = const [];
 
-  bool get hasStops => _ready && _lines && !_hidden && _built.contains('rail');
+  /// Layers of ours that answer a tap like a basemap place.
+  List<String> get tapLayers => [
+        if (_ready && !_hidden) ...[
+          if (_lines && _built.contains('rail')) stopLayer,
+          if (_built.contains('marks')) _markLayer,
+        ],
+      ];
 
   void attach(MapLibreMapController c) {
     _c = c;
@@ -62,8 +74,14 @@ class MapExtras {
     required bool lines,
     required bool air,
     required bool fire,
+    required bool traffic,
     required bool hidden,
   }) async {
+    _flow = traffic;
+    _tick?.cancel();
+    _tick = traffic && !hidden
+        ? Timer.periodic(const Duration(minutes: 4), (_) => refresh())
+        : null;
     _lines = lines;
     _air = air;
     _fire = fire;
@@ -73,6 +91,8 @@ class MapExtras {
     await _show('bus', const ['ln-bus', 'ln-bus-ref'], lines && !hidden);
     await _show('air', const ['air-img', 'air-num'], air && !hidden);
     await _show('fire', const ['fire-dot'], fire && !hidden);
+    await _show('marks', const [_markLayer], !hidden);
+    await _show('flow', const ['tr-line', 'tr-event'], traffic && !hidden);
     await refresh();
   }
 
@@ -91,7 +111,8 @@ class MapExtras {
     final gen = ++_gen;
     final c = _c, cam = _c?.cameraPosition;
     if (c == null || cam == null || !_ready || _hidden) return;
-    if (!_lines && !_air && !_fire) return;
+    final marks = cam.zoom >= 10.6 && cam.zoom < 14.7;
+    if (!_lines && !_air && !_fire && !_flow && !marks) return;
     final LatLngBounds b;
     try {
       b = await c.getVisibleRegion();
@@ -100,10 +121,12 @@ class MapExtras {
     }
     if (gen != _gen) return;
     await Future.wait([
+      if (marks) _marks(c, b, cam, gen),
       if (_lines && cam.zoom >= 11.2) _net(c, NetKind.rail, b, cam, gen),
       if (_lines && cam.zoom >= 14.2) _net(c, NetKind.bus, b, cam, gen),
       if (_air) _airView(c, b, gen),
       if (_fire) _fireView(c, cam, gen),
+      if (_flow && cam.zoom >= 6.5) _flowView(c, b, cam, gen),
     ]);
   }
 
@@ -115,10 +138,7 @@ class MapExtras {
   static Map<String, dynamic> _fc(List<Map<String, dynamic>> f) =>
       {'type': 'FeatureCollection', 'features': f};
 
-  // ── Transit lines ────────────────────────────────────────────────────
-  Future<void> _net(MapLibreMapController c, NetKind k, LatLngBounds b,
-      CameraPosition cam, int gen) async {
-    final z = TransitNet.zoomOf(k);
+  static List<(int, int)> _tilesFor(LatLngBounds b, CameraPosition cam, int z) {
     final (x0, y0) =
         TransitNet.tileOf(b.northeast.latitude, b.southwest.longitude, z);
     final (x1, y1) =
@@ -126,11 +146,105 @@ class MapExtras {
     final (cx, cy) =
         TransitNet.tileOf(cam.target.latitude, cam.target.longitude, z);
     int far((int, int) t) => (t.$1 - cx).abs() + (t.$2 - cy).abs();
-    final want = [
+    return ([
       for (var x = x0; x <= x1; x++)
         for (var y = y0; y <= y1; y++) (x, y),
-    ]..sort((p, q) => far(p).compareTo(far(q)));
-    final list = want.take(6).toList();
+    ]..sort((p, q) => far(p).compareTo(far(q))))
+        .take(6)
+        .toList();
+  }
+
+  // ── Landmarks ────────────────────────────────────────────────────────
+  Future<void> _marks(MapLibreMapController c, LatLngBounds b,
+      CameraPosition cam, int gen) async {
+    final list = _tilesFor(b, cam, Landmarks.zoom);
+
+    Future<void> draw() async {
+      final got = [
+        for (final t in list)
+          if (Landmarks.I.peek(t.$1, t.$2) != null) t,
+      ];
+      final key = (got.map((g) => '$g').toList()..sort()).join();
+      if (got.isEmpty || key == _shown['marks']) return;
+      await _calm();
+      if (gen != _gen || !_ready) return;
+      try {
+        if (_built.add('marks')) await _addMarks(c);
+        await c.setGeoJsonSource(
+          'lm',
+          _fc([
+            for (final t in got)
+              for (final m in Landmarks.I.peek(t.$1, t.$2)!)
+                {
+                  'type': 'Feature',
+                  'geometry': {
+                    'type': 'Point',
+                    'coordinates': [m.lon, m.lat],
+                  },
+                  'properties': {
+                    'name': m.name,
+                    'class': m.kind == 'park' ? 'park' : 'mall',
+                    'z': m.from,
+                    'w': -m.weight,
+                  },
+                },
+          ]),
+        );
+        _shown['marks'] = key;
+      } catch (e) {
+        DLog.w('marks', 'layer failed $e');
+      }
+    }
+
+    await draw();
+    for (final (i, t) in list.indexed) {
+      if (Landmarks.I.peek(t.$1, t.$2) != null) continue;
+      await Landmarks.I.tile(t.$1, t.$2);
+      if (gen != _gen || !_ready) return;
+      if (i == 0) await draw();
+    }
+    await draw();
+  }
+
+  Future<void> _addMarks(MapLibreMapController c) async {
+    final ink = landmarkInk(_dark);
+    await c.addGeoJsonSource('lm', _fc(const []));
+    await c.addSymbolLayer(
+      'lm',
+      _markLayer,
+      SymbolLayerProperties(
+        iconImage: ['match', ['get', 'class'], 'park', 'a-park', 'a-shop'],
+        iconSize: _byZoom([11, kChipIconSize * 0.8, 13.5, kChipIconSize]),
+        iconPadding: 8,
+        textField: ['get', 'name'],
+        textFont: ['literal', ['Noto Sans Bold']],
+        textSize: _byZoom([11, 11, 14, 12.5]),
+        textAnchor: 'left',
+        textJustify: 'left',
+        textOffset: ['literal', [1.2, 0]],
+        textMaxWidth: 8,
+        textLineHeight: 1.05,
+        textPadding: 4,
+        textOptional: false,
+        textColor: ['match', ['get', 'class'], 'park', ink.park, ink.shop],
+        textHaloColor: ink.halo,
+        textHaloWidth: 1.6,
+        symbolSortKey: ['get', 'w'],
+      ),
+      belowLayerId: 'place-suburb',
+      minzoom: 10.6,
+      // From here on the basemap has the names itself.
+      maxzoom: 14.5,
+      filter: ['>=', ['zoom'], ['get', 'z']],
+      enableInteraction: false,
+    );
+  }
+
+  // ── Transit lines ────────────────────────────────────────────────────
+  Future<void> _net(MapLibreMapController c, NetKind k, LatLngBounds b,
+      CameraPosition cam, int gen) async {
+    final z = TransitNet.zoomOf(k);
+    final list = _tilesFor(b, cam, z);
 
     Future<void> draw() async {
       final got = [
@@ -417,6 +531,182 @@ class MapExtras {
   static String _hex(Color c) =>
       '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
 
+  // ── Traffic ──────────────────────────────────────────────────────────
+  static const flowColour = [
+    'match', ['get', 'v'],
+    1, '#F6A02D',
+    2, '#E5402F',
+    3, '#9C1B1F',
+    '#45B36B',
+  ];
+
+  Future<List<String>> _roads(MapLibreMapController c) async {
+    try {
+      final got = await c.queryRenderedFeaturesInRect(
+          const Rect.fromLTWH(0, 0, 4000, 4000), const ['road-shield'], null);
+      return [
+        for (final f in got)
+          if (f case {'properties': {'ref': final String r}}) r,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> _flowView(MapLibreMapController c, LatLngBounds b,
+      CameraPosition cam, int gen) async {
+    final s = b.southwest.latitude, w = b.southwest.longitude;
+    final n = b.northeast.latitude, e = b.northeast.longitude;
+    final city = cam.zoom >= 10.5;
+    final (flows, events) =
+        await Traffic.I.inside(s, w, n, e, await _roads(c), city: city);
+    if (gen != _gen || !_ready) return;
+    final key = '$city|${flows.length}|${events.length}|'
+        '${flows.fold(0, (a, f) => (a * 31 + f.level) & 0xFFFFFF)}|'
+        '${events.fold(0.0, (a, v) => a + v.lat)}';
+    if (key == _shown['flow']) return;
+    final data = await _flowJson(flows, events);
+    await _calm();
+    if (gen != _gen || !_ready) return;
+    try {
+      if (_built.add('flow')) await _addFlow(c);
+      await c.setGeoJsonSource('tr-line', data.$1);
+      await c.setGeoJsonSource('tr-event', data.$2);
+      _shown['flow'] = key;
+      _events = events;
+      if (!_flow || _hidden) {
+        await _show('flow', const ['tr-line', 'tr-event'], false);
+      }
+      DLog.w('traffic', 'lines=${flows.length} events=${events.length}');
+    } catch (e) {
+      DLog.w('traffic', 'layer failed $e');
+    }
+  }
+
+  static Future<(Map<String, dynamic>, Map<String, dynamic>)> _flowJson(
+          List<RoadFlow> flows, List<RoadEvent> events) =>
+      Isolate.run(() => (
+            _fc([
+              for (final f in flows)
+                {
+                  'type': 'Feature',
+                  'geometry': {
+                    'type': 'LineString',
+                    'coordinates': [
+                      for (var i = 0; i + 1 < f.line.length; i += 2)
+                        [f.line[i + 1], f.line[i]],
+                    ],
+                  },
+                  'properties': {'v': f.level, 'f': f.fine ? 1 : 0},
+                },
+            ]),
+            _fc([
+              for (final e in events)
+                {
+                  'type': 'Feature',
+                  'geometry': {
+                    'type': 'Point',
+                    'coordinates': [e.lon, e.lat],
+                  },
+                  'properties': {'k': e.kind.name, 'p': e.kind.index},
+                },
+            ]),
+          ));
+
+  Future<void> _addFlow(MapLibreMapController c) async {
+    for (final k in RoadEventKind.values) {
+      final (icon, tint) = eventLook(k);
+      await c.addImage('tr-${k.name}', await _sign(icon, tint));
+    }
+    await c.addGeoJsonSource('tr-line', _fc(const []));
+    await c.addGeoJsonSource('tr-event', _fc(const []));
+    await c.addLineLayer(
+      'tr-line',
+      'tr-line',
+      LineLayerProperties(
+        lineColor: flowColour,
+        lineWidth: _byZoom([7, 1.4, 11, 2.2, 14, 3.6, 17, 6]),
+        // Both directions of one road lie side by side.
+        lineOffset: _byZoom(
+          [9, 0.4, 13, 1.6, 17, 4],
+          (v) => ['*', ['-', 1, ['get', 'f']], v],
+        ),
+        lineOpacity: ['match', ['get', 'v'], 0, 0.72, 0.95],
+        lineSortKey: ['get', 'v'],
+        lineCap: 'round',
+        lineJoin: 'round',
+      ),
+      belowLayerId: _built.contains('bus')
+          ? 'ln-bus'
+          : _built.contains('rail')
+              ? 'ln-rail-case'
+              : _over,
+      enableInteraction: false,
+    );
+    await c.addSymbolLayer(
+      'tr-event',
+      'tr-event',
+      SymbolLayerProperties(
+        iconImage: ['concat', 'tr-', ['get', 'k']],
+        iconSize: _byZoom([7, kChipIconSize * 0.62, 12, kChipIconSize]),
+        iconPadding: 1,
+        symbolSortKey: ['get', 'p'],
+      ),
+      enableInteraction: false,
+    );
+  }
+
+  static (IconData, Color) eventLook(RoadEventKind k) => switch (k) {
+        RoadEventKind.accident => (
+            Symbols.car_crash_rounded,
+            const Color(0xFFD93A32)
+          ),
+        RoadEventKind.closed => (
+            Symbols.block_rounded,
+            const Color(0xFFB3261E)
+          ),
+        RoadEventKind.jam => (Symbols.traffic_rounded, const Color(0xFFE5702F)),
+        RoadEventKind.hazard => (
+            Symbols.warning_rounded,
+            const Color(0xFFE09A1F)
+          ),
+        RoadEventKind.works => (
+            Symbols.construction_rounded,
+            const Color(0xFFC77700)
+          ),
+      };
+
+  static Future<Uint8List> _sign(IconData icon, Color tint) =>
+      _draw((c, s) {
+        final o = Offset(s / 2, s / 2);
+        c.drawCircle(o, s * 0.46, Paint()..color = Colors.white);
+        c.drawCircle(o, s * 0.41, Paint()..color = tint);
+        _glyph(c, icon, s, s * 0.56, Colors.white);
+      });
+
+  /// The road event within [reach] metres of a tap.
+  RoadEvent? eventAt(double lat, double lon, double reach) {
+    if (!_flow || _hidden || !_built.contains('flow')) return null;
+    return _nearest(_events, lat, lon, reach, (e) => (e.lat, e.lon));
+  }
+
+  static T? _nearest<T>(List<T> all, double lat, double lon, double reach,
+      (double, double) Function(T) at) {
+    T? best;
+    var bd = reach;
+    final k = math.cos(lat * math.pi / 180);
+    for (final f in all) {
+      final (a, o) = at(f);
+      final dy = (a - lat) * 111320, dx = (o - lon) * 111320 * k;
+      final d = math.sqrt(dx * dx + dy * dy);
+      if (d < bd) {
+        bd = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
   // ── Fires ────────────────────────────────────────────────────────────
   Future<void> _fireView(
       MapLibreMapController c, CameraPosition cam, int gen) async {
@@ -426,11 +716,16 @@ class MapExtras {
       DLog.w('fire', 'no data');
       return;
     }
-    if (gen != _gen || !_ready || identical(got, _fires)) return;
-    final key = '${got.length}|${got.isEmpty ? '' : got.first.lat}';
+    if (gen != _gen || !_ready) return;
+    final at = cam.target;
+    final step = FireService.room(cam.zoom) / 2;
+    final key = '${got.length}|${cam.zoom.floor()}|'
+        '${(at.latitude / step).round()}|${(at.longitude / step).round()}';
     if (key == _shown['fire']) return;
     await _calm();
     if (gen != _gen || !_ready) return;
+    final spots =
+        FireService.near(got, at.latitude, at.longitude, cam.zoom);
     try {
       if (_built.add('fire')) {
         await c.addImage('fire-spot', await _flame());
@@ -447,29 +742,31 @@ class MapExtras {
               14, _byPower(0.8, 1.4),
             ],
             iconAllowOverlap: true,
+            iconIgnorePlacement: true,
             symbolSortKey: ['get', 'p'],
           ),
+          filter: ['>=', ['zoom'], ['get', 'z']],
           enableInteraction: false,
         );
       }
       await c.setGeoJsonSource(
         'fire',
         _fc([
-          for (final f in got)
+          for (final f in spots)
             {
               'type': 'Feature',
               'geometry': {
                 'type': 'Point',
                 'coordinates': [f.lon, f.lat],
               },
-              'properties': {'p': f.power},
+              'properties': {'p': f.power, 'z': f.from},
             },
         ]),
       );
-      _fires = got;
+      _fires = spots;
       _shown['fire'] = key;
       if (!_fire || _hidden) await _show('fire', const ['fire-dot'], false);
-      DLog.w('fire', 'spots=${got.length}');
+      DLog.w('fire', 'spots=${spots.length}/${got.length}');
     } catch (e) {
       DLog.w('fire', 'layer failed $e');
     }
@@ -498,17 +795,8 @@ class MapExtras {
   /// The fire within [reach] metres of a tap.
   Fire? fireAt(double lat, double lon, double reach) {
     if (!_fire || _hidden || !_built.contains('fire')) return null;
-    Fire? best;
-    var bd = reach;
-    final k = math.cos(lat * math.pi / 180);
-    for (final f in _fires) {
-      final dy = (f.lat - lat) * 111320, dx = (f.lon - lon) * 111320 * k;
-      final d = math.sqrt(dx * dx + dy * dy);
-      if (d < bd) {
-        bd = d;
-        best = f;
-      }
-    }
-    return best;
+    final z = (_c?.cameraPosition?.zoom ?? 20).floor();
+    return _nearest([for (final f in _fires) if (f.from <= z) f], lat, lon,
+        reach, (f) => (f.lat, f.lon));
   }
 }

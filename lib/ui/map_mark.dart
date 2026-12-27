@@ -3,8 +3,11 @@ import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/strings.dart';
 import '../places/air.dart';
+import '../map/map_extras.dart';
 import '../places/fires.dart';
 import '../places/place_text.dart';
+import '../places/traffic.dart';
+import 'sky_parts.dart';
 import 'widgets.dart';
 
 /// The app name written on the map. A tap opens the data credits.
@@ -188,6 +191,56 @@ Future<void> showFireSheet(BuildContext context, Fire f) => showLuxSheet(
             Text(pt('fireNote'),
                 style: TextStyle(
                     fontSize: 13, height: 1.4, color: t.textMuted)),
+          ],
+        );
+      },
+    );
+
+Future<void> showRoadEvent(BuildContext context, RoadEvent e) => showLuxSheet(
+      context: context,
+      tag: 'road',
+      builder: (context) {
+        final t = luxThemeOf(context);
+        final (icon, tint) = MapExtras.eventLook(e.kind);
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 30, color: tint, fill: 1),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    [pt('ev_${e.kind.name}'), if (e.road.isNotEmpty) e.road]
+                        .join(' · '),
+                    style: TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w800,
+                        color: t.onBackground),
+                  ),
+                ),
+                IconButton(
+                  tooltip: S.of('close'),
+                  onPressed: () => Navigator.of(context).pop(),
+                  icon: const Icon(Symbols.close_rounded),
+                ),
+              ],
+            ),
+            if (e.text.isNotEmpty) ...[
+              const SizedBox(height: 10),
+              Text(e.text,
+                  style: TextStyle(
+                      fontSize: 15, height: 1.4, color: t.onBackground)),
+            ],
+            if (e.until case final u?) ...[
+              const SizedBox(height: 10),
+              Text(pt('evUntil', {'t': '${dayMonth(u)}, ${hm(u)}'}),
+                  style: TextStyle(fontSize: 14, color: t.textMuted)),
+            ],
+            const SizedBox(height: 14),
+            Text(pt('evSource'),
+                style: TextStyle(fontSize: 13, color: t.textMuted)),
           ],
         );
       },

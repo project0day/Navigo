@@ -73,6 +73,10 @@ extension _HomeGuide on _HomeScreenState {
     state.speedKmh = n.speed * 3.6;
     state.speedLimitKmh = off ? null : limits.at(n.s);
     _watchCams(n, state, off);
+    if (transitRide == null) {
+      _watchSun(n, state, off);
+      _watchTraffic(n, state, off);
+    }
     if (transitRide == null) _watchClosing(state);
     final next = n.next, after = n.afterNext;
     final goal = transitRide?.leg.toName ?? state.destination?.name ?? '';
@@ -300,6 +304,7 @@ extension _HomeGuide on _HomeScreenState {
       ],
     );
     if (!mounted) return;
+    _resetWatch(state);
     state.startNavigating();
     await navCam.start('nav-puck-${_guidePuck(state)}', r.line);
     if (!mounted) return;
@@ -314,6 +319,7 @@ extension _HomeGuide on _HomeScreenState {
     NavNotifications.keepScreenOn(true);
     NavNotifications.requestPermissions();
     location.guide(true);
+    unawaited(PlaceIndex.hold(true));
     _take(NavFix(lat: lat, lon: lon, time: DateTime.now()));
     NavNotifications.allowPip(true);
     if (navCam.live) await navCam.follow(true);
@@ -353,6 +359,8 @@ extension _HomeGuide on _HomeScreenState {
       driven: driven,
     );
     unawaited(engine.drawRoute(r.line));
+    unawaited(engine.drawJams(const []));
+    unawaited(_probeTraffic(r));
     unawaited(engine.drawTraveled(const []));
     if (state.mode == TravelMode.car) {
       unawaited(limits.load(n.track));
@@ -477,6 +485,7 @@ extension _HomeGuide on _HomeScreenState {
     st.remainingMeters = 0;
     st.remainingSeconds = 0;
     st.camAlert = null;
+    st.sunAlert = null;
     if (st.mode == TravelMode.car && _hasRealFix) {
       unawaited(st.setCar(LuxPlace(
         name: pt('myCar'),
@@ -508,6 +517,7 @@ extension _HomeGuide on _HomeScreenState {
     _navOverview = false;
     limits.clear();
     location.guide(false);
+    unawaited(PlaceIndex.hold(false));
     NavNotifications.allowPip(false);
     NavNotifications.stop();
     NavNotifications.keepScreenOn(false);
@@ -605,6 +615,7 @@ extension _HomeGuide on _HomeScreenState {
     if (!mounted) return;
     state.resetRoute();
     await engine.drawRoute(null);
+    await engine.drawJams(const []);
     await engine.drawTraveled(const []);
     await engine.drawTransit(null);
     await engine.setPins(points: []);

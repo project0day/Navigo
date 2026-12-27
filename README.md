@@ -72,10 +72,18 @@ Paris and Berlin, by night and by day.
   side where they share a street; buses appear closer in.
 - **Air and fires.** The European air quality index as a map layer, and the
   last 24 hours of NASA satellite hot spots.
+- **Traffic without a key.** Live flow and closures from road authorities:
+  French state roads, Bordeaux, Rennes, Nantes, Strasbourg and German
+  motorways. Jams ahead appear on the route.
+- **Sky and Earth.** The Moon day by day, sunset and golden hour, space station
+  flybys and aurora chances; the Earth right now with city lights, clouds and
+  fires; the way to a dark sky for stargazing.
+- **Sun in your eyes.** Guidance warns before a stretch that heads straight
+  into a low sun.
 - **Places.** Search, opening hours, photos, open reviews, lists of places,
   street panoramas and recent aerial imagery.
-- **Offline.** Downloaded areas, routing inside them, French addresses and
-  on-device voices.
+- **Offline.** Downloaded areas with search for streets and places, routing
+  inside them, French addresses and on-device voices.
 - **Home, work and car** on the launcher icon and in a widget with travel
   times. Monthly distance, time and fuel.
 - **Five languages:** English, Spanish, German, French and Russian.
@@ -137,6 +145,10 @@ before downloading regions.
   on the map from OpenStreetMap.
 - Weather and air quality: Open-Meteo (CC BY 4.0) with Copernicus CAMS data.
   Fires: NASA FIRMS (VIIRS).
+- Traffic: Bison Futé and the DIR road offices, Bordeaux Métropole, Rennes
+  Métropole, Nantes Métropole, Strasbourg, Autobahn GmbH.
+- Sky and Earth: NASA Blue Marble, Black Marble, GIBS and lunar imagery,
+  orbits from CelesTrak, geomagnetic index from NOAA SWPC.
 - Voice: sherpa-onnx (Apache-2.0) with Piper models downloaded on demand. The
   espeak-ng tables in `assets/tts/` are GPL-3.0; every voice keeps its licence.
 
