@@ -86,7 +86,7 @@ class TransitNet {
   }
 
   NetTile _keep(String key, NetTile t) {
-    if (_mem.length > 24) _mem.remove(_mem.keys.first);
+    if (_mem.length > 48) _mem.remove(_mem.keys.first);
     return _mem[key] = t;
   }
 

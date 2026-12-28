@@ -19,6 +19,8 @@ import '../places/pin_names.dart';
 import '../places/place_text.dart';
 import '../places/search_text.dart';
 import '../route/travel_times.dart';
+import 'found_sheet.dart';
+import 'kind_art.dart';
 import 'place_sheet.dart' show placeCategoryIcon;
 import 'widgets.dart';
 
@@ -28,6 +30,7 @@ Future<LuxPlace?> openPlaceSearch(BuildContext context,
         String? hint,
         bool withDevice = false,
         ValueChanged<PastTrip>? onTrip,
+        ValueChanged<FoundList>? onList,
         String? kind,
         LuxPlace? around}) =>
     Navigator.of(context).push<LuxPlace>(
@@ -39,6 +42,7 @@ Future<LuxPlace?> openPlaceSearch(BuildContext context,
           hint: hint,
           withDevice: withDevice,
           onTrip: onTrip,
+          onList: onList,
           kind: kind,
           around: around,
         ),
@@ -53,9 +57,13 @@ class PlaceSearchPage extends StatefulWidget {
     this.hint,
     this.withDevice = false,
     this.onTrip,
+    this.onList,
     this.kind,
     this.around,
   });
+
+  /// Places of one kind go to the map; the page closes.
+  final ValueChanged<FoundList>? onList;
 
   /// Opens on places of this kind near [around].
   final String? kind;
@@ -182,6 +190,12 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     final res =
         at == null ? null : await _nearby.find(key, at.lat, at.lon);
     if (!mounted || token != _token) return;
+    final onList = widget.onList;
+    if (onList != null && res != null && res.isNotEmpty) {
+      onList(FoundList(key, res));
+      Navigator.of(context).pop();
+      return;
+    }
     setState(() {
       _remote = res ?? [];
       _busy = false;
@@ -255,7 +269,9 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
 
   Future<void> _searchRemote(String q, {bool submitted = false}) async {
     final kind = kindIn(q);
-    if (submitted && kind != null && kind.exact) return _showKind(kind.kind);
+    if (submitted && kind != null && (kind.exact || kind.where.isEmpty)) {
+      return _showKind(kind.kind);
+    }
     final token = ++_token;
     if (q.length < 2) {
       setState(() {
@@ -401,6 +417,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                         else ...[
                           if (kind != null)
                             _line(
+                              art: kind.kind,
                               icon: placeCategoryIcon(kind.kind),
                               color: _catStyle(kind.kind, kind.kind, t).$2,
                               title: kind.where.isEmpty
@@ -663,6 +680,9 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
         ? _priceOf(p, context.read<AppState>().fuel)
         : null;
     return _line(
+      art: saved || own != null || key == null || artOf(cat!) == 'place'
+          ? null
+          : cat,
       icon: icon,
       color: color,
       title: title,
@@ -700,6 +720,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   }
 
   Widget _line({
+    String? art,
     required IconData icon,
     required Color color,
     required String title,
@@ -715,12 +736,15 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
         child: Row(
           children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-              child: Icon(icon, size: 21, color: Colors.white, fill: 1),
-            ),
+            if (art != null)
+              KindTile(art, color: color, size: 44, radius: 13)
+            else
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                child: Icon(icon, size: 23, color: Colors.white, fill: 1),
+              ),
             const SizedBox(width: 14),
             Expanded(
               child: Column(
@@ -879,12 +903,7 @@ class _KindChips extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 13),
                     child: Row(
                       children: [
-                        Icon(
-                          placeCategoryIcon(k),
-                          size: 18,
-                          fill: 1,
-                          color: k == selected ? t.onPrimary : t.primary,
-                        ),
+                        KindIcon(k, size: 24),
                         const SizedBox(width: 7),
                         Text(
                           pt(k),

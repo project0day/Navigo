@@ -25,6 +25,14 @@ const Map<String, String> kNearby = {
 class Nearby {
   final Overpass _api = Overpass();
 
+  /// Tags of places found lately: hours, phone, pictures.
+  static final Map<String, Map<String, String>> _tags = {};
+
+  static String _key(double lat, double lon) =>
+      '${lat.toStringAsFixed(6)},${lon.toStringAsFixed(6)}';
+
+  static Map<String, String> tagsOf(LuxPlace p) => _tags[_key(p.lat, p.lon)] ?? const {};
+
   /// Widens the circle until there is something to choose from. Null means
   /// the servers did not answer.
   Future<List<LuxPlace>?> find(String key, double lat, double lon) async {
@@ -67,6 +75,8 @@ class Nearby {
           .whereType<String>()
           .join(' ');
       final name = tags['name'] ?? tags['brand'] ?? tags['operator'];
+      if (_tags.length > 600) _tags.clear();
+      _tags[_key(a, b)] = {for (final t in tags.entries) '${t.key}': '${t.value}'};
       out.add(LuxPlace(
         name: name is String && name.isNotEmpty ? name : pt(key),
         subtitle: [

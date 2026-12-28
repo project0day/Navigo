@@ -17,6 +17,7 @@ class MapWhy(private val log: (String) -> Unit) : Choreographer.FrameCallback {
         const val LATE = 20L
         const val RESTED = 400L
         const val STUCK = 20L
+        val TIMED = setOf("openmaptiles", "near")
     }
 
     private class Note(val at: Long, val what: String)
@@ -38,9 +39,45 @@ class MapWhy(private val log: (String) -> Unit) : Choreographer.FrameCallback {
     private var texture = 0L
     private var textures = 0
 
+    // ── Probe: layers named in hide.txt are left out ──
+
+    private var probeMap: MapLibreMap? = null
+    private var probeText = ""
+    private val probeHidden = HashSet<String>()
+
+    private val probe = object : Runnable {
+        override fun run() {
+            val m = probeMap ?: return
+            main.postDelayed(this, 500)
+            val f = java.io.File(view?.context?.getExternalFilesDir(null), "hide.txt")
+            val text = if (f.exists()) f.readText().trim() else ""
+            if (text == probeText) return
+            probeText = text
+            val style = m.style ?: return
+            val want = text.split(' ', '\n').map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }
+            var n = 0
+            for (l in style.layers) {
+                val id = l.id
+                val off = want.any { id.startsWith(it) }
+                if (off && probeHidden.add(id)) {
+                    l.setProperties(org.maplibre.android.style.layers.PropertyFactory.visibility("none")); n++
+                } else if (!off && probeHidden.remove(id)) {
+                    l.setProperties(org.maplibre.android.style.layers.PropertyFactory.visibility("visible")); n++
+                }
+            }
+            synchronized(sums) { sums.clear() }
+            main.removeCallbacks(tell)
+            main.postDelayed(tell, 4000)
+            log("probe [$text] changed=$n")
+        }
+    }
+
     fun watch(v: MapView, m: MapLibreMap) {
         if (v === view) return
         view = v
+        probeMap = m
+        main.removeCallbacks(probe)
+        main.post(probe)
         m.addOnCameraMoveListener {
             val now = SystemClock.uptimeMillis()
             // The first move after a frame is the one that asks for the next.
@@ -55,9 +92,50 @@ class MapWhy(private val log: (String) -> Unit) : Choreographer.FrameCallback {
         v.addOnWillStartRenderingFrameListener { startAt = SystemClock.uptimeMillis() }
         v.addOnTileActionListener { op, x, y, z, _, _, source ->
             note("${op.name} $source $z/$x/$y")
+            count(op.name, source, "$source $z/$x/$y")
         }
         v.addOnGlyphsLoadedListener { _, from, _ -> note("glyphs $from") }
         v.addOnPreCompileShaderListener { _, _, _ -> note("shader") }
+    }
+
+    // ── How long tiles take to come and to be laid out ──
+
+    private class Sum { var n = 0; var ms = 0L; var most = 0L }
+
+    private val since = HashMap<String, Long>()
+    private val sums = java.util.TreeMap<String, Sum>()
+
+    private fun count(op: String, source: String, tile: String) {
+        if (source !in TIMED) return
+        val now = SystemClock.uptimeMillis()
+        synchronized(sums) {
+            val (kind, start) = when (op) {
+                "RequestedFromCache", "RequestedFromNetwork", "StartParse" -> {
+                    if (since.size > 600) since.clear()
+                    since["$op $tile"] = now
+                    return
+                }
+                "LoadFromCache" -> "disk" to "RequestedFromCache"
+                "LoadFromNetwork" -> "net" to "RequestedFromNetwork"
+                "EndParse" -> "layout" to "StartParse"
+                else -> return
+            }
+            val from = since.remove("$start $tile") ?: return
+            if (sums.isEmpty() && probeText.isEmpty()) main.postDelayed(tell, 5000)
+            sums.getOrPut("$source $kind") { Sum() }.apply {
+                n++
+                ms += now - from
+                most = maxOf(most, now - from)
+            }
+        }
+    }
+
+    private val tell = Runnable {
+        val text = synchronized(sums) {
+            sums.entries.joinToString { "${it.key} x${it.value.n} ${it.value.ms / it.value.n}/${it.value.most}ms" }
+                .also { sums.clear() }
+        }
+        log("tiles $text")
     }
 
     fun drop() {

@@ -38,6 +38,8 @@ const String kTraveledSrc = 'lux-traveled';
 const String kTailSrc = 'lux-tail';
 const String kSelSrc = 'lux-sel';
 const String kPinSrc = 'lux-pins';
+const String kFoundSrc = 'lux-found';
+const String kChosenSrc = 'lux-chosen';
 const String kFavSrc = 'lux-favs';
 const String kIncSrc = 'lux-inc';
 const String kPuckSrc = 'lux-puck';
@@ -74,9 +76,13 @@ class _PuckState {
 
 /// A POI feature picked on the map.
 class PickedFeature {
-  const PickedFeature(this.name, this.category, this.lat, this.lon);
+  const PickedFeature(this.name, this.category, this.lat, this.lon,
+      {this.cls = ''});
   final String name;
   final String category; // tile class/subclass
+
+  /// Class the map chose its icon by.
+  final String cls;
   final double lat, lon;
 }
 
@@ -419,6 +425,9 @@ class MapEngine {
     try {
       await _installOverlays(state);
     } catch (_) {}
+    await _pushFound();
+    await _markImage();
+    await _pushMark();
     try {
       await applyBuildingsMode(state.buildingsMode);
     } catch (_) {}
@@ -508,7 +517,7 @@ class MapEngine {
     for (final id in const [
       'ov-route-casing', 'ov-route-line', 'ov-jam', 'ov-route-traveled',
       'ov-route-tail',
-      'ov-sel-halo', 'ov-sel-core', 'ov-pins', 'ov-favs', 'ov-fav-names',
+      'ov-sel-halo', 'ov-sel-core', 'ov-found', 'ov-chosen', 'ov-pins', 'ov-favs', 'ov-fav-names',
       'ov-incidents', 'ov-puck',
       'ov-transit-walk-casing', 'ov-transit-walk', 'ov-transit-ride', 'ov-cams',
       'ov-bld-sel',
@@ -518,7 +527,7 @@ class MapEngine {
       } catch (_) {}
     }
     for (final src in const [
-      kRouteSrc, kJamSrc, kEventSrc, kTraveledSrc, kSelSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
+      kRouteSrc, kJamSrc, kEventSrc, kTraveledSrc, kSelSrc, kFoundSrc, kChosenSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
       kTransitSrc, kCamSrc, kBldSrc, kTailSrc,
     ]) {
       try {
@@ -544,6 +553,8 @@ class MapEngine {
     await add('src traveled', () => c.addGeoJsonSource(kTraveledSrc, _emptyLine()));
     await add('src tail', () => c.addGeoJsonSource(kTailSrc, _emptyLine()));
     await add('src sel', () => c.addGeoJsonSource(kSelSrc, _emptyPoint()));
+    await add('src found', () => c.addGeoJsonSource(kFoundSrc, _emptyFeatures()));
+    await add('src chosen', () => c.addGeoJsonSource(kChosenSrc, _emptyFeatures()));
     await add('src pins', () => c.addGeoJsonSource(kPinSrc, _emptyFeatures()));
     await add('src favs', () => c.addGeoJsonSource(kFavSrc, _emptyFeatures()));
     await add('src incidents', () => c.addGeoJsonSource(kIncSrc, _emptyFeatures()));
@@ -692,6 +703,58 @@ class MapEngine {
       ),
     );
 
+    await add(
+      'layer found',
+      () => c.addSymbolLayer(
+        kFoundSrc,
+        'ov-found',
+        const SymbolLayerProperties(
+          iconImage: ['get', 'icon'],
+          iconSize: kChipIconSize * 1.15,
+          iconAllowOverlap: true,
+          symbolSortKey: ['get', 'rank'],
+          textField: ['get', 'name'],
+          textFont: ['literal', ['Noto Sans Bold']],
+          textSize: 12.5,
+          textAnchor: 'left',
+          textJustify: 'left',
+          textOffset: ['literal', [1.3, 0]],
+          textMaxWidth: 8,
+          textOptional: true,
+          textColor: ['get', 'color'],
+          textHaloColor: ['get', 'halo'],
+          textHaloWidth: 1.6,
+        ),
+        filter: ['has', 'icon'],
+        enableInteraction: false,
+      ),
+    );
+    await add(
+      'layer chosen',
+      () => c.addSymbolLayer(
+        kChosenSrc,
+        'ov-chosen',
+        const SymbolLayerProperties(
+          iconImage: ['get', 'icon'],
+          iconSize: ['get', 'size'],
+          // Grows out of the very point it marks.
+          iconAnchor: 'bottom',
+          iconAllowOverlap: true,
+          textField: ['get', 'name'],
+          textFont: ['literal', ['Noto Sans Bold']],
+          textSize: 13.5,
+          textAnchor: 'top',
+          textOffset: ['literal', [0, 0.5]],
+          textMaxWidth: 10,
+          textAllowOverlap: true,
+          textColor: ['get', 'ink'],
+          textHaloColor: ['get', 'halo'],
+          textHaloWidth: 2,
+        ),
+        filter: ['has', 'name'],
+        enableInteraction: false,
+      ),
+    );
     await add(
       'layer pins',
       () => c.addSymbolLayer(
@@ -1035,6 +1098,150 @@ class MapEngine {
     await c.setGeoJsonSource(kPinSrc, _fc(feats));
   }
 
+  /// Places of one kind found by a search, nearest first; replayed after a
+  /// style reload.
+  List<LuxPlace> _foundPlaces = const [];
+  ({String icon, String color, String halo})? _foundLook;
+  int _chosen = -1;
+
+  Future<void> setFound(List<LuxPlace> places,
+      {required String icon, required String color, required String halo}) async {
+    _foundPlaces = places;
+    _foundLook = (icon: icon, color: color, halo: halo);
+    _chosen = -1;
+    await _pushFound();
+  }
+
+  Future<void> clearFound() async {
+    _foundLook = null;
+    _foundPlaces = const [];
+    _chosen = -1;
+    await _pushFound();
+  }
+
+  Future<void> _pushFound() async {
+    final c = _c;
+    if (c == null || !_styleReady) return;
+    final look = _foundLook;
+    try {
+      await c.setGeoJsonSource(
+          kFoundSrc,
+          _fc([
+            if (look != null)
+              for (final (i, p) in _foundPlaces.indexed)
+                if (i != _chosen)
+                  feature('Point', _xy([p.lat, p.lon]), {
+                    'icon': look.icon,
+                    'name': p.name,
+                    'color': look.color,
+                    'halo': look.halo,
+                    'rank': i,
+                  }),
+          ]));
+    } catch (_) {}
+  }
+
+  ({double lat, double lon, String name, String chip, bool dark, bool plain})?
+      _mark;
+  int _markGen = 0;
+
+  /// Every picture has its own name: the map keeps the one it has seen.
+  String _markIcon = '';
+  double _markSize = 0;
+
+  /// Grows the chip of a place into a large one over its spot.
+  Future<void> markPlace(LuxPlace p, String chip,
+      {required bool dark, bool plain = false}) async {
+    final gen = ++_markGen;
+    _mark = (
+      lat: p.lat, lon: p.lon, name: p.name,
+      chip: chip, dark: dark, plain: plain,
+    );
+    _markSize = 0;
+    await _markImage();
+    if (gen != _markGen) return;
+    final i = _foundPlaces.indexWhere((e) => e.lat == p.lat && e.lon == p.lon);
+    if (i >= 0) {
+      _chosen = i;
+      unawaited(_pushFound());
+    }
+    await _swell(gen, 1, 400, const Cubic(0.3, 1.7, 0.5, 1));
+  }
+
+  Future<void> unmarkPlace() async {
+    if (_mark == null) return;
+    final gen = ++_markGen;
+    if (_chosen >= 0) {
+      _chosen = -1;
+      unawaited(_pushFound());
+    }
+    await _swell(gen, 0, 170, Curves.easeIn);
+    if (gen != _markGen) return;
+    _mark = null;
+    await _pushMark();
+  }
+
+  Future<void> _swell(int gen, double to, int ms, Curve curve) async {
+    final from = _markSize;
+    final clock = Stopwatch()..start();
+    while (gen == _markGen) {
+      final t = math.min(1.0, clock.elapsedMilliseconds / ms);
+      _markSize = from + (to - from) * curve.transform(t);
+      await _pushMark();
+      if (t >= 1) return;
+      await Future<void>.delayed(const Duration(milliseconds: 26));
+    }
+  }
+
+  Future<void> _markImage() async {
+    final c = _c, m = _mark;
+    if (c == null || m == null || !_styleReady) return;
+    try {
+      final photo = await extras.sightPhoto(m.lat, m.lon);
+      _markIcon = photo == null
+          ? 'big-${m.chip}-${m.dark}-${m.plain}'
+          : 'big-${m.lat},${m.lon}';
+      await c.addImage(
+          _markIcon,
+          await chosenPng(m.chip,
+              dark: m.dark, plain: m.plain, photo: photo));
+    } catch (_) {}
+  }
+
+  Future<void> _pushMark() async {
+    final c = _c;
+    if (c == null || !_styleReady) return;
+    final m = _mark;
+    final full = 56 *
+        ui.PlatformDispatcher.instance.views.first.devicePixelRatio /
+        kChosenDisc;
+    try {
+      await c.setGeoJsonSource(
+          kChosenSrc,
+          _fc([
+            if (m != null)
+              feature('Point', _xy([m.lat, m.lon]), {
+                'icon': _markIcon,
+                'name': _markSize > 0.6 ? m.name : '',
+                'ink': m.dark ? '#FFFFFF' : '#1C222B',
+                'halo': m.dark ? '#12161E' : '#FFFFFF',
+                'size': math.max(0.01, _markSize * full),
+              }),
+          ]));
+    } catch (_) {}
+  }
+
+  /// Shows every point, with room for what covers the map.
+  Future<void> fitPoints(List<List<double>> pts,
+      {double top = 130, double bottom = 380, double side = 56}) async {
+    if (pts.length == 1) {
+      await _c?.animateCamera(CameraUpdate.newLatLngZoom(LatLng(pts[0][0], pts[0][1]), 16),
+          duration: const Duration(milliseconds: 850));
+      return;
+    }
+    await fitLine(pts, top: top, bottom: bottom, side: side);
+  }
+
   /// The last favorites push, kept so a style reload can replay it.
   /// Null until the UI pushes the saved places for the first time.
   List<LuxPlace>? _favs;
@@ -1175,11 +1382,19 @@ class MapEngine {
     }
     try {
       if (!await MapGate.I.ready()) return null;
-      final feats = await c.queryRenderedFeatures(
+      var feats = await c.queryRenderedFeatures(
         math.Point<double>(screenPoint.dx, screenPoint.dy),
         [..._poiLayers, ...extras.tapLayers],
         null,
       );
+      if (feats.isEmpty) {
+        // A dot is smaller than a finger.
+        final r = 9 * ui.PlatformDispatcher.instance.views.first.devicePixelRatio;
+        feats = await c.queryRenderedFeaturesInRect(
+            Rect.fromCircle(center: screenPoint, radius: r),
+            const ['poi-dots'],
+            null);
+      }
       if (feats.isEmpty) return null;
       // Prefer features that actually carry a human-readable name.
       dynamic best = feats.first;
@@ -1217,6 +1432,7 @@ class MapEngine {
       (coords != null && coords.length >= 2)
           ? (coords[0] as num).toDouble()
           : lon,
+      cls: '${props['class'] ?? ''}',
     );
   }
 
@@ -1330,26 +1546,10 @@ class MapEngine {
   }) async {
     final c = _c;
     if (c == null || line.length < 2) return;
-    var minLat = 90.0, maxLat = -90.0, minLon = 180.0, maxLon = -180.0;
-    for (final p in line) {
-      minLat = minLat < p[0] ? minLat : p[0];
-      maxLat = maxLat > p[0] ? maxLat : p[0];
-      minLon = minLon < p[1] ? minLon : p[1];
-      maxLon = maxLon > p[1] ? maxLon : p[1];
-    }
-    await c.animateCamera(
-      CameraUpdate.newLatLngBounds(
-        LatLngBounds(
-          southwest: LatLng(minLat, minLon),
-          northeast: LatLng(maxLat, maxLon),
-        ),
-        left: side,
-        right: side,
-        top: top,
-        bottom: bottom,
-      ),
-      duration: const Duration(milliseconds: 850),
-    );
+    // Bounds with uneven margins would move the map's own middle for good.
+    final v = ui.PlatformDispatcher.instance.views.first;
+    await overview(line, v.physicalSize / v.devicePixelRatio,
+        top: top, bottom: bottom, side: side);
   }
 
   /// The whole line from straight above, north up, inside a view of [size].

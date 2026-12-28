@@ -77,7 +77,13 @@ class SatTiles private constructor(private val app: Context) : Interceptor {
                 HttpRequestUtil.setOkHttpClient(
                     OkHttpClient.Builder()
                         .dispatcher(Dispatcher().apply { maxRequestsPerHost = 20 })
+                        // A stalled tile would leave its square empty for a minute.
+                        .connectTimeout(8, TimeUnit.SECONDS)
+                        .readTimeout(10, TimeUnit.SECONDS)
+                        .callTimeout(20, TimeUnit.SECONDS)
                         .addInterceptor(tiles)
+                        .addInterceptor(CityTiles(context.applicationContext))
+                        .addInterceptor(NearTiles.make(context))
                         .build()
                 )
             } catch (e: Throwable) {

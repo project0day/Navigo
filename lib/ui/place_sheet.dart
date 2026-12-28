@@ -31,6 +31,7 @@ import '../places/site_picture.dart';
 import '../places/station_facts.dart';
 import '../places/wiki.dart';
 import '../route/nav_notifications.dart';
+import 'kind_art.dart';
 import 'fuel_parts.dart';
 import 'go_buttons.dart';
 import 'opinion_parts.dart';
@@ -808,6 +809,12 @@ class _PlaceSheetState extends State<PlaceSheet> {
                 ? placeCategoryIcon(_searchCat!)
                 : Symbols.location_on_rounded));
 
+    final artKind = isBuilding
+        ? null
+        : place.kind == 'poi'
+            ? place.subtitle
+            : _searchCat;
+
     final hours = _hours;
     final phone = (det?.phone ?? _contact?.phone)?.split(';').first.trim();
     final site = det?.website ?? _contact?.site;
@@ -1009,7 +1016,10 @@ class _PlaceSheetState extends State<PlaceSheet> {
                         const SizedBox(height: 4),
                         Row(
                           children: [
-                            Icon(headIcon, size: 18, color: t.primary, fill: 1),
+                            if (artKind case final k? when artOf(k) != 'place')
+                              KindIcon(k, size: 22)
+                            else
+                              Icon(headIcon, size: 18, color: t.primary, fill: 1),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(

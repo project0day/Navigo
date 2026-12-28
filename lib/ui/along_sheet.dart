@@ -11,7 +11,7 @@ import '../places/along.dart';
 import '../places/fuel.dart';
 import '../places/place_text.dart';
 import 'fuel_parts.dart';
-import 'place_sheet.dart' show placeCategoryIcon;
+import 'kind_art.dart';
 import 'widgets.dart';
 
 typedef FindAlong = Future<List<RoadStop>?> Function(String kind, String fuel);
@@ -125,13 +125,8 @@ class _AlongSheetState extends State<AlongSheet> {
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Icon(
-                          k == 'toilets'
-                              ? Symbols.wc_rounded
-                              : placeCategoryIcon(k),
-                          size: 27,
-                          color: t.primary),
-                      const SizedBox(height: 5),
+                      KindIcon(k, size: 36),
+                      const SizedBox(height: 4),
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 4),
                         child: Text(
@@ -206,9 +201,7 @@ class _AlongSheetState extends State<AlongSheet> {
                             const SizedBox(height: 8),
                             for (final f in found.take(10))
                               _Line(
-                                icon: _kind == 'toilets'
-                                    ? Symbols.wc_rounded
-                                    : placeCategoryIcon(_kind!),
+                                art: _kind!,
                                 title: f.place.name,
                                 sub: [
                                   pt('stopIn', {
@@ -260,13 +253,17 @@ class _AlongSheetState extends State<AlongSheet> {
 
 class _Line extends StatelessWidget {
   const _Line({
-    required this.icon,
+    this.icon,
+    this.art,
     required this.title,
     required this.sub,
     required this.trailing,
     this.onTap,
   });
-  final IconData icon;
+  final IconData? icon;
+
+  /// Kind of place whose picture stands in for an icon.
+  final String? art;
   final String title, sub;
   final Widget trailing;
   final VoidCallback? onTap;
@@ -281,7 +278,10 @@ class _Line extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: 11, horizontal: 6),
         child: Row(
           children: [
-            Icon(icon, size: 24, color: t.primary),
+            if (art case final k?)
+              KindIcon(k, size: 32)
+            else
+              Icon(icon, size: 24, color: t.primary),
             const SizedBox(width: 13),
             Expanded(
               child: Column(

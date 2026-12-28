@@ -26,7 +26,10 @@ import '../core/geo_math.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../core/suncalc.dart';
-import '../map/carto/carto_style.dart' show kClosest;
+import '../map/carto/carto_palette.dart';
+import '../map/carto/carto_style.dart' show kClosest, chipNear, chipOf, chipOnMap;
+import '../map/style_pack.dart' show chipTagFor;
+import 'found_sheet.dart';
 import '../map/direct_map.dart';
 import '../map/last_map.dart';
 import '../map/location_stream.dart';
@@ -859,6 +862,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         state.navPhase == NavPhase.rerouting;
     if (_ruler != null) {
       _setRuler(null);
+    } else if (_found != null) {
+      _closeFound();
     } else if (!guiding && _from != null) {
       setState(() => _from = null);
     } else if (!guiding &&
@@ -1019,6 +1024,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 }
                 return;
               }
+              // Copying the picture of the map takes a frame or two.
+              _shotTimer?.cancel();
               _camTrack(pos);
               engine.onCameraMove();
               // v5.1: ANY camera movement that we did not start ourselves
@@ -1396,11 +1403,87 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
 
           ],
+          if (_found case final f?)
+            Positioned.fill(
+              child: Offstage(
+                offstage: _foundAside,
+                child: FoundSheet(
+                list: f,
+                color: _foundColor,
+                onClose: _closeFound,
+                onOpen: _openFound,
+                onRoute: (p) {
+                  _closeFound();
+                  routeTo(p);
+                },
+              ),
+              ),
+            ),
         ],
       ),
       ),
       ),
     );
+  }
+
+  /// Places of one kind from the search, on the map and in the sheet.
+  FoundList? _found;
+  String _foundChip = 'a-poi';
+  Color _foundColor = const Color(0xFFFF8C95);
+
+  /// The list steps aside while one of its places has its card open.
+  bool _foundAside = false;
+
+  static const _foundClass = {
+    'charging': 'charging_station',
+  };
+
+  Future<void> _showFound(FoundList f) async {
+    final state = context.read<AppState>();
+    final style = state.renderedStyle;
+    final chip = chipOf(_foundClass[f.kind] ?? f.kind);
+    final pal = CartoPalette.of(dark: style.isDark, plain: style.plain);
+    final color = pal.chipText(chip);
+    setState(() {
+      _found = f;
+      _foundAside = false;
+      _foundChip = chip;
+      _foundColor = Color(int.parse('FF${color.substring(1)}', radix: 16));
+    });
+    _didInitialCenter = true;
+    await engine.setFound(f.places,
+        icon: '$chip${chipTagFor(style)}',
+        color: color,
+        halo: pal.halo);
+    if (!mounted) return;
+    final me = state.lastGps;
+    final h = MediaQuery.sizeOf(context).height;
+    await _moveProgrammatic(() => engine.fitPoints([
+          for (final p in f.places.take(6)) [p.lat, p.lon],
+          if (me != null) [me.lat, me.lon],
+        ], bottom: h * 0.46 + 24));
+  }
+
+  void _closeFound() {
+    if (_found == null) return;
+    setState(() => _found = null);
+    unawaited(engine.clearFound());
+  }
+
+  Future<void> _openFound(LuxPlace p) async {
+    setState(() => _foundAside = true);
+    await _moveProgrammatic(
+        () => engine.moveTo(ml.LatLng(p.lat, p.lon), zoom: 16.5));
+    if (!mounted) return;
+    await _openCard(p, chip: _foundChip);
+    if (!mounted || _found == null) return;
+    // Back to the list.
+    if (context.read<AppState>().navPhase == NavPhase.idle &&
+        context.read<AppState>().destination == null) {
+      setState(() => _foundAside = false);
+    } else {
+      _closeFound();
+    }
   }
 
   /// The visible camera, as the search anchor when there is no GPS fix.
@@ -1430,10 +1513,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// the map); the picked place flies the camera and opens the place card.
   Future<void> _openSearch([String query = '']) async {
     PastTrip? trip;
+    FoundList? found;
     final picked = await openPlaceSearch(context,
-        camera: _viewCam(), query: query, onTrip: (t) => trip = t);
+        camera: _viewCam(),
+        query: query,
+        onTrip: (t) => trip = t,
+        onList: (l) => found = l);
     if (!mounted) return;
     if (trip case final again?) return _repeatTrip(again);
+    if (found case final f?) return _showFound(f);
     if (picked == null) return;
     await _showPicked(picked);
   }

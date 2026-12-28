@@ -29,16 +29,32 @@ class RoadSigns {
     ].map((p) => '${p[0].toStringAsFixed(5)},${p[1].toStringAsFixed(5)}');
     final body = await api.query(
       '[out:json][timeout:20];'
-      'node(around:14,${line.join(',')})["highway"~"^(traffic_signals|stop)\$"]->.n;'
-      '.n out body;node.n["highway"="stop"]->.s;'
+      '(node(around:14,${line.join(',')})["highway"~"^(traffic_signals|stop)\$"];'
+      // Many lights are only written on the crossing in front of them.
+      'node(around:14,${line.join(',')})["highway"="crossing"]["crossing"="traffic_signals"];'
+      'node(around:14,${line.join(',')})["highway"="crossing"]["crossing:signals"="yes"];)->.n;'
+      '.n out body;'
+      '(node.n["highway"="stop"];node.n["traffic_signals:direction"];)->.s;'
       'way(bn.s)["highway"];out body geom;',
       minGap: const Duration(seconds: 1),
     );
     if (body is! Map || body['elements'] is! List || body['remark'] != null) {
       return null;
     }
-    return read(body['elements'] as List, track, from, to);
+    final got = body['elements'] as List;
+    if (_seen.length > 6000) _seen.clear();
+    for (final e in got) {
+      if (e is Map) _seen['${e['type']}${e['id']}'] = e;
+    }
+    return read(got, track, from, to);
   }
+
+  /// Everything loaded so far, for a new route over the same streets.
+  static final Map<String, Map> _seen = {};
+
+  static List<RoadSign> known(RouteTrack track, double from) =>
+      read(_seen.values.toList(), track, from,
+          math.min(track.length, from + reach));
 
   static List<RoadSign> read(
       List<dynamic> elements, RouteTrack track, double from, double to) {
@@ -55,7 +71,11 @@ class RoadSigns {
       if (m == null) continue;
       final t = n['tags'] as Map? ?? const {};
       final stop = t['highway'] == 'stop';
-      if (stop && !_faces(n, t, ways, m.bearing)) continue;
+      final way = t[stop ? 'direction' : 'traffic_signals:direction'];
+      if ((stop || way == 'forward' || way == 'backward') &&
+          !_faces(n, way, ways, m.bearing)) {
+        continue;
+      }
       out.add(RoadSign(m.s, lat, lon, stop: stop));
     }
     out.sort((a, b) => a.s.compareTo(b.s));
@@ -68,8 +88,8 @@ class RoadSigns {
     return kept;
   }
 
-  /// A stop sign is meant for those who drive up to the junction it stands at.
-  static bool _faces(Map n, Map tags, List<Map> ways, double course) {
+  /// A sign is meant for those who drive up to the junction it stands at.
+  static bool _faces(Map n, Object? way, List<Map> ways, double course) {
     final id = (n['id'] as num).toInt();
     for (final w in ways) {
       final ids = w['nodes'], g = w['geometry'];
@@ -86,7 +106,7 @@ class RoadSigns {
         return d;
       }
 
-      final forward = switch (tags['direction']) {
+      final forward = switch (way) {
         'forward' => true,
         'backward' => false,
         _ => run(i, g.length - 1) <= run(0, i),

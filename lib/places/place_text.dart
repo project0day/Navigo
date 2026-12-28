@@ -300,6 +300,7 @@ const Map<String, List<String>> _t = {
   'hours': ['Часы работы', 'Opening hours', "Horaires d'ouverture", 'Horario', 'Öffnungszeiten'],
   'walk': ['{n} мин пешком', '{n} min walk', '{n} min à pied', '{n} min a pie', '{n} Min. zu Fuß'],
   // Actions.
+  'nearestFirst': ['Ближайшие первыми', 'Nearest first', 'Les plus proches d’abord', 'Los más cercanos primero', 'Die nächsten zuerst'],
   'route': ['Маршрут', 'Directions', 'Itinéraire', 'Cómo llegar', 'Route'],
   'call': ['Позвонить', 'Call', 'Appeler', 'Llamar', 'Anrufen'],
   'site': ['Сайт', 'Website', 'Site web', 'Sitio web', 'Website'],

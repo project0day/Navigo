@@ -248,7 +248,6 @@ extension _HomeTouch on _HomeScreenState {
       );
       if (picked != null && picked.name.isNotEmpty) {
         await engine.clearBuildingHighlight();
-        await engine.showSelection(picked.lat, picked.lon);
         if (!mounted) return;
         _sheetBusy = false; // from here the sheet guard is luxSheetOpen
         await _openCard(
@@ -259,6 +258,7 @@ extension _HomeTouch on _HomeScreenState {
             lon: picked.lon,
             kind: 'poi',
           ),
+          chip: chipOnMap(picked.cls, picked.category),
         );
         return;
       }
@@ -311,7 +311,18 @@ extension _HomeTouch on _HomeScreenState {
     }
   }
 
-  Future<void> _openCard(LuxPlace place, {BuildingInfo? building}) async {
+  Future<void> _openCard(LuxPlace place,
+      {BuildingInfo? building, String? chip}) async {
+    final kind = place.kind == 'poi' ? place.subtitle : place.category;
+    chip ??= place.kind == 'poi'
+        ? chipNear(kind ?? '') ?? 'a-poi'
+        : kind == null ? null : chipNear(kind);
+    if (chip != null) {
+      final style = context.read<AppState>().renderedStyle;
+      unawaited(engine.markPlace(place, chip,
+          dark: style.isDark,
+          plain: style.plain));
+    }
     unawaited(_showDoor(place));
     unawaited(_liftIntoView(place.lat, place.lon));
     await showPlaceSheet(
@@ -322,6 +333,7 @@ extension _HomeTouch on _HomeScreenState {
       from: _from,
       building: building,
     );
+    unawaited(engine.unmarkPlace());
     if (!mounted) return;
     final to = context.read<AppState>().destination;
     if (to == null) {
@@ -339,11 +351,11 @@ extension _HomeTouch on _HomeScreenState {
     if (at == null || !mounted) return;
     final p = at / ratio;
     final free = size.height * (1 - kCardHalf);
-    if (p.dy > 130 && p.dy < free - 120 && p.dx > 30 && p.dx < size.width - 30) {
+    if (p.dy > 210 && p.dy < free - 70 && p.dx > 30 && p.dx < size.width - 30) {
       return;
     }
     // Right of the street window, which sits on the edge of the card.
-    final goal = Offset(size.width * 0.5, free * 0.42);
+    final goal = Offset(size.width * 0.5, free * 0.6);
     final c = Offset(size.width / 2, size.height / 2) + p - goal;
     final to = await engine.toLatLng(c * ratio);
     if (to == null || !mounted) return;

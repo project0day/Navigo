@@ -123,7 +123,8 @@ const Map<String, List<String>> _kinds = {
   'cafe': ['кафе', 'кофе', 'cafe', 'coffee', 'cafeteria'],
   'restaurant': ['ресторан', 'поесть', 'еда', 'restaurant', 'restaurants',
     'food', 'manger', 'restaurante'],
-  'pharmacy': ['аптека', 'pharmacy', 'pharmacie', 'farmacia', 'apotheke'],
+  'pharmacy': ['аптека', 'аптеки', 'pharmacy', 'pharmacie', 'pharmacies',
+    'pharma', 'farmacia', 'apotheke', 'drugstore', 'chemist'],
   'charging': ['зарядка', 'электрозаправка', 'ev charging', 'borne',
     'recharge', 'ladestation', 'punto de recarga'],
   'bank': ['банк', 'банкомат', 'bank', 'atm', 'banque', 'distributeur',
@@ -142,9 +143,10 @@ const Map<String, List<String>> _kinds = {
       .split(' ')
       .where((e) => !_empty.contains(e) && !_near.contains(e))
       .join(' ');
+  final short = s.length >= (cyrillic.hasMatch(s) ? 3 : 4);
   for (final e in _kinds.entries) {
     for (final word in e.value) {
-      if (s == word || (s.length >= 4 && word.startsWith(s))) {
+      if (s == word || (short && word.startsWith(s))) {
         return (kind: e.key, where: '', exact: s == word);
       }
       if (s.startsWith('$word ')) {
@@ -157,5 +159,32 @@ const Map<String, List<String>> _kinds = {
       }
     }
   }
+  // A slip of the finger: "farmacie", "aptkea".
+  if (s.length >= 5 && !s.contains(' ')) {
+    for (final e in _kinds.entries) {
+      for (final word in e.value) {
+        if (word.contains(' ')) continue;
+        final room = s.length >= 8 ? 2 : 1;
+        if ((word.length - s.length).abs() <= room && typos(s, word) <= room) {
+          return (kind: e.key, where: '', exact: false);
+        }
+      }
+    }
+  }
   return null;
+}
+
+/// Letters to change, add or drop to turn [a] into [b].
+int typos(String a, String b) {
+  var prev = List<int>.generate(b.length + 1, (i) => i);
+  for (var i = 1; i <= a.length; i++) {
+    final cur = List<int>.filled(b.length + 1, 0)..[0] = i;
+    for (var j = 1; j <= b.length; j++) {
+      final cost = a[i - 1] == b[j - 1] ? 0 : 1;
+      cur[j] = [prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost]
+          .reduce((x, y) => x < y ? x : y);
+    }
+    prev = cur;
+  }
+  return prev[b.length];
 }

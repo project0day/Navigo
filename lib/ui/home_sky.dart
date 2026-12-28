@@ -275,16 +275,25 @@ extension _HomeSky on _HomeScreenState {
     if (n.mode != TravelMode.car ||
         _signsTo >= n.track.length ||
         n.s < _signsTo - 3000 ||
-        DateTime.now().difference(_signsAt).inSeconds < 60) {
+        DateTime.now().difference(_signsAt).inSeconds < 20) {
       return;
     }
     _signsAt = DateTime.now();
+    if (_signs.isEmpty) {
+      _signs = RoadSigns.known(n.track, n.s);
+      if (_signs.isNotEmpty) await engine.extras.showSigns(_signs);
+      if (!mounted || nav != n) return;
+    }
     final from = math.max(n.s, _signsTo);
     final got = await RoadSigns.load(overpass, n.track, from);
+    if (got == null) DLog.w('nav', 'signs failed');
     if (got == null || !mounted || nav != n) return;
     _signsAt = DateTime(2000);
     _signsTo = from + RoadSigns.reach;
-    _signs = [..._signs.where((r) => r.s > n.s - 500), ...got];
+    _signs = [
+      ..._signs.where((r) => r.s > n.s - 500 && r.s < from),
+      ...got,
+    ];
     DLog.w('nav', 'signs +${got.length}');
     await engine.extras.showSigns(_signs);
   }
