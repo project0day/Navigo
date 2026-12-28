@@ -11,6 +11,29 @@ means something.
 Everything runs on free services and open data. There is nothing to sign up
 for and nothing to pay.
 
+## Screens
+
+<table>
+  <tr>
+    <td align="center" valign="top">
+      <img src="docs/screens/app-guidance.jpg" width="200" alt="Turn-by-turn guidance in Berlin"><br>
+      Guidance with lanes and the speed limit
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/screens/app-route.jpg" width="200" alt="Route from Berlin to Potsdam with three choices"><br>
+      Fastest, shortest or another way
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/screens/app-place.jpg" width="200" alt="Card of the Brandenburg Gate"><br>
+      A place with photos and facts
+    </td>
+    <td align="center" valign="top">
+      <img src="docs/screens/app-nearby.jpg" width="200" alt="List of museums nearby"><br>
+      What is around, nearest first
+    </td>
+  </tr>
+</table>
+
 ## The map
 
 Central Berlin in the six looks of the map.

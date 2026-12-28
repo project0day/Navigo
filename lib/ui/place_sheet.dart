@@ -26,6 +26,7 @@ import '../places/street_photos.dart';
 import '../places/place_facts.dart';
 import '../places/place_hours.dart';
 import '../places/fuel.dart';
+import '../places/geocoding.dart';
 import '../places/opinions.dart';
 import '../places/place_media.dart';
 import '../places/site_picture.dart';
@@ -373,6 +374,9 @@ class _PlaceSheetState extends State<PlaceSheet> {
   late String _name;
   late String _subtitle;
 
+  /// Street beside a place that has no address of its own.
+  String _near = '';
+
   /// v6.2: building specifics that grow when the full OSM tags arrive.
   late BuildingInfo? _bld;
 
@@ -469,7 +473,11 @@ class _PlaceSheetState extends State<PlaceSheet> {
           if (!byName) {
             _hours = PlaceHours.put(widget.place.lat, widget.place.lon, det);
           }
-          if (det.address.isNotEmpty) _subtitle = det.address;
+          if (det.address.isNotEmpty) {
+            _subtitle = det.address;
+          } else {
+            unawaited(_askStreet());
+          }
           final n = det.name;
           if (_isGenericName(_name)) {
             if (n != null && n.isNotEmpty && !det.street.contains(n)) {
@@ -602,6 +610,18 @@ class _PlaceSheetState extends State<PlaceSheet> {
       _hours = PlaceHours.put(p.lat, p.lon, d);
       if (d.address.isNotEmpty) _subtitle = d.address;
     });
+  }
+
+  Future<void> _askStreet() async {
+    final p = widget.place, point = Address.point(p.lat, p.lon);
+    try {
+      final r = await Geocoding().reverse(p.lat, p.lon).timeout(const Duration(seconds: 6));
+      final text = [
+        if (r.name != _name && r.name != p.name) r.name,
+        ...r.subtitle.split(' · ').where((e) => e.isNotEmpty && e != point),
+      ].join(', ');
+      if (mounted && text.isNotEmpty) setState(() => _near = text);
+    } catch (_) {}
   }
 
   void _log(String what) =>
@@ -858,6 +878,15 @@ class _PlaceSheetState extends State<PlaceSheet> {
         .replaceFirst(' · $point', '')
         .replaceFirst(point, '');
 
+    // The point itself has its own row below.
+    final third = [
+      address,
+      if (_near.isNotEmpty) '${pt('nearTo')} $_near',
+      phone ?? '',
+      Uri.tryParse(site ?? '')?.host.replaceFirst('www.', '') ?? '',
+      det?.cuisine?.split(';').take(3).join(', ').replaceAll('_', ' ') ?? '',
+    ].firstWhere((e) => e.isNotEmpty, orElse: () => '');
+
     final contacts = <Widget>[
       if (address.isNotEmpty)
         _DetailRow(
@@ -1062,8 +1091,8 @@ class _PlaceSheetState extends State<PlaceSheet> {
                           width: double.infinity,
                           child: hours != null
                               ? HoursLine(hours: hours, trip: _trip)
-                              : address.isNotEmpty
-                                  ? Text(address,
+                              : third.isNotEmpty
+                                  ? Text(third,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: muted)
@@ -1076,7 +1105,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
                                             child: Shimmer(radius: 6),
                                           ),
                                         )
-                                      : Text(point, style: muted),
+                                      : null,
                         ),
                       ],
                     ),

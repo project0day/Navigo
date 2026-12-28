@@ -395,6 +395,7 @@ const Map<String, List<String>> _t = {
   'phone': ['Телефон', 'Phone', 'Téléphone', 'Teléfono', 'Telefon'],
   'menu': ['Меню', 'Menu', 'Menu', 'Menú', 'Speisekarte'],
   'email': ['Почта', 'Email', 'E-mail', 'Correo', 'E-Mail'],
+  'nearTo': ['Рядом:', 'Near', 'Près de', 'Cerca de', 'Nahe'],
   'cuisine': ['Кухня', 'Cuisine', 'Cuisine', 'Cocina', 'Küche'],
   'amenities': ['Удобства', 'Amenities', 'Services', 'Servicios', 'Ausstattung'],
   'sources': ['Данные: OpenStreetMap', 'Data: OpenStreetMap', 'Données : OpenStreetMap', 'Datos: OpenStreetMap', 'Daten: OpenStreetMap'],

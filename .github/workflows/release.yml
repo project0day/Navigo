@@ -168,10 +168,15 @@ jobs:
         # GitHub hides the raw log from anyone who is not signed in, but the
         # annotations of a public run are readable by everyone, so a failed
         # build reports its own Gradle error here instead of just "exit 1".
+        # TRAFFIC_URL is the address of the relay in worker/; without it live
+        # jams come from the open data of road authorities alone.
+        env:
+          TRAFFIC_URL: ${{ secrets.TRAFFIC_URL }}
         run: |
           set +e
           flutter build apk --release --split-per-abi \
             --target-platform "${{ steps.abi.outputs.platform }}" \
+            --dart-define="TRAFFIC_URL=$TRAFFIC_URL" \
             > build.log 2>&1
           rc=$?
           {
