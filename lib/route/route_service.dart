@@ -11,6 +11,7 @@ import 'dart:math' as math;
 import 'package:http/http.dart' as http;
 
 import '../core/app_state.dart';
+import '../offline/road_graph.dart';
 import 'elevation.dart';
 import 'offline_router.dart';
 import 'route_choice.dart';
@@ -210,15 +211,67 @@ class RouteService {
       for (final p in via) (p.lat, p.lon),
       (toLat, toLon),
     ];
-    if (!await _device.covers(points)) return online();
+    final graph = await RoadGraph.I.folderFor(points).catchError((_) => null);
+    final plain = await _device.covers(points);
+    if (graph == null && !plain) return online();
+    Future<List<LuxRoute>> squares() async => [
+          await _device.route(
+              mode: mode, points: points, options: options, heading: heading),
+        ];
     return _withBackup(
       online,
-      () async => [
-        await _device.route(
-            mode: mode, points: points, options: options, heading: heading),
-      ],
-      const Duration(seconds: 7),
+      graph == null
+          ? squares
+          : () async {
+              try {
+                return await _onDevice(graph, mode, points, options, alternatives, heading);
+              } catch (_) {
+                if (!plain) rethrow;
+                return squares();
+              }
+            },
+      Duration(seconds: graph == null ? 7 : 4),
     );
+  }
+
+  Future<List<LuxRoute>> _onDevice(
+      String dir,
+      TravelMode mode,
+      List<(double, double)> points,
+      RouteOptions options,
+      bool alternatives,
+      double? heading) async {
+    Future<List<LuxRoute>> ask(RouteOptions o, bool more) async {
+      final request = valhallaRequest(
+          mode: mode, points: points, options: o, alternatives: more, heading: heading);
+      try {
+        return parseValhalla(await _device.graph(dir, request));
+      } catch (_) {
+        // Not a way without tolls at all: as few as possible then.
+        if (!o.avoidTolls) rethrow;
+        return parseValhalla(await _device.graph(dir, softTolls(request)));
+      }
+    }
+
+    final car = mode == TravelMode.car;
+    var list = await ask(options, alternatives);
+    if (car && alternatives) {
+      if (list.any((r) => !isTollFree(r)) && !options.avoidTolls) {
+        final free = await ask(options.but(avoidTolls: true), false)
+            .catchError((_) => const <LuxRoute>[]);
+        list = [...list, ...free];
+      }
+      list = chooseCarRoutes(list, freeOnly: options.avoidTolls);
+    } else {
+      list = _sortAndDedup(list);
+    }
+    return [
+      for (final r in list)
+        r._copy(
+          offline: true,
+          missedAvoid: car && options.avoidTolls && !isTollFree(r),
+        ),
+    ];
   }
 
   static String softTolls(String request) =>

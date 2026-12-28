@@ -7,3 +7,6 @@
 # Offline routing: models are created by name
 -keep class btools.** { *; }
 -dontwarn btools.**
+
+# Found from native code by name
+-keep class com.valhalla.valhalla.ValhallaKotlin { *; }

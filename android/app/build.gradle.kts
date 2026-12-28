@@ -26,7 +26,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.navigo.fresh"
+        applicationId = "com.navigo.navigo"
         // v9: single-ABI is enforced by the build command
         // (`flutter build apk --target-platform android-arm64 --split-per-abi`);
         // a hard ndk abiFilters here CONFLICTS with the splits config

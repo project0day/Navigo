@@ -66,7 +66,7 @@ void main() {
             MapLibreMap(
               styleString: styleFor(now),
               initialCameraPosition:
-                  CameraPosition(target: LatLng(double.parse(Platform.environment['LAT'] ?? '48.8640'), 2.3400), zoom: zoom),
+                  CameraPosition(target: LatLng(double.parse(Platform.environment['LAT'] ?? '48.8640'), double.parse(Platform.environment['LON'] ?? '2.3400')), zoom: zoom),
               onMapCreated: (m) {
                 c = m;
                 engine.attach(m);

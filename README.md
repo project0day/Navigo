@@ -11,52 +11,44 @@ means something.
 Everything runs on free services and open data. There is nothing to sign up
 for and nothing to pay.
 
-## Screens
+## The map
 
-Berlin and Paris, by night and by day.
+Central Berlin in the six looks of the map.
 
 <table>
   <tr>
     <td align="center" valign="top">
-      <img src="docs/screens/paris-lines-dark.jpg" width="228" alt="Paris, metro and RER lines on the dark map"><br>
-      Paris metro and RER, each line in its own colour
+      <img src="docs/screens/berlin-light.jpg" width="250" alt="Central Berlin, light map"><br>
+      Light
     </td>
     <td align="center" valign="top">
-      <img src="docs/screens/paris-guidance-dark.jpg" width="228" alt="Turn-by-turn guidance in Paris on the dark map"><br>
-      Guidance with the speed limit and arrival time
+      <img src="docs/screens/berlin-white.jpg" width="250" alt="Central Berlin, white map"><br>
+      White
     </td>
     <td align="center" valign="top">
-      <img src="docs/screens/paris-berlin-dark.jpg" width="228" alt="Paris to Berlin with fastest, toll-free and shortest routes"><br>
-      Paris to Berlin: fastest, toll-free or shortest
-    </td>
-    <td align="center" valign="top">
-      <img src="docs/screens/berlin-lines-dark.jpg" width="228" alt="Berlin trams, U-Bahn and S-Bahn on the dark map"><br>
-      Berlin trams, U-Bahn and S-Bahn
+      <img src="docs/screens/berlin-satellite.jpg" width="250" alt="Central Berlin, satellite map"><br>
+      Satellite
     </td>
   </tr>
   <tr>
     <td align="center" valign="top">
-      <img src="docs/screens/berlin-lines-light.jpg" width="228" alt="Berlin transit lines on the light map"><br>
-      The same city by day
+      <img src="docs/screens/berlin-dark.jpg" width="250" alt="Central Berlin, dark map"><br>
+      Dark
     </td>
     <td align="center" valign="top">
-      <img src="docs/screens/berlin-museums-light.jpg" width="228" alt="Museum Island in Berlin with place badges"><br>
-      Museum Island up close
+      <img src="docs/screens/berlin-black.jpg" width="250" alt="Central Berlin, black map"><br>
+      Black
     </td>
     <td align="center" valign="top">
-      <img src="docs/screens/air-fires-light.jpg" width="228" alt="Air quality and fire hot spots over western Europe"><br>
-      Air quality and fires of the last 24 hours
-    </td>
-    <td align="center" valign="top">
-      <img src="docs/screens/layers-light.jpg" width="228" alt="Map layers sheet"><br>
-      Map layers, one tap each
+      <img src="docs/screens/berlin-amber.jpg" width="250" alt="Central Berlin, amber map"><br>
+      Amber
     </td>
   </tr>
 </table>
 
 ## Features
 
-- **Its own map style.** Atlas for day and Onyx for night are built in code:
+- **Its own map style.** Two day looks, three night looks and satellite, built in code:
   own road hierarchy, own label ladder, own category chips drawn at runtime.
   Buildings are flat or 3D. The map turns dark in the evening and in tunnels.
 - **Guidance.** Voice, lanes, speed limits, exact camera warnings with a
@@ -84,7 +76,7 @@ Berlin and Paris, by night and by day.
 - **Places.** Search, opening hours, photos, open reviews, lists of places,
   street panoramas and recent aerial imagery.
 - **Offline.** Downloaded areas with search for streets and places, routing
-  inside them and on-device voices.
+  with street names in 46 European countries and on-device voices.
 - **Home, work and car** on the launcher icon and in a widget with travel
   times. Monthly distance, time and fuel.
 - **Five languages:** English, Spanish, German, French and Russian.
@@ -108,21 +100,17 @@ compiles an APK, but it cannot be published as an upgradeable release.
 
 ## Releases
 
-Push a tag such as `v6.10.0` and GitHub Actions builds both ABIs and publishes
-them to [Releases](https://github.com/project0day/Navigo/releases). The
-**Run workflow** button produces the same APKs as a downloadable artifact
+Push a tag such as `v6.10.0` and GitHub Actions builds the APK and publishes
+it to [Releases](https://github.com/project0day/Navigo/releases). The
+**Run workflow** button produces the same APK as a downloadable artifact
 without publishing.
 
 ## Installing an APK
 
-Every release carries two files, and one is enough:
+A release carries one file, `…-arm64-v8a.apk`, for practically any phone of the
+last eight years.
 
-| File | Install it on |
-| --- | --- |
-| `…-arm64-v8a.apk` | practically any phone of the last eight years |
-| `…-armeabi-v7a.apk` | older 32-bit devices |
-
-Both are signed with the same release key, so a new release installs over an
+It is signed with the release key, so a new release installs over an
 older one and keeps saved places, downloaded regions and settings. An APK built
 on your own machine — or by a fork — is signed with a debug key instead, and
 Android will refuse to install it over a released build, or the other way
@@ -139,7 +127,9 @@ before downloading regions.
 - Map style: Atlas and Onyx, developed from an MIT-licensed style by dddevid.
 - Aerial imagery: IGN, Esri, Vantor, Earthstar Geographics, swisstopo, PDOK,
   PNOA (CC BY 4.0), basemap.at.
-- Routing: OSRM and Valhalla (FOSSGIS e.V.), BRouter on the device (MIT).
+- Routing: OSRM and Valhalla (FOSSGIS e.V.), BRouter and
+  valhalla-mobile on the device (MIT), road files by MOTO-HUB from
+  OpenStreetMap (ODbL).
 - Places: Overture Maps, Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata,
   Wikimedia Commons, Mangrove, Alim'confiance. Street panoramas: Panoramax,
   Mapillary. Fuel prices: data.economie.gouv.fr. Transport: Transitous; lines

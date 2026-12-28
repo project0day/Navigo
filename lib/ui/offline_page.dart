@@ -12,9 +12,11 @@ import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../offline/place_index.dart';
 import '../offline/regions.dart';
+import '../offline/road_graph.dart';
 import '../offline/road_tiles.dart';
 import '../places/place_text.dart';
 import 'page_parts.dart';
+import 'roads_section.dart';
 import 'widgets.dart';
 
 Future<void> openOfflineMaps(BuildContext context) =>
@@ -182,6 +184,18 @@ class _OfflinePageState extends State<OfflinePage> {
     final key = _keyOf(c, r);
     if (_asking != null) return;
     setState(() => _asking = key);
+    try {
+      final all = await RoadGraph.I.catalog();
+      if (!mounted) return;
+      if (all.any((a) => a.meets(r.south, r.west, r.north, r.east))) {
+        setState(() => _asking = null);
+        await openRoadAreas(context,
+            within: (south: r.south, west: r.west, north: r.north, east: r.east));
+        return;
+      }
+    } catch (_) {
+      if (!mounted) return;
+    }
     final tiles = _tilesOf(r);
     try {
       final size = await _roads.missingBytes(tiles);
@@ -344,21 +358,23 @@ class _OfflinePageState extends State<OfflinePage> {
                       ),
                     ],
                     const SizedBox(height: 22),
-                    if (!_roads.isEmpty) ...[
-                      LuxItemRow(
-                        leading:
-                            const LuxIconTile(Symbols.route_rounded, kLuxGreen),
-                        title: pt('roadsPlain'),
-                        subtitle: _bytes(_roads.bytes),
-                        action: LuxActionButton(
-                          icon: Symbols.delete_rounded,
-                          color: kLuxRed,
-                          tooltip: S.of('deleteRegion'),
-                          onTap: _deleteRoads,
-                        ),
-                      ),
-                      const SizedBox(height: 22),
-                    ],
+                    RoadsSection(
+                      more: _roads.isEmpty
+                          ? null
+                          : LuxItemRow(
+                              leading: const LuxIconTile(
+                                  Symbols.route_rounded, kLuxGreen),
+                              title: pt('roadsPlain'),
+                              subtitle: _bytes(_roads.bytes),
+                              action: LuxActionButton(
+                                icon: Symbols.delete_rounded,
+                                color: kLuxRed,
+                                tooltip: S.of('deleteRegion'),
+                                onTap: _deleteRoads,
+                              ),
+                            ),
+                    ),
+                    const SizedBox(height: 22),
                     LuxSection(S.of('offlineCatalog'),
                         trailing: '${countries.length}'),
                   ],

@@ -156,12 +156,12 @@ jobs:
       - name: Resolve which ABIs to build
         id: abi
         run: |
-          # A manual run honours the chosen ABI; a tag always ships the full
-          # set, so a GitHub Release never contains an arm64-only surprise.
+          # A manual run honours the chosen ABI. A release is 64-bit only: the
+          # offline router ships for arm64 alone.
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             echo "platform=${{ inputs.target_platform }}" >> "$GITHUB_OUTPUT"
           else
-            echo "platform=android-arm,android-arm64" >> "$GITHUB_OUTPUT"
+            echo "platform=android-arm64" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build release APK

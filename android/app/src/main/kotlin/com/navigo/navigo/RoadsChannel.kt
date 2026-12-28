@@ -12,10 +12,26 @@ import java.util.concurrent.Executors
 class RoadsChannel(private val context: Context, engine: FlutterEngine) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    private val graphWorker = Executors.newSingleThreadExecutor()
+    private val graph = GraphRouter(context)
 
     init {
         MethodChannel(engine.dartExecutor.binaryMessenger, "navigo/roads")
             .setMethodCallHandler { call, result ->
+                if (call.method == "graph") {
+                    val dir = call.argument<String>("dir")!!
+                    val stamp = call.argument<Int>("stamp")!!
+                    val request = call.argument<String>("request")!!
+                    graphWorker.execute {
+                        try {
+                            val json = graph.route(dir, stamp, request)
+                            main.post { result.success(json) }
+                        } catch (e: Throwable) {
+                            main.post { result.error("no_route", e.message ?: e.toString(), null) }
+                        }
+                    }
+                    return@setMethodCallHandler
+                }
                 if (call.method != "route") return@setMethodCallHandler result.notImplemented()
                 val dir = File(call.argument<String>("dir")!!)
                 val profile = call.argument<String>("profile")!!

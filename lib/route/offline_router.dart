@@ -1,4 +1,5 @@
-/// Routing on the device over [RoadTiles]: directions and distances only.
+/// Routing on the device: over [RoadGraph] with street names, lanes and signs,
+/// or over the plainer [RoadTiles] that carry directions and distances only.
 library;
 
 import 'dart:convert';
@@ -9,6 +10,7 @@ import 'package:flutter/services.dart';
 import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
+import '../offline/road_graph.dart';
 import '../offline/road_tiles.dart';
 import 'route_service.dart';
 
@@ -23,6 +25,20 @@ class OfflineRouter {
       return false;
     }
     return points.every((p) => tiles.has(roadTileName(p.$1, p.$2)));
+  }
+
+  /// The answer to a request of the same form the server takes.
+  Future<Map<String, dynamic>> graph(String dir, String request) async {
+    final watch = Stopwatch()..start();
+    final body = await _ch.invokeMethod<String>('graph', {
+      'dir': dir,
+      'stamp': RoadGraph.I.stamp,
+      'request': request,
+    });
+    final j = jsonDecode(body!) as Map<String, dynamic>;
+    DLog.w('roads', 'graph ${j['trip'] == null ? 'error ${j['code'] ?? j['error_code']}' : 'ok'} '
+        'in ${watch.elapsedMilliseconds}ms');
+    return j;
   }
 
   /// Leg by leg, so every stop ends with its own arrival.

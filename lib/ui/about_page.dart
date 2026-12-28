@@ -175,7 +175,7 @@ class DataPage extends StatelessWidget {
       'IGN, Esri, Vantor, Earthstar Geographics, swisstopo, PDOK, '
           'PNOA (CC BY 4.0), basemap.at'
     ),
-    ('dataRoute', 'OSRM, Valhalla (FOSSGIS e.V.), BRouter'),
+    ('dataRoute', 'OSRM, Valhalla (FOSSGIS e.V.), valhalla-mobile, MOTO-HUB road data (ODbL), BRouter'),
     ('dataTransit', 'Transitous, GTFS, OpenStreetMap (ODbL)'),
     ('dataSky', 'Copernicus CAMS, Open-Meteo (CC BY 4.0), NASA FIRMS, EFFIS, NIFC, GDACS'),
     (
