@@ -4,6 +4,7 @@ library;
 import '../core/app_state.dart';
 import '../core/geo_math.dart';
 import '../route/overpass.dart';
+import 'pack_places.dart';
 import 'place_text.dart';
 import 'station_facts.dart';
 
@@ -20,7 +21,38 @@ const Map<String, String> kNearby = {
   'bank': '["amenity"~"^(bank|atm)\$"]',
   'hotel': '["tourism"~"^(hotel|hostel|motel|guest_house)\$"]',
   'hospital': '["amenity"~"^(hospital|clinic)\$"]',
+  'bakery': '["shop"="bakery"]',
+  'bar': '["amenity"~"^(bar|pub)\$"]',
+  'cinema': '["amenity"="cinema"]',
+  'post': '["amenity"="post_office"]',
+  'police': '["amenity"="police"]',
+  'school': '["amenity"="school"]',
+  'library': '["amenity"="library"]',
+  'beauty': '["shop"~"^(hairdresser|beauty)\$"]',
+  'car_repair': '["shop"~"^(car_repair|tyres)\$"]',
+  'car_wash': '["amenity"="car_wash"]',
+  'dentist': '["amenity"="dentist"]',
+  'doctors': '["amenity"~"^(doctors|clinic)\$"]',
+  'veterinary': '["amenity"="veterinary"]',
+  'mall': '["shop"~"^(mall|department_store)\$"]',
+  'sport': '["leisure"~"^(fitness_centre|sports_centre)\$"]',
+  'pool': '["leisure"="swimming_pool"]["access"!~"private|no|customers"]["name"]',
+  'museum': '["tourism"~"^(museum|gallery)\$"]',
+  'theatre': '["amenity"="theatre"]',
+  'park': '["leisure"="park"]["name"]',
+  'laundry': '["shop"="laundry"]',
+  'clothes': '["shop"="clothes"]',
+  'station': '["railway"="station"]["station"!~"subway|light_rail"]',
 };
+
+/// Those with a button of their own; the rest are found by their word.
+const kNearbyChips = [
+  'fuel', 'parking', 'toilets', 'supermarket', 'cafe', 'restaurant',
+  'pharmacy', 'charging', 'bank', 'hotel', 'hospital',
+];
+
+/// Found in live feeds, not on the map.
+const kRentChips = ['bikes', 'scooters', 'carshare'];
 
 class Nearby {
   final Overpass _api = Overpass();
@@ -31,6 +63,11 @@ class Nearby {
   static String _key(double lat, double lon) =>
       '${lat.toStringAsFixed(6)},${lon.toStringAsFixed(6)}';
 
+  static void keep(double lat, double lon, Map<String, String> tags) {
+    if (_tags.length > 900) _tags.clear();
+    _tags[_key(lat, lon)] = tags;
+  }
+
   static Map<String, String> tagsOf(LuxPlace p) => _tags[_key(p.lat, p.lon)] ?? const {};
 
   /// Widens the circle until there is something to choose from. Null means
@@ -38,7 +75,8 @@ class Nearby {
   Future<List<LuxPlace>?> find(String key, double lat, double lon) async {
     List<LuxPlace>? found;
     for (final radius in const [2500, 12000, 40000]) {
-      final body = await _api.query(
+      final body = await PackPlaces.near(key, [(lat, lon)], radius + 0.0) ??
+          await _api.query(
         '[out:json][timeout:20];nwr${kNearby[key]}'
         '(around:$radius,${lat.toStringAsFixed(4)},${lon.toStringAsFixed(4)});'
         'out tags center 150;',
@@ -54,7 +92,8 @@ class Nearby {
   /// Everything of one kind within [metres], for its names.
   Future<List<LuxPlace>?> all(
       String key, double lat, double lon, int metres) async {
-    final body = await _api.query(
+    final body = await PackPlaces.near(key, [(lat, lon)], metres + 0.0) ??
+        await _api.query(
       '[out:json][timeout:20];nwr${kNearby[key]}'
       '(around:$metres,${lat.toStringAsFixed(4)},${lon.toStringAsFixed(4)});'
       'out tags center 400;',
@@ -75,8 +114,7 @@ class Nearby {
           .whereType<String>()
           .join(' ');
       final name = tags['name'] ?? tags['brand'] ?? tags['operator'];
-      if (_tags.length > 600) _tags.clear();
-      _tags[_key(a, b)] = {for (final t in tags.entries) '${t.key}': '${t.value}'};
+      keep(a, b, {for (final t in tags.entries) '${t.key}': '${t.value}'});
       out.add(LuxPlace(
         name: name is String && name.isNotEmpty ? name : pt(key),
         subtitle: [

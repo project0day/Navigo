@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 
 import '../core/dlog.dart';
 import 'overpass.dart';
+import 'pack_roads.dart';
 import 'route_track.dart';
 
 class _Piece {
@@ -85,6 +86,16 @@ class SpeedLimits {
     clear();
     final gen = _gen;
     final out = <_Piece>[];
+    final own = await PackRoads.pieces(track);
+    if (gen != _gen) return;
+    if (own != null) {
+      _pieces = [
+        for (final p in own)
+          _Piece(p.from, p.to, p.way, parseMaxspeed(p.tags), p.tunnel),
+      ];
+      tunnels = joinTunnels(_pieces);
+      return _report(track, 'pack');
+    }
     var a = 0;
     while (a < track.line.length - 1) {
       var b = a + 1;
@@ -105,12 +116,16 @@ class SpeedLimits {
     }
     await _fillGaps(gen);
     if (gen != _gen) return;
+    _report(track, 'server');
+  }
+
+  void _report(RouteTrack track, String from) {
     var known = 0.0;
     for (final p in _pieces) {
       if (p.limit != null) known += p.to - p.from;
     }
     DLog.w('limits',
-        '${_pieces.length} pieces, ${tunnels.length} tunnels, known ${(100 * known / math.max(1, track.length)).round()}%');
+        '$from ${_pieces.length} pieces, ${tunnels.length} tunnels, known ${(100 * known / math.max(1, track.length)).round()}%');
   }
 
   Future<List<_Piece>> _trace(RouteTrack track, int a, int b) async {
@@ -125,7 +140,7 @@ class SpeedLimits {
             Uri.parse(_url),
             headers: {
               'Content-Type': 'application/json',
-              'User-Agent': 'Navigo/3.0 (Android)',
+              'User-Agent': 'nav/1.0',
             },
             body: jsonEncode({
               'shape': shape,

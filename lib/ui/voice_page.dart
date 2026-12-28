@@ -7,6 +7,8 @@ import 'package:provider/provider.dart';
 
 import '../core/app_state.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart';
+import '../route/nav_phrases.dart';
 import '../route/voice.dart';
 import '../voice/piper_tts.dart';
 import '../voice/voice_packs.dart';
@@ -95,6 +97,59 @@ class _VoicePageState extends State<VoicePage> {
     }
   }
 
+  /// Picks a speaker and lets them say a line.
+  Future<void> _choose(int n) async {
+    final state = context.read<AppState>();
+    await state.setSpeaker(n);
+    final v = NavVoice.I;
+    if (v == null || !v.usingOffline) return;
+    await v.hush();
+    await v.test(sampleText(metric: state.metric));
+  }
+
+  Widget _speakers(int chosen) {
+    final t = luxThemeOf(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final (from, key) in const [(5, 'voiceMan'), (0, 'voiceWoman')])
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (var i = 0; i < 5; i++)
+                    GestureDetector(
+                      onTap: () => _choose(from + i),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 160),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: chosen == from + i ? t.primary : t.surfaceAlt,
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          pt(key, {'n': '${i + 1}'}),
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: chosen == from + i ? t.onPrimary : t.onBackground,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
   void _toast(String text) {
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -123,7 +178,7 @@ class _VoicePageState extends State<VoicePage> {
     final t = luxThemeOf(context);
     final lang = state.locale.languageCode.toLowerCase();
     final (speaker, color) = _speaker(state);
-    int rank(VoicePack p) => _installed.contains(p.id) ? 0 : (p.lang == lang ? 1 : 2);
+    int rank(VoicePack p) => _installed.contains(p.id) ? 0 : (p.speaks(lang) ? 1 : 2);
     final packs = [
       for (var r = 0; r < 3; r++)
         for (final p in VoicePacks.all)
@@ -195,6 +250,8 @@ class _VoicePageState extends State<VoicePage> {
                   for (final (i, p) in packs.indexed) ...[
                     if (i > 0) const LuxDivider(),
                     _pack(p, lang),
+                    if (p.speakers > 1 && _installed.contains(p.id))
+                      _speakers(state.speaker),
                   ],
                 ],
               ),
@@ -225,7 +282,7 @@ class _VoicePageState extends State<VoicePage> {
                     : [
                         _human(p.totalBytes),
                         p.license,
-                        if (p.lang == lang) S.of('voiceRecommend'),
+                        if (p.lang == lang && p.speakers == 1) S.of('voiceRecommend'),
                       ].join(' · ');
     return LuxItemRow(
       leading: Container(
@@ -236,7 +293,10 @@ class _VoicePageState extends State<VoicePage> {
           color: have ? kLuxGreen : t.surfaceAlt,
           borderRadius: BorderRadius.circular(10),
         ),
-        child: Text(
+        child: p.speakers > 1
+            ? Icon(Symbols.record_voice_over_rounded,
+                size: 20, color: have ? Colors.white : t.textMuted)
+            : Text(
           p.lang.toUpperCase(),
           style: TextStyle(
             fontSize: 13,
@@ -245,7 +305,7 @@ class _VoicePageState extends State<VoicePage> {
           ),
         ),
       ),
-      title: p.label,
+      title: p.speakers > 1 ? '${pt('voiceMany')} · ${p.speakers}' : p.label,
       subtitle: status,
       subtitleColor: busy
           ? t.primary

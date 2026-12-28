@@ -13,6 +13,7 @@ import '../core/dlog.dart';
 import '../core/sky.dart';
 import '../core/strings.dart';
 import '../places/flyby_alarm.dart';
+import '../places/rocket_pass.dart';
 import '../places/place_text.dart';
 import '../places/space.dart';
 import '../places/swarm.dart';
@@ -114,6 +115,17 @@ class _OverheadPageState extends State<OverheadPage> {
     // The stations come at once, the long Starlink list follows.
     await _add(gen, null, await Space.I.stations());
     if (!mounted || gen != _gen) return;
+    final rockets = await Space.I.launches();
+    if (!mounted || gen != _gen) return;
+    if (rockets != null) {
+      final got = RocketPass.over(rockets, DateTime.now(), at.lat, at.lon);
+      DLog.w('sky', 'rockets ${rockets.length} seen ${got.length}');
+      if (got.isNotEmpty) {
+        setState(() => _all
+          ..addAll(got)
+          ..sort((a, b) => a.pass.start.compareTo(b.pass.start)));
+      }
+    }
     await _add(gen, await Space.I.starlink(), null);
     if (mounted && gen == _gen) setState(() => _busy = false);
   }
@@ -150,7 +162,7 @@ class _OverheadPageState extends State<OverheadPage> {
     return _clouds[DateTime.utc(u.year, u.month, u.day, u.hour)];
   }
 
-  String _name(Flyby f) => pt(f.count > 1
+  String _name(Flyby f) => f.rocket != null ? '${f.name} · ${f.rocket!.payload}' : pt(f.count > 1
       ? 'overTrain'
       : f.name == 'ISS'
           ? 'overIss'

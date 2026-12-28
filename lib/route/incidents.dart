@@ -19,7 +19,6 @@ class IncidentService {
   final http.Client _client;
 
   static const _endpoints = [
-    'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
   ];
 
@@ -54,7 +53,7 @@ class IncidentService {
               Uri.parse(ep),
               headers: {
                 'Content-Type': 'application/x-www-form-urlencoded',
-                'User-Agent': 'Navigo/3.0 (Android)',
+                'User-Agent': 'nav/1.0',
               },
               body: 'data=${Uri.encodeComponent(query)}',
             )

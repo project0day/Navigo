@@ -4,6 +4,7 @@ import 'package:navigo/map/map_catalog.dart';
 import 'package:navigo/map/style_pack.dart';
 import 'package:navigo/core/app_state.dart';
 import 'package:navigo/core/strings.dart';
+import 'package:navigo/core/lux_theme.dart';
 import 'package:navigo/places/along.dart';
 import 'package:navigo/route/nav_session.dart';
 import 'package:navigo/route/route_choice.dart';
@@ -226,7 +227,7 @@ void main() {
       expect(st.renderedStyle, MapStyle.black);
       st.setTunnel(false);
       st.mapStyle = was;
-      final docs = {for (final m in MapStyle.values) packFor(m).styleString};
+      final docs = {for (final m in MapStyle.values) styleFor(m)};
       expect(docs, hasLength(MapStyle.values.length));
       for (final m in MapStyle.values) {
         expect(mapStyleInfo(m).dark, m.isDark);
@@ -234,6 +235,9 @@ void main() {
     });
 
     test('dark in a tunnel, light after it', () {
+      st
+        ..mapStyle = MapStyle.light
+        ..theme = luxThemeById('day');
       expect(st.renderedStyle, MapStyle.light);
       st.setTunnel(true);
       expect((st.renderedStyle, st.effectiveTheme.isDark), (MapStyle.dark, true));

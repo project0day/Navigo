@@ -10,6 +10,7 @@ import 'dart:math' as math;
 
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
+import '../offline/pack.dart';
 import 'official_radars.dart';
 import 'overpass.dart';
 import 'route_track.dart';
@@ -229,10 +230,19 @@ class CameraStore {
   /// Downloads missing or old cells. False when some could not be loaded.
   Future<bool> ensure(RouteTrack t) async {
     final now = DateTime.now();
-    final need = [
-      for (final k in _keysOf(t))
-        if (_cells[k] == null || now.difference(_cells[k]!.$1) > _fresh) k,
-    ];
+    final need = <String>[];
+    for (final k in _keysOf(t)) {
+      if (_cells[k] != null && now.difference(_cells[k]!.$1) <= _fresh) continue;
+      if (await RegionPacks.I.text('cams', k) case final own?) {
+        _cells[k] = (now, [
+          if (own.isNotEmpty)
+            for (final c in jsonDecode(own) as List)
+              SpeedCam.fromJson(c as Map<String, dynamic>),
+        ]);
+      } else {
+        need.add(k);
+      }
+    }
     if (need.isEmpty) return true;
     for (var i = 0; i < need.length; i += 12) {
       final part = need.sublist(i, math.min(i + 12, need.length));

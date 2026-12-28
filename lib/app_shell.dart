@@ -32,7 +32,7 @@ class NavigoApp extends StatelessWidget {
             theme: _skin(theme),
             // v5.4: the map is created ONLY after prefs are loaded, so the
             // restored camera is known before the first frame — the app
-            // opens where the user closed it, never in Paris first.
+            // opens where the user closed it.
             home: state.loaded
                 ? const HomeScreen()
                 : const _BootSplash(),
@@ -78,7 +78,7 @@ class NavigoApp extends StatelessWidget {
 }
 
 /// v5.4: a minimal splash shown while SharedPreferences load (a few
-/// milliseconds). Prevents the «always Paris» flash on every start.
+/// milliseconds). Prevents a flash of the wrong place on every start.
 class _BootSplash extends StatelessWidget {
   const _BootSplash();
 

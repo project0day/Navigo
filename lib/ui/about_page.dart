@@ -191,12 +191,12 @@ class DataPage extends StatelessWidget {
     (
       'dataPlaces',
       'Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata, '
-          'Wikimedia Commons, Mangrove, Alim’confiance'
+          'Wikimedia Commons, Mangrove, Alim’confiance, Overture Maps Foundation'
     ),
     ('dataStreet', 'Panoramax, Mapillary'),
     ('dataRadars', 'OpenStreetMap (ODbL), Ministère de l’Intérieur (Licence Ouverte)'),
     ('dataFuel', 'data.economie.gouv.fr (Licence Ouverte)'),
-    ('dataVoice', 'sherpa-onnx, Piper, espeak-ng'),
+    ('dataVoice', 'sherpa-onnx, Supertonic 3 (OpenRAIL-M), Piper, espeak-ng'),
   ];
 
   @override

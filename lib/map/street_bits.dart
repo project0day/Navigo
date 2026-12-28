@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:path_provider/path_provider.dart';
 
+import '../offline/pack.dart';
 import '../route/overpass.dart';
 import 'transit_net.dart';
 
@@ -164,36 +165,74 @@ class StreetBits {
     return [...zebras, ...kept, ...others];
   }
 
-  Future<List<StreetBit>?> tile(int x, int y) async {
-    final key = '${x}_$y';
-    if (_mem[key] case final hit?) return hit;
-    final file = await _file(key);
-    List<StreetBit>? old;
-    try {
-      if (file != null && await file.exists()) {
-        old = [
-          for (final j in jsonDecode(await file.readAsString()) as List)
-            if ((j as List)[0] as int < BitKind.values.length)
-              StreetBit.read(j),
-        ];
-        if (DateTime.now().difference(await file.lastModified()) < _fresh) {
-          return _keep(key, old);
-        }
-      }
-    } catch (_) {}
-    final f = _failed[key];
-    if (f != null && DateTime.now().difference(f).inSeconds < 90) return old;
-    final raw = await _api.query(_query(TransitNet.boxOf(x, y, zoom)),
+  /// Fills in [tiles], those not kept yet with one request; false when
+  /// some are still missing.
+  Future<bool> load(List<(int, int)> tiles) async {
+    final ask = <(int, int)>[];
+    var all = true;
+    for (final t in tiles) {
+      final key = '${t.$1}_${t.$2}';
+      if (_mem.containsKey(key)) continue;
+      final old = await _stored(key);
+      if (old != null) _keep(key, old.$1);
+      if (old != null && old.$2) continue;
+      if (old == null) all = false;
+      final f = _failed[key];
+      if (f == null || DateTime.now().difference(f).inSeconds >= 60) ask.add(t);
+    }
+    if (ask.isEmpty) return all;
+    final a = TransitNet.boxOf(ask.map((t) => t.$1).reduce(math.min),
+        ask.map((t) => t.$2).reduce(math.max), zoom);
+    final b = TransitNet.boxOf(ask.map((t) => t.$1).reduce(math.max),
+        ask.map((t) => t.$2).reduce(math.min), zoom);
+    final raw = await _api.query(_query((a.$1, a.$2, b.$3, b.$4)),
         minGap: const Duration(milliseconds: 900));
     if (raw is! Map || raw['elements'] is! List || raw['remark'] != null) {
-      _failed[key] = DateTime.now();
-      return old == null ? null : _keep(key, old);
+      for (final t in ask) {
+        _failed['${t.$1}_${t.$2}'] = DateTime.now();
+      }
+      return all;
     }
-    final list = await Isolate.run(() => parse(raw['elements'] as List));
+    final parts = await Isolate.run(() => split(parse(raw['elements'] as List)));
+    for (final t in ask) {
+      final key = '${t.$1}_${t.$2}', l = parts[t] ?? const <StreetBit>[];
+      try {
+        await (await _file(key))?.writeAsString(jsonEncode(l));
+      } catch (_) {}
+      _keep(key, l);
+    }
+    return true;
+  }
+
+  static List<StreetBit> read(String text) => [
+        if (text.isNotEmpty)
+          for (final j in jsonDecode(text) as List)
+            if ((j as List)[0] as int < BitKind.values.length) StreetBit.read(j),
+      ];
+
+  static Map<(int, int), List<StreetBit>> split(List<StreetBit> all) {
+    final out = <(int, int), List<StreetBit>>{};
+    for (final b in all) {
+      (out[TransitNet.tileOf(b.lat, b.lon, zoom)] ??= []).add(b);
+    }
+    return out;
+  }
+
+  /// What the disk has and whether it is fresh.
+  Future<(List<StreetBit>, bool)?> _stored(String key) async {
+    if (await RegionPacks.I.text('bits', key) case final own?) {
+      return (read(own), true);
+    }
     try {
-      await file?.writeAsString(jsonEncode(list));
-    } catch (_) {}
-    return _keep(key, list);
+      final file = await _file(key);
+      if (file == null || !await file.exists()) return null;
+      return (
+        read(await file.readAsString()),
+        DateTime.now().difference(await file.lastModified()) < _fresh
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Paths beside each other cross a road side by side: one zebra will do.

@@ -24,5 +24,7 @@ void addLicenses() {
             'GNU General Public License v3.0\n\nhttps://github.com/espeak-ng/espeak-ng\nhttps://www.gnu.org/licenses/gpl-3.0.txt'),
         LicenseEntryWithLineBreaks(['Map data'],
             'OpenStreetMap contributors, Open Database License (ODbL)\n\nhttps://www.openstreetmap.org/copyright'),
+        LicenseEntryWithLineBreaks(['Places data'],
+            'Overture Maps Foundation, overturemaps.org\n\nCDLA-Permissive-2.0, https://cdla.dev/permissive-2-0/\nApache License 2.0, https://www.apache.org/licenses/LICENSE-2.0'),
       ]));
 }

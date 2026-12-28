@@ -1,13 +1,5 @@
-/// Map engine: owns the MapLibre controller, style lifecycle, sprites,
-/// overlay layers (route, pins, selection pulse, user puck) and camera work.
-///
-/// v4: the base map is always a hosted StylePack (see style_pack.dart) —
-/// the engine only manages overlays, hit-testing and the camera. POI
-/// hit-testing uses dynamically discovered layer ids when available.
-///
-/// Built against maplibre_gl 0.27.x APIs: layers use *LayerProperties,
-/// style changes flow through the widget's `styleString`, and the selection
-/// pulse is data-driven (source properties), not paint mutation.
+/// Map engine: the life of a style, the layers of the app over it (route,
+/// pins, found places) and camera work.
 library;
 
 import 'dart:async';
@@ -16,7 +8,8 @@ import 'dart:ui' as ui;
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
+import 'package:flutter/scheduler.dart';
+import 'gl/gl.dart';
 
 import '../core/app_state.dart';
 import '../core/dlog.dart';
@@ -26,23 +19,23 @@ import '../places/street_coverage.dart';
 import '../places/street_photos.dart';
 import 'carto/place_translit.dart';
 import '../places/traffic.dart';
-import 'carto/carto_style.dart' show kChipIconSize;
+import 'carto/carto_palette.dart';
+import 'carto/carto_style.dart' show kCartoPoiLayers, kChipIconSize;
 import 'map_extras.dart';
 import 'map_gate.dart';
+import 'over_map.dart';
 import 'poi_chips.dart';
 import 'sprites.dart';
 import 'style_pack.dart';
 
 const String kRouteSrc = 'lux-route';
 const String kTraveledSrc = 'lux-traveled';
-const String kTailSrc = 'lux-tail';
 const String kSelSrc = 'lux-sel';
 const String kPinSrc = 'lux-pins';
 const String kFoundSrc = 'lux-found';
 const String kChosenSrc = 'lux-chosen';
 const String kFavSrc = 'lux-favs';
 const String kIncSrc = 'lux-inc';
-const String kPuckSrc = 'lux-puck';
 const String kTransitSrc = 'lux-transit';
 const String kCamSrc = 'lux-cams';
 const String kJamSrc = 'lux-jam';
@@ -56,22 +49,6 @@ String colHex(String rgb) => '#$rgb';
 String colorToHex(Color c) {
   final v = c.toARGB32() & 0xFFFFFF;
   return '#${v.toRadixString(16).padLeft(6, '0')}';
-}
-
-/// Last known puck position/kind — survives style reloads (the layer is
-/// re-created on every style load, the marker must re-appear instantly).
-class _PuckState {
-  const _PuckState({
-    required this.kind,
-    required this.lat,
-    required this.lon,
-    required this.bearing,
-    required this.shown,
-  });
-
-  final PuckKind kind;
-  final double lat, lon, bearing;
-  final bool shown;
 }
 
 /// A POI feature picked on the map.
@@ -129,41 +106,27 @@ class TransitLineLeg {
 
 class MapEngine {
   MapLibreMapController? _c;
-  bool _styleReady = false;
+  bool _styleReady = false, _dark = false, _plain = false;
   Timer? _pulse;
   String _cachedSig = '';
   String _cachedDoc = '';
 
-  /// v5.4: true when the current style is the HOSTED Liberty URL (the only
-  /// major style whose flat building layer keeps the maxzoom=14 cap —
-  /// inline recolors are patched in the document itself).
-
-  /// Hit-test layers of the currently loaded style.
-  List<String> _poiLayers = const [];
-
-  /// Whether the current style is vector (POI tap + 3D toggle meaningful).
-  bool _vector = false;
-
-  /// v6.1: attach is RE-ENTRANT — the wake rebuild (home_screen) creates a
-  /// fresh native map view and attaches its controller. The new style has
-  /// nothing installed yet, so every cached “ready” flag must reset;
-  /// overlays re-install in onStyleLoaded as after any style switch.
+  /// A new map starts with nothing of ours on it.
   void attach(MapLibreMapController c) {
     _c = c;
     _styleReady = false;
-    _jamSig = '';
-    _streetBuilt = false;
-    _pegBuilt = false;
-    _momentum = null;
     extras.attach(c);
   }
 
   late final MapExtras extras = MapExtras(calm);
 
+  /// The user and the chosen place, drawn over the map.
+  final OverMap over = OverMap();
+  MapLibreMapController? get view => _c;
+
   bool get ready => _c != null && _styleReady;
 
   bool _streetOn = false;
-  bool _streetBuilt = false;
   int _streetGen = 0;
   String _streetShown = '';
 
@@ -172,46 +135,39 @@ class MapEngine {
     _streetOn = on;
     final c = _c;
     if (c == null || !_styleReady) return;
-    if (!_streetBuilt) {
-      if (!on) return;
-      _streetBuilt = true;
-      _streetShown = '';
-      try {
-        await c.addGeoJsonSource('cover', _emptyFeatures());
-        await c.addLineLayer(
-          'cover',
-          'cover-line',
-          const LineLayerProperties(
-            lineColor: '#4C9BFF',
-            lineWidth: [
-              'interpolate', ['linear'], ['zoom'],
-              12, 0.8, 14, 1.4, 16, 2.2, 18, 3.2, 20, 4,
-            ],
-            lineOpacity: 0.95,
-            lineCap: 'round',
-            lineJoin: 'round',
-          ),
-          belowLayerId: 'ov-route-casing',
-          minzoom: 12,
-          enableInteraction: false,
-        );
-      } catch (e) {
-        _streetBuilt = false;
-        DLog.w('street', 'layer failed $e');
-        return;
-      }
-    }
     try {
       await c.setLayerVisibility('cover-line', on);
     } catch (_) {}
     if (on) await _fillStreet();
   }
 
+  Future<void> _addStreet(MapLibreMapController c) async {
+    _streetShown = '';
+    await c.addGeoJsonSource('cover', _emptyFeatures());
+    await c.addLineLayer(
+      'cover',
+      'cover-line',
+      const LineLayerProperties(
+        lineColor: '#4C9BFF',
+        lineWidth: [
+          'interpolate', ['linear'], ['zoom'],
+          12, 0.8, 14, 1.4, 16, 2.2, 18, 3.2, 20, 4,
+        ],
+        lineOpacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round',
+      ),
+      belowLayerId: 'ov-route-casing',
+      minzoom: 12,
+    );
+    await c.setLayerVisibility('cover-line', _streetOn);
+  }
+
   /// Fetches the coverage tiles in view, nearest to the centre first, and
   /// shows each one as it arrives.
   Future<void> _fillStreet() async {
     final c = _c, cam = cameraPosition;
-    if (c == null || cam == null || !_streetOn || !_streetBuilt) return;
+    if (c == null || cam == null || !_streetOn) return;
     if (cam.zoom < 12.4) return;
     final gen = ++_streetGen;
     final LatLngBounds b;
@@ -262,26 +218,8 @@ class MapEngine {
     await show();
   }
 
-  /// Where a point is on a map view of [size], in logical pixels, from the
-  /// live camera and without a platform call.
-  Offset? project(double lat, double lon, Size size) {
-    final cam = cameraPosition;
-    if (cam == null) return null;
-    double my(double v) {
-      final r = v * math.pi / 180;
-      return (1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2;
-    }
-
-    final world = 512 * math.pow(2, cam.zoom);
-    final dx = (lon - cam.target.longitude) / 360 * world;
-    final dy = (my(lat) - my(cam.target.latitude)) * world;
-    final b = cam.bearing * math.pi / 180, t = cam.tilt * math.pi / 180;
-    final x = dx * math.cos(b) + dy * math.sin(b);
-    final y = dy * math.cos(b) - dx * math.sin(b);
-    final d = size.height * 1.5;
-    final k = d / math.max(d * 0.1, d - y * math.sin(t));
-    return Offset(size.width / 2 + x * k, size.height / 2 + y * math.cos(t) * k);
-  }
+  /// Where a point is on the map view, in logical pixels.
+  Offset? project(double lat, double lon) => _c?.map.toScreen(LatLng(lat, lon));
 
   Future<LatLng?> toLatLng(Offset px) async {
     final c = _c;
@@ -293,9 +231,7 @@ class MapEngine {
     }
   }
 
-  /// v5.4: the live camera (trackCameraPosition is enabled on the widget).
-  CameraPosition? get cameraPosition => _momentum ?? _c?.cameraPosition;
-  CameraPosition? _momentum;
+  CameraPosition? get cameraPosition => _c?.cameraPosition;
   final Stopwatch _still = Stopwatch()..start();
   bool get moving => _still.elapsedMilliseconds < 220;
 
@@ -307,16 +243,6 @@ class MapEngine {
     }
   }
 
-  /// A camera step of the native zoom momentum.
-  void onMomentum(List<double> v) {
-    _still.reset();
-    placeNames.cancel();
-    _momentum = CameraPosition(
-        target: LatLng(v[0], v[1]), zoom: v[2], bearing: v[3], tilt: v[4]);
-  }
-
-  bool _pegBuilt = false;
-
   /// Stands the pegman on a point as part of the map itself.
   Future<bool> showPegman(LatLng at, Uint8List png) async {
     final c = _c;
@@ -325,13 +251,18 @@ class MapEngine {
       feature('Point', [at.longitude, at.latitude]),
     ]);
     try {
-      if (_pegBuilt) {
-        await c.setGeoJsonSource('pegman', data);
-        return true;
-      }
       await c.addImage('pegman', png);
-      await c.addGeoJsonSource('pegman', data);
-      await c.addSymbolLayer(
+      await c.setGeoJsonSource('pegman', data);
+      return true;
+    } catch (e) {
+      DLog.w('pegman', 'pin failed $e');
+      return false;
+    }
+  }
+
+  static Future<void> _addPegman(MapLibreMapController c) async {
+    await c.addGeoJsonSource('pegman', _emptyFeatures());
+    await c.addSymbolLayer(
         'pegman',
         'pegman-pin',
         const SymbolLayerProperties(
@@ -341,18 +272,10 @@ class MapEngine {
           iconAllowOverlap: true,
           iconIgnorePlacement: true,
         ),
-        enableInteraction: false,
       );
-      _pegBuilt = true;
-      return true;
-    } catch (e) {
-      DLog.w('pegman', 'pin failed $e');
-      return false;
-    }
   }
 
   Future<void> hidePegman() async {
-    if (!_pegBuilt) return;
     try {
       await _c?.setGeoJsonSource('pegman', _emptyFeatures());
     } catch (_) {}
@@ -368,76 +291,54 @@ class MapEngine {
     }
   }
 
-  bool get vectorStyle => _vector;
-
-  /// The style string for the current settings (URL or inline JSON doc).
-  /// The widget passes this as `styleString`; when the signature changes
-  /// the widget reloads the style natively and [onStyleLoaded] re-installs
-  /// overlays. v5.2: the signature tracks pack readiness so a premium
-  /// recolor that finishes generating AFTER the map booted hot-swaps in.
-  /// v6.7: the DRAWN theme is `state.renderedStyle` — AUTO-NIGHT's shade
-  /// changes what the basemap looks like without touching the saved pick.
+  /// The document for the current settings.
   String styleJson(AppState state) {
     final sig =
         '${state.renderedStyle.name}|${S.current.languageCode}';
     if (sig == _cachedSig && _cachedDoc.isNotEmpty) return _cachedDoc;
     _cachedSig = sig;
-    final pack = packFor(state.renderedStyle);
-    _poiLayers = pack.poiLayerIds;
-    _vector = pack.vector;
-    _cachedDoc = pack.styleString;
-    return _cachedDoc;
+    return _cachedDoc = styleFor(state.renderedStyle);
   }
 
-  /// Called by the widget when the style finished (re)loading.
-  ///
-  /// CRITICAL (v5): this must NEVER throw. Sprites/overlays/3D are
-  /// best-effort decorations; a failure here must not prevent the app from
-  /// recognizing that the MAP ITSELF has loaded.
+  /// Puts the layers of the app into a new style and shows it. It must not
+  /// throw: one broken piece may not take the map with it.
   Future<void> onStyleLoaded(AppState state) async {
     final c = _c;
     if (c == null) return;
     _styleReady = true;
     _jamSig = '';
-    _streetBuilt = false;
-    _pegBuilt = false;
-    try {
-      await registerSprites(
-        (name, bytes) => c.addImage(name, bytes),
-        state.effectiveTheme.primary,
-      );
-    } catch (_) {
-      // Sprite registration is optional (addImage of an existing name,
-      // GPU-less early frames, …) — the basemap does not depend on it.
+    final style = state.renderedStyle;
+    _dark = style.isDark;
+    _plain = style.plain;
+    Future<void> add(String what, Future<void> Function() step) async {
+      try {
+        await step();
+      } catch (e) {
+        DLog.w('map', 'install $what $e');
+      }
     }
-    try {
-      // POI chips are canvas-drawn per theme palette and cached per theme.
-      await registerPoiChips(
-        (n, b) => c.addImage(n, b),
-        state.renderedStyle.isDark,
-        plain: state.renderedStyle.plain,
-        cacheId: state.renderedStyle.name,
-        tag: chipTagFor(state.renderedStyle),
-      );
-    } catch (_) {
-      // Chip registration is optional — POIs degrade to labels only.
-    }
-    try {
-      await _installOverlays(state);
-    } catch (_) {}
+
+    await add('sprites', () => registerSprites((name, bytes) async {
+          if (!name.contains('-puck-') && !name.contains('-pin-')) return c.addImage(name, bytes);
+          final codec = await ui.instantiateImageCodec(bytes);
+          over.pictures[name] = (await codec.getNextFrame()).image;
+        }, state.effectiveTheme.primary));
+    await add('chips', () async => (await chipImages()).forEach(c.addPicture));
+    await add('overlays', () => _installOverlays(state));
+    await add('street', () => _addStreet(c));
+    await add('jams', () => _addJams(c));
+    await add('events', () => _addEvents(c));
+    await add('pegman', () => _addPegman(c));
+    await add('extras', () => extras.build(style.isDark, style.plain));
     await _pushFound();
     await _markImage();
     await _pushMark();
-    try {
-      await applyBuildingsMode(state.buildingsMode);
-    } catch (_) {}
-    if (_streetOn) await setStreetLayer(true);
-    unawaited(extras.onStyle(
-        state.renderedStyle.isDark, state.renderedStyle.plain));
-    placeNames.onStyleLoaded(
-      cartoStyle: _vector,
-      lang: S.current.languageCode,
-    );
+    await applyBuildingsMode(state.buildingsMode);
+    if (!identical(c, _c)) return;
+    c.commit();
+    if (_streetOn) unawaited(_fillStreet());
+    unawaited(extras.afterStyle());
+    placeNames.onStyleLoaded(cartoStyle: true, lang: S.current.languageCode);
     placeNames.schedule(c);
   }
 
@@ -447,17 +348,30 @@ class MapEngine {
   /// Camera moving: hold back label work.
   void onCameraMove() {
     _still.reset();
-    _momentum = null;
     placeNames.cancel();
   }
 
   /// Camera settled: refresh labels that depend on loaded tiles.
   void onCameraIdle() {
-    _momentum = null;
     final c = _c;
     if (c != null && _styleReady) placeNames.schedule(c);
     if (_streetOn) _fillStreet();
+    unawaited(_houses());
     unawaited(extras.refresh());
+  }
+
+  /// Where the register knows the houses, the basemap keeps its numbers to
+  /// itself: both would write each one twice.
+  Future<void> _houses({bool again = true}) async {
+    final c = _c;
+    if (c == null || !_styleReady || (cameraPosition?.zoom ?? 0) < 16.6) return;
+    try {
+      final all = await c.querySourceFeatures('register', 'adresses', (_) => true);
+      await c.setLayerVisibility('house-number', all.length < 5);
+      if (again && all.isEmpty) {
+        Timer(const Duration(milliseconds: 1500), () => unawaited(_houses(again: false)));
+      }
+    } catch (_) {}
   }
 
   // ── GeoJSON helpers ───────────────────────────────────────────────────
@@ -477,23 +391,10 @@ class MapEngine {
   static List<List<double>> _line(List<List<double>> latlng) =>
       latlng.map(_xy).toList();
 
-  static Map<String, dynamic> _emptyLine() =>
-      _fc([feature('LineString', <double>[])]);
+  static Map<String, dynamic> _emptyLine() => _fc(const []);
   static Map<String, dynamic> _emptyPoint() =>
       _fc(const []);
-  static Map<String, dynamic> _emptyPolygon() =>
-      // A degenerate-but-VALID polygon (empty `coordinates: []` is rejected
-      // by the native GeoJSON converter).
-      _fc([
-        feature('Polygon', <dynamic>[
-          <List<double>>[
-            <double>[0, 0],
-            <double>[0.0001, 0],
-            <double>[0, 0.0001],
-            <double>[0, 0],
-          ],
-        ]),
-      ]);
+  static Map<String, dynamic> _emptyPolygon() => _fc(const []);
   static Map<String, dynamic> _emptyFeatures() => _fc(const []);
 
   static Map<String, dynamic> _fc(List<Map<String, dynamic>> features) => {
@@ -502,9 +403,6 @@ class MapEngine {
       };
 
   // ── Overlay layers ─────────────────────────────────────────────────────
-  /// Idempotent install (v5): a repeated onStyleLoaded (style reload,
-  /// new view) used to throw "source already exists" and
-  /// break the whole load chain. Remove stale ids first, ignore errors.
   Future<void> _installOverlays(AppState state) async {
     final c = _c;
     if (c == null || !_styleReady) return;
@@ -512,57 +410,55 @@ class MapEngine {
     final lightMap = !state.renderedStyle.isDark;
     final routeLineHex = lightMap ? '#1E78FF' : '#3FA8FF';
     final routeCasingHex = lightMap ? '#FFFFFF' : '#0E2440';
+    _routeInk = Color(lightMap ? 0xFF1E78FF : 0xFF3FA8FF);
+    _routeRim = Color(lightMap ? 0xFFFFFFFF : 0xFF0E2440);
     final traveledHex = lightMap ? '#9AA6B8' : '#5E6B80';
 
-    for (final id in const [
-      'ov-route-casing', 'ov-route-line', 'ov-jam', 'ov-route-traveled',
-      'ov-route-tail',
-      'ov-sel-halo', 'ov-sel-core', 'ov-found', 'ov-chosen', 'ov-pins', 'ov-favs', 'ov-fav-names',
-      'ov-incidents', 'ov-puck',
-      'ov-transit-walk-casing', 'ov-transit-walk', 'ov-transit-ride', 'ov-cams',
-      'ov-bld-sel',
-    ]) {
-      try {
-        await c.removeLayer(id);
-      } catch (_) {}
-    }
-    for (final src in const [
-      kRouteSrc, kJamSrc, kEventSrc, kTraveledSrc, kSelSrc, kFoundSrc, kChosenSrc, kPinSrc, kFavSrc, kIncSrc, kPuckSrc,
-      kTransitSrc, kCamSrc, kBldSrc, kTailSrc,
-    ]) {
-      try {
-        await c.removeSource(src);
-      } catch (_) {}
-    }
+    over.tailColor = Color(int.parse('FF${traveledHex.substring(1)}', radix: 16));
 
-    /// v5 hardening: EVERY install step is isolated. If any single source or
-    /// layer fails (race with a style switch, transient native error), the
-    /// remaining overlays still get installed — one broken piece must not
-    /// take down route + pins + user puck + favorites with it.
-    /// v5.5: failures are logged (debugPrint) so a future device report can
-    /// be diagnosed from logcat instead of staying invisible.
+    // One failing layer must not take the others with it.
     Future<void> add(String what, Future<void> Function() step) async {
       try {
         await step();
       } catch (e) {
-        debugPrint('[Navigo] overlay install failed: $what — $e');
+        DLog.w('map', 'overlay $what $e');
       }
     }
 
-    await add('src route', () => c.addGeoJsonSource(kRouteSrc, _emptyLine()));
-    await add('src traveled', () => c.addGeoJsonSource(kTraveledSrc, _emptyLine()));
-    await add('src tail', () => c.addGeoJsonSource(kTailSrc, _emptyLine()));
-    await add('src sel', () => c.addGeoJsonSource(kSelSrc, _emptyPoint()));
+    await add('src route', () => c.addGeoJsonSource(kRouteSrc, _emptyLine(), keep: true));
+    await add('src traveled', () => c.addGeoJsonSource(kTraveledSrc, _emptyLine(), keep: true));
+    await add('src sel', () => c.addGeoJsonSource(kSelSrc, _emptyPoint(), keep: true));
     await add('src found', () => c.addGeoJsonSource(kFoundSrc, _emptyFeatures()));
     await add('src chosen', () => c.addGeoJsonSource(kChosenSrc, _emptyFeatures()));
-    await add('src pins', () => c.addGeoJsonSource(kPinSrc, _emptyFeatures()));
+    await add('src pins', () => c.addGeoJsonSource(kPinSrc, _emptyFeatures(), keep: true));
     await add('src favs', () => c.addGeoJsonSource(kFavSrc, _emptyFeatures()));
-    await add('src incidents', () => c.addGeoJsonSource(kIncSrc, _emptyFeatures()));
-    await add('src puck', () => c.addGeoJsonSource(kPuckSrc, _emptyFeatures()));
-    await add('src transit', () => c.addGeoJsonSource(kTransitSrc, _emptyFeatures()));
-    await add('src cams', () => c.addGeoJsonSource(kCamSrc, _emptyFeatures()));
-    await add('src bldsel', () => c.addGeoJsonSource(kBldSrc, _emptyPolygon()));
+    await add('src incidents', () => c.addGeoJsonSource(kIncSrc, _emptyFeatures(), keep: true));
+    await add('src transit', () => c.addGeoJsonSource(kTransitSrc, _emptyFeatures(), keep: true));
+    await add('src cams', () => c.addGeoJsonSource(kCamSrc, _emptyFeatures(), keep: true));
+    await add('src bldsel', () => c.addGeoJsonSource(kBldSrc, _emptyPolygon(), keep: true));
 
+    _shines = true;
+    await add(
+      'layer route-glow',
+      () => c.addLineLayer(
+        kRouteSrc,
+        'ov-route-glow',
+        LineLayerProperties(
+          lineColor: routeLineHex,
+          lineWidth: const [
+            'interpolate', ['linear'], ['zoom'],
+            12, 20, 15, 26, 17, 38,
+          ],
+          lineBlur: const [
+            'interpolate', ['linear'], ['zoom'],
+            12, 14, 15, 18, 17, 26,
+          ],
+          lineOpacity: lightMap ? 0.28 : 0.42,
+          lineJoin: 'round',
+          lineCap: 'round',
+        ),
+      ),
+    );
     await add(
       'layer route-casing',
       () => c.addLineLayer(
@@ -579,7 +475,6 @@ class MapEngine {
           lineJoin: 'round',
           lineCap: 'round',
         ),
-        enableInteraction: false,
       ),
     );
     await add(
@@ -597,7 +492,6 @@ class MapEngine {
           lineJoin: 'round',
           lineCap: 'round',
         ),
-        enableInteraction: false,
       ),
     );
     await add(
@@ -615,26 +509,6 @@ class MapEngine {
           lineJoin: 'round',
           lineCap: 'round',
         ),
-        enableInteraction: false,
-      ),
-    );
-
-    // The last metres behind the marker, kept up to date by NavCam.kt.
-    await add(
-      'layer route-tail',
-      () => c.addLineLayer(
-        kTailSrc,
-        'ov-route-tail',
-        LineLayerProperties(
-          lineColor: traveledHex,
-          lineWidth: const [
-            'interpolate', ['linear'], ['zoom'],
-            12, 6.5, 15, 8.5, 17, 12,
-          ],
-          lineJoin: 'round',
-          lineCap: 'round',
-        ),
-        enableInteraction: false,
       ),
     );
 
@@ -652,7 +526,6 @@ class MapEngine {
           fillOutlineColor: colorToHex(t.primary),
         ),
         belowLayerId: 'ov-route-casing',
-        enableInteraction: false,
       ),
     );
 
@@ -667,7 +540,6 @@ class MapEngine {
           circleOpacity: ['get', 'o'],
           circleStrokeWidth: 0,
         ),
-        enableInteraction: false,
       ),
     );
     await add(
@@ -682,7 +554,6 @@ class MapEngine {
           circleStrokeWidth: 3,
           circleStrokeColor: colorToHex(t.primary),
         ),
-        enableInteraction: false,
       ),
     );
     // v5.5: roadworks / closures along the route (OpenStreetMap data) —
@@ -699,7 +570,6 @@ class MapEngine {
           circleStrokeWidth: 2.4,
           circleStrokeColor: '#FFFFFF',
         ),
-        enableInteraction: false,
       ),
     );
 
@@ -710,7 +580,10 @@ class MapEngine {
         'ov-found',
         const SymbolLayerProperties(
           iconImage: ['get', 'icon'],
-          iconSize: kChipIconSize * 1.15,
+          iconSize: 1.1,
+          iconColor: ['get', 'disc'],
+          iconHaloColor: ['get', 'rim'],
+          iconHaloWidth: 1.3,
           iconAllowOverlap: true,
           symbolSortKey: ['get', 'rank'],
           textField: ['get', 'name'],
@@ -726,7 +599,6 @@ class MapEngine {
           textHaloWidth: 1.6,
         ),
         filter: ['has', 'icon'],
-        enableInteraction: false,
       ),
     );
     await add(
@@ -735,9 +607,9 @@ class MapEngine {
         kChosenSrc,
         'ov-chosen',
         const SymbolLayerProperties(
-          iconImage: ['get', 'icon'],
-          iconSize: ['get', 'size'],
-          // Grows out of the very point it marks.
+          // Room for the picture drawn over the map.
+          iconImage: 'ov-room',
+          iconSize: 1,
           iconAnchor: 'bottom',
           iconAllowOverlap: true,
           textField: ['get', 'name'],
@@ -752,7 +624,6 @@ class MapEngine {
           textHaloWidth: 2,
         ),
         filter: ['has', 'name'],
-        enableInteraction: false,
       ),
     );
     await add(
@@ -761,13 +632,12 @@ class MapEngine {
         kPinSrc,
         'ov-pins',
         SymbolLayerProperties(
-          iconImage: ['get', 'icon'],
-          iconSize: 1,
-          iconAnchor: ['coalesce', ['get', 'anchor'], 'bottom'],
+          // Only the room; the pins themselves are drawn over the map.
+          iconImage: 'ov-room',
+          iconSize: 0.5,
+          iconAnchor: 'bottom',
           iconAllowOverlap: true,
         ),
-        filter: ['has', 'icon'],
-        enableInteraction: false,
       ),
     );
     await add(
@@ -782,7 +652,6 @@ class MapEngine {
         ),
         filter: ['!=', ['get', 'name'], ''],
         minzoom: 12.5,
-        enableInteraction: false,
       ),
     );
     await add(
@@ -799,7 +668,6 @@ class MapEngine {
           iconIgnorePlacement: true,
           symbolSortKey: ['get', 'rank'],
         ),
-        enableInteraction: false,
       ),
     );
     // v5.8: fixed speed cameras along the route (OSM) — red badges that
@@ -816,30 +684,9 @@ class MapEngine {
           iconIgnorePlacement: true,
           symbolSortKey: 2,
         ),
-        enableInteraction: false,
       ),
     );
-    await add(
-      'layer puck',
-      () => c.addSymbolLayer(
-        kPuckSrc,
-        'ov-puck',
-        const SymbolLayerProperties(
-          iconImage: ['get', 'icon'],
-          iconSize: 1,
-          iconRotate: ['get', 'bearing'],
-          iconRotationAlignment: 'map',
-          iconPitchAlignment: 'map',
-          iconAllowOverlap: true,
-          iconIgnorePlacement: true,
-        ),
-        enableInteraction: false,
-      ),
-    );
-    // Re-apply the last puck state on the freshly (re)loaded style.
-    await add('puck reapply', () => _applyPuck());
-    // v6.7: same for the saved places — the fav source was just recreated
-    // empty, and the UI won't push it again unless the places changed.
+    await add('room', () async => c.addPicture('ov-room', await _room()));
     _favImages.clear();
     _favDark = !lightMap;
     await add('favs reapply', _pushFavorites);
@@ -860,7 +707,6 @@ class MapEngine {
         ),
         filter: ['==', ['get', 'kind'], 'walk'],
         belowLayerId: 'ov-pins',
-        enableInteraction: false,
       ),
     );
     await add(
@@ -878,7 +724,6 @@ class MapEngine {
         ),
         filter: ['==', ['get', 'kind'], 'walk'],
         belowLayerId: 'ov-pins',
-        enableInteraction: false,
       ),
     );
     await add(
@@ -896,49 +741,15 @@ class MapEngine {
         ),
         filter: ['==', ['get', 'kind'], 'ride'],
         belowLayerId: 'ov-pins',
-        enableInteraction: false,
       ),
     );
   }
 
-  _PuckState _puck = const _PuckState(kind: PuckKind.arrow, lat: 0, lon: 0, bearing: 0, shown: false);
-
-  /// Shows / hides the custom moving marker. [shown=false] clears the layer
-  /// (the native blue dot takes over again).
-  Future<void> setPuck({
-    required bool shown,
-    PuckKind kind = PuckKind.arrow,
-    required double lat,
-    required double lon,
-    required double bearing,
-  }) async {
-    _puck = _PuckState(kind: kind, lat: lat, lon: lon, bearing: bearing, shown: shown);
-    final c = _c;
-    if (c == null || !_styleReady) return;
-    try {
-      await _applyPuck();
-    } catch (_) {}
-  }
-
-  Future<void> _applyPuck() async {
-    final c = _c;
-    if (c == null || !_styleReady) return;
-    final p = _puck;
-    final data = (p.shown && p.kind != PuckKind.dot)
-        ? _fc([
-            feature('Point', [p.lon, p.lat], {
-              'icon': 'lux-puck-${p.kind.name}',
-              'bearing': p.bearing,
-            }),
-          ])
-        : _emptyFeatures();
-    try {
-      await c.setGeoJsonSource(kPuckSrc, data);
-    } catch (_) {
-      try {
-        await c.addGeoJsonSource(kPuckSrc, data);
-      } catch (_) {}
-    }
+  /// A clear picture as large as that of a chosen place.
+  static Future<VmapImage> _room() async {
+    final r = ui.PictureRecorder();
+    Canvas(r);
+    return VmapImage(await r.endRecording().toImage(6, 8), pixelRatio: 6 / 58);
   }
 
   // ── Public overlays API ───────────────────────────────────────────────
@@ -971,7 +782,31 @@ class MapEngine {
     }
   }
 
-  Future<void> drawRoute(List<List<double>>? line) async {
+  int _drawing = 0;
+  Color _routeInk = const Color(0xFF3FA8FF), _routeRim = const Color(0xFF0E2440);
+
+  /// Draws a new route from its start to its end; the map takes it over
+  /// once it is whole.
+  Future<void> growRoute(List<List<double>> line) async {
+    if (line.length < 2 || _c == null || !_styleReady) return drawRoute(line);
+    await drawRoute(null);
+    final mine = _drawing;
+    await over.grow([for (final p in line) LatLng(p[0], p[1])],
+        color: _routeInk, casing: _routeRim);
+    if (mine != _drawing) return;
+    await _putRoute(line);
+    // The map needs a moment to cut the line into its tiles.
+    await Future<void>.delayed(const Duration(milliseconds: 220));
+    if (mine == _drawing) over.dropGrow();
+  }
+
+  Future<void> drawRoute(List<List<double>>? line) {
+    _drawing++;
+    over.dropGrow();
+    return _putRoute(line);
+  }
+
+  Future<void> _putRoute(List<List<double>>? line) async {
     final c = _c;
     if (c == null || !_styleReady) return;
     final data = (line == null || line.length < 2)
@@ -990,7 +825,6 @@ class MapEngine {
 
   String _jamSig = '';
 
-  /// Slow parts painted over the route: line and level.
   /// Accidents, closures and works that lie on the route.
   Future<void> drawEvents(List<RoadEvent> events) async {
     final c = _c;
@@ -999,34 +833,44 @@ class MapEngine {
       for (final e in events)
         feature('Point', [e.lon, e.lat], {'k': e.kind.name}),
     ]);
-    try {
-      await c.setGeoJsonSource(kEventSrc, data);
-    } catch (_) {
-      if (events.isEmpty) return;
-      try {
-        for (final k in RoadEventKind.values) {
-          await c.addImage('re-${k.name}', await MapExtras.signOf(k));
-        }
-        await c.addGeoJsonSource(kEventSrc, data);
-        await c.addSymbolLayer(
-          kEventSrc,
-          'ov-event',
-          const SymbolLayerProperties(
-            iconImage: ['concat', 're-', ['get', 'k']],
-            iconSize: [
-              'interpolate', ['linear'], ['zoom'],
-              7, kChipIconSize * 0.8, 14, kChipIconSize * 1.3,
-            ],
-            iconAllowOverlap: true,
-          ),
-          enableInteraction: false,
-        );
-      } catch (e) {
-        DLog.w('traffic', 'event layer $e');
-      }
-    }
+    await c.setGeoJsonSource(kEventSrc, data);
   }
 
+  static Future<void> _addEvents(MapLibreMapController c) async {
+    for (final k in RoadEventKind.values) {
+      await c.addImage('re-${k.name}', await MapExtras.signOf(k), shrink: 0.45);
+    }
+    await c.addGeoJsonSource(kEventSrc, _emptyFeatures());
+    await c.addSymbolLayer(
+      kEventSrc,
+      'ov-event',
+      const SymbolLayerProperties(
+        iconImage: ['concat', 're-', ['get', 'k']],
+        iconSize: [
+          'interpolate', ['linear'], ['zoom'],
+          7, kChipIconSize * 0.8, 14, kChipIconSize * 1.3,
+        ],
+        iconAllowOverlap: true,
+      ),
+    );
+  }
+
+  static Future<void> _addJams(MapLibreMapController c) async {
+    await c.addGeoJsonSource(kJamSrc, _emptyFeatures());
+    await c.addLineLayer(
+      kJamSrc,
+      'ov-jam',
+      const LineLayerProperties(
+        lineColor: MapExtras.flowColour,
+        lineWidth: ['interpolate', ['linear'], ['zoom'], 6, 3, 12, 4.5, 17, 9],
+        lineCap: 'round',
+        lineJoin: 'round',
+      ),
+      belowLayerId: 'ov-route-traveled',
+    );
+  }
+
+  /// Slow parts painted over the route: line and level.
   Future<void> drawJams(List<(List<List<double>>, int)> parts) async {
     final c = _c;
     if (c == null || !_styleReady) return;
@@ -1038,36 +882,23 @@ class MapEngine {
       for (final (l, level) in parts)
         feature('LineString', _line(l), {'v': level}),
     ]);
-    try {
-      await c.setGeoJsonSource(kJamSrc, data);
-      _jamSig = sig;
-    } catch (_) {
-      if (parts.isEmpty) return;
-      try {
-        await c.addGeoJsonSource(kJamSrc, data);
-        await c.addLineLayer(
-          kJamSrc,
-          'ov-jam',
-          const LineLayerProperties(
-            lineColor: MapExtras.flowColour,
-            lineWidth: ['interpolate', ['linear'], ['zoom'], 6, 3, 12, 4.5, 17, 9],
-            lineCap: 'round',
-            lineJoin: 'round',
-          ),
-          belowLayerId: 'ov-route-traveled',
-          enableInteraction: false,
-        );
-        _jamSig = sig;
-      } catch (e) {
-        DLog.w('traffic', 'jam layer $e');
-      }
-    }
+    await c.setGeoJsonSource(kJamSrc, data);
+    _jamSig = sig;
   }
+
+  bool _shines = true;
 
   Future<void> drawTraveled(List<List<double>> line) async {
     final c = _c;
     if (c == null || !_styleReady) return;
-    if (line.isEmpty) await c.setGeoJsonSource(kTailSrc, _emptyLine());
+    if (line.isEmpty) over.clearTail();
+    // What is driven does not shine.
+    if (_shines == line.length > 1) {
+      _shines = !_shines;
+      try {
+        await c.setLayerVisibility('ov-route-glow', _shines);
+      } catch (_) {}
+    }
     await c.setGeoJsonSource(
       kTraveledSrc,
       line.length < 2
@@ -1080,6 +911,10 @@ class MapEngine {
     List<List<double>>? points,
     List<String>? icons,
   }) async {
+    over.pins = [
+      for (final (i, p) in (points ?? const <List<double>>[]).indexed)
+        (LatLng(p[0], p[1]), icons?[i] ?? 'lux-pin-drop'),
+    ];
     final c = _c;
     if (c == null || !_styleReady) return;
     if (points == null || points.isEmpty) {
@@ -1089,10 +924,7 @@ class MapEngine {
     final feats = <Map<String, dynamic>>[];
     for (var i = 0; i < points.length; i++) {
       feats.add(
-        feature('Point', _xy(points[i]), {
-          'icon': icons?[i] ?? 'lux-pin-drop',
-          'anchor': icons?[i] == 'lux-pin-start' ? 'center' : 'bottom',
-        }),
+        feature('Point', _xy(points[i])),
       );
     }
     await c.setGeoJsonSource(kPinSrc, _fc(feats));
@@ -1101,19 +933,18 @@ class MapEngine {
   /// Places of one kind found by a search, nearest first; replayed after a
   /// style reload.
   List<LuxPlace> _foundPlaces = const [];
-  ({String icon, String color, String halo})? _foundLook;
+  String? _foundChip;
   int _chosen = -1;
 
-  Future<void> setFound(List<LuxPlace> places,
-      {required String icon, required String color, required String halo}) async {
+  Future<void> setFound(List<LuxPlace> places, {required String chip}) async {
     _foundPlaces = places;
-    _foundLook = (icon: icon, color: color, halo: halo);
+    _foundChip = chip;
     _chosen = -1;
     await _pushFound();
   }
 
   Future<void> clearFound() async {
-    _foundLook = null;
+    _foundChip = null;
     _foundPlaces = const [];
     _chosen = -1;
     await _pushFound();
@@ -1122,42 +953,36 @@ class MapEngine {
   Future<void> _pushFound() async {
     final c = _c;
     if (c == null || !_styleReady) return;
-    final look = _foundLook;
+    final chip = _foundChip;
+    final p0 = CartoPalette.of(dark: _dark, plain: _plain);
     try {
       await c.setGeoJsonSource(
           kFoundSrc,
           _fc([
-            if (look != null)
+            if (chip != null)
               for (final (i, p) in _foundPlaces.indexed)
                 if (i != _chosen)
                   feature('Point', _xy([p.lat, p.lon]), {
-                    'icon': look.icon,
+                    'icon': chip,
                     'name': p.name,
-                    'color': look.color,
-                    'halo': look.halo,
+                    'disc': p0.chipDisc(chip),
+                    'rim': p0.rim,
+                    'color': p0.chipText(chip),
+                    'halo': p0.halo,
                     'rank': i,
                   }),
           ]));
     } catch (_) {}
   }
 
-  ({double lat, double lon, String name, String chip, bool dark, bool plain})?
-      _mark;
+  ({double lat, double lon, String name, String chip})? _mark;
   int _markGen = 0;
 
-  /// Every picture has its own name: the map keeps the one it has seen.
-  String _markIcon = '';
-  double _markSize = 0;
-
   /// Grows the chip of a place into a large one over its spot.
-  Future<void> markPlace(LuxPlace p, String chip,
-      {required bool dark, bool plain = false}) async {
+  Future<void> markPlace(LuxPlace p, String chip) async {
     final gen = ++_markGen;
-    _mark = (
-      lat: p.lat, lon: p.lon, name: p.name,
-      chip: chip, dark: dark, plain: plain,
-    );
-    _markSize = 0;
+    _mark = (lat: p.lat, lon: p.lon, name: p.name, chip: chip);
+    over.chosenSize = 0;
     await _markImage();
     if (gen != _markGen) return;
     final i = _foundPlaces.indexWhere((e) => e.lat == p.lat && e.lon == p.lon);
@@ -1165,6 +990,7 @@ class MapEngine {
       _chosen = i;
       unawaited(_pushFound());
     }
+    unawaited(_pushMark());
     await _swell(gen, 1, 400, const Cubic(0.3, 1.7, 0.5, 1));
   }
 
@@ -1181,51 +1007,47 @@ class MapEngine {
     await _pushMark();
   }
 
-  Future<void> _swell(int gen, double to, int ms, Curve curve) async {
-    final from = _markSize;
-    final clock = Stopwatch()..start();
-    while (gen == _markGen) {
-      final t = math.min(1.0, clock.elapsedMilliseconds / ms);
-      _markSize = from + (to - from) * curve.transform(t);
-      await _pushMark();
-      if (t >= 1) return;
-      await Future<void>.delayed(const Duration(milliseconds: 26));
-    }
+  Future<void> _swell(int gen, double to, int ms, Curve curve) {
+    final from = over.chosenSize;
+    final done = Completer<void>();
+    late final Ticker t;
+    t = Ticker((at) {
+      final k = math.min(1.0, at.inMicroseconds / 1000 / ms);
+      final gone = gen != _markGen;
+      if (!gone) over.chosenSize = from + (to - from) * curve.transform(k);
+      if (!gone && k < 1) return;
+      t.dispose();
+      done.complete();
+    });
+    t.start();
+    return done.future;
   }
 
   Future<void> _markImage() async {
-    final c = _c, m = _mark;
-    if (c == null || m == null || !_styleReady) return;
+    final m = _mark;
+    if (m == null) return;
     try {
       final photo = await extras.sightPhoto(m.lat, m.lon);
-      _markIcon = photo == null
-          ? 'big-${m.chip}-${m.dark}-${m.plain}'
-          : 'big-${m.lat},${m.lon}';
-      await c.addImage(
-          _markIcon,
-          await chosenPng(m.chip,
-              dark: m.dark, plain: m.plain, photo: photo));
+      final png = await chosenPng(m.chip, dark: _dark, plain: _plain, photo: photo);
+      final codec = await ui.instantiateImageCodec(png);
+      over.showChosen((await codec.getNextFrame()).image, LatLng(m.lat, m.lon));
     } catch (_) {}
   }
 
+  /// The name of the chosen place, for which the map makes room.
   Future<void> _pushMark() async {
     final c = _c;
     if (c == null || !_styleReady) return;
     final m = _mark;
-    final full = 56 *
-        ui.PlatformDispatcher.instance.views.first.devicePixelRatio /
-        kChosenDisc;
     try {
       await c.setGeoJsonSource(
           kChosenSrc,
           _fc([
             if (m != null)
               feature('Point', _xy([m.lat, m.lon]), {
-                'icon': _markIcon,
-                'name': _markSize > 0.6 ? m.name : '',
-                'ink': m.dark ? '#FFFFFF' : '#1C222B',
-                'halo': m.dark ? '#12161E' : '#FFFFFF',
-                'size': math.max(0.01, _markSize * full),
+                'name': m.name,
+                'ink': _dark ? '#FFFFFF' : '#1C222B',
+                'halo': _dark ? '#12161E' : '#FFFFFF',
               }),
           ]));
     } catch (_) {}
@@ -1325,6 +1147,9 @@ class MapEngine {
     try {
       await c.setLayerVisibility('building', flat);
     } catch (_) {}
+    try {
+      await c.setLayerVisibility('building-shade', mode == BuildingsMode.flat);
+    } catch (_) {}
   }
 
   /// v5.5: roadworks / closures along the active route (amber dots).
@@ -1377,14 +1202,14 @@ class MapEngine {
     double lon,
   ) async {
     final c = _c;
-    if (c == null || !_styleReady || !_vector || _poiLayers.isEmpty) {
+    if (c == null || !_styleReady) {
       return null;
     }
     try {
       if (!await MapGate.I.ready()) return null;
       var feats = await c.queryRenderedFeatures(
         math.Point<double>(screenPoint.dx, screenPoint.dy),
-        [..._poiLayers, ...extras.tapLayers],
+        [...kCartoPoiLayers, ...extras.tapLayers],
         null,
       );
       if (feats.isEmpty) {
@@ -1454,7 +1279,7 @@ class MapEngine {
     double lon,
   ) async {
     final c = _c;
-    if (c == null || !_styleReady || !_vector) return null;
+    if (c == null || !_styleReady) return null;
     const layers = _inlineBuildingLayers;
     try {
       if (!await MapGate.I.ready()) return null;
@@ -1641,6 +1466,7 @@ class MapEngine {
   }
 
   Future<void> disposeEngine() async {
+    over.dispose();
     _pulse?.cancel();
     _c = null;
   }

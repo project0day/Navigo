@@ -26,13 +26,6 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
     private val messenger = engine.dartExecutor.binaryMessenger
     private val nav = MethodChannel(messenger, "navigo/nav")
     private val links = MethodChannel(messenger, "navigo/links")
-    private val navCam = NavCam(engine)
-    fun calmMap() = zoom.calm()
-
-    private val zoom = ZoomFling(engine) {
-        navCam.onMap(it)
-        SatTiles.watch(it)
-    }.also { navCam.onTakeOver = it::halt }
 
     private var screenOn = false
     private var linksReady = false
@@ -43,10 +36,10 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
         private set
 
     init {
-        SatTiles.install(context)
         RoadsChannel(context, engine)
         PlaceIndex(context, messenger)
         Desk.attach(context, messenger)
+        CarLink.attach(context, messenger) { window }
         nav.setMethodCallHandler(::onNav)
         links.setMethodCallHandler { call, result ->
             if (call.method != "take") return@setMethodCallHandler result.notImplemented()
@@ -66,12 +59,11 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
         if (again) nav.invokeMethod("window", null)
     }
 
-    /** The map dies with its window, nothing may touch it any more. */
     fun detach(a: MainActivity) {
-        if (window !== a) return
-        window = null
-        navCam.dropMap()
-        zoom.dropMap()
+        if (window === a) {
+            window = null
+            SteadyRate.drop()
+        }
     }
 
     fun link(text: String) {

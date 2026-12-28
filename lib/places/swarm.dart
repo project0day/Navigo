@@ -9,17 +9,21 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/sky.dart';
+import 'space.dart' show Launch;
 
 const _rad = math.pi / 180;
 
 /// A pass worth going outside for.
 class Flyby {
-  const Flyby(this.name, this.count, this.pass);
+  const Flyby(this.name, this.count, this.pass, {this.rocket});
   final String name;
 
   /// Satellites flying in a row, 1 for a single one.
   final int count;
   final SatPass pass;
+
+  /// The flight it belongs to, still on its way up.
+  final Launch? rocket;
 }
 
 class SatTrack {

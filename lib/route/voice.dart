@@ -107,6 +107,7 @@ class NavVoice {
   /// re-pick the speaker.
   Future<void> pickVoice() async {
     final lang = _locale.languageCode.toLowerCase();
+    PiperTts.I.lang = lang;
     VoicePack? pack;
     if (mode != 'system') {
       pack = await VoicePackStore.I.packFor(lang);
@@ -131,6 +132,11 @@ class NavVoice {
   }
 
   void setLocale(Locale locale) => _locale = locale;
+
+  /// Has lines that will be said soon ready in time.
+  void prepare(Iterable<String> texts) {
+    if (enabled && _offlineOk) texts.forEach(PiperTts.I.prepare);
+  }
 
   bool get available => _ok || _offlineOk;
 
@@ -161,11 +167,11 @@ class NavVoice {
     }
   }
 
-  Future<void> test() async {
+  Future<void> test([String? line]) async {
     final was = enabled;
     enabled = true;
     try {
-      await speak(S.of('voiceCheck'));
+      await speak(line ?? S.of('voiceCheck'));
     } finally {
       enabled = was;
     }

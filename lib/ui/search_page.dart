@@ -12,11 +12,19 @@ import '../core/geo_math.dart';
 import '../core/lux_theme.dart';
 import '../core/place_icons.dart';
 import '../core/strings.dart';
+import '../places/brand_names.dart';
+import '../places/chargers.dart';
+import '../places/french_places.dart';
 import '../places/geocoding.dart';
+import '../places/place_facts.dart';
+import '../places/rentals.dart';
 import '../places/fuel.dart';
 import '../places/nearby.dart';
+import '../offline/place_index.dart';
+import '../places/tiles_near.dart';
 import '../places/pin_names.dart';
 import '../places/place_text.dart';
+import '../places/world_places.dart';
 import '../places/search_text.dart';
 import '../route/travel_times.dart';
 import 'found_sheet.dart';
@@ -108,6 +116,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       if (!mounted) return;
       unawaited(PinNames.resolve(context.read<AppState>(), _geo));
       _askTimes();
+      unawaited(_gather());
       if (widget.kind != null) {
         _showKind(widget.kind!);
       } else if (widget.query.isEmpty) {
@@ -119,6 +128,15 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   }
 
   void _onTextChanged() => setState(() {});
+
+  /// Names around are looked up on the phone itself.
+  Future<void> _gather() async {
+    final st = context.read<AppState>();
+    final at = _anchor(st);
+    if (at != null && st.onlineInfoOn) unawaited(WorldPlaces.I.gather(at.lat, at.lon));
+    if (at == null || !await TilesNear.gather(at.lat, at.lon)) return;
+    await PlaceIndex.build();
+  }
 
   /// Travel time to home and to work, by their kind.
   final Map<String, double> _times = {};
@@ -187,8 +205,12 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       if (await _showFuel(at.lat, at.lon, token)) return;
       if (!mounted || token != _token) return;
     }
-    final res =
-        at == null ? null : await _nearby.find(key, at.lat, at.lon);
+    var res = at == null ? null : await _around(key, at.lat, at.lon);
+    if (at != null && kNearby.containsKey(key) && (res == null || res.length < 3)) {
+      // Far from towns the circle has to be wider than the map around.
+      final more = await _nearby.find(key, at.lat, at.lon);
+      if (more != null && more.length > (res?.length ?? 0)) res = more;
+    }
     if (!mounted || token != _token) return;
     final onList = widget.onList;
     if (onList != null && res != null && res.isNotEmpty) {
@@ -200,6 +222,56 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       _remote = res ?? [];
       _busy = false;
     });
+  }
+
+  /// The open tables know hours and telephones, the map itself always
+  /// answers: both are asked at once.
+  Future<List<LuxPlace>?> _around(String key, double lat, double lon) async {
+    if (Rentals.knows(key)) return Rentals.I.near(key, lat, lon);
+    if (key == 'charging') {
+      final own = await Chargers.I.near(lat, lon);
+      if (own != null && own.isNotEmpty) return own;
+    }
+    final online = context.read<AppState>().onlineInfoOn;
+    final wide = FrenchPlaces.I.near(key, lat, lon);
+    final map = await TilesNear.find(key, lat, lon, max: 40);
+    final full = await wide;
+    if (full != null && full.length >= 3) {
+      // Beyond the last known place the map would only add bare names.
+      final end = full.last.distanceKm ?? 0;
+      return PlaceFacts.merge(
+          [for (final p in map ?? const <LuxPlace>[]) if ((p.distanceKm ?? 0) <= end) p], full);
+    }
+    final world = !online
+        ? Future<List<LuxPlace>?>.value()
+        : WorldPlaces.I
+            .near(key, lat, lon)
+            .timeout(const Duration(seconds: 7), onTimeout: () => null);
+    if (map == null || map.isEmpty) return await world ?? map;
+    // Elsewhere one request fills in the whole list, if a server answers.
+    final far = (map.last.distanceKm ?? 1) * 1000 + 100;
+    final known = await _nearby
+        .all(key, lat, lon, far.clamp(300, 15000).ceil())
+        .timeout(const Duration(seconds: 5), onTimeout: () => null)
+        .catchError((Object _) => null);
+    final rows = known == null || known.isEmpty ? map : PlaceFacts.merge(map, known);
+    // Up to the last place of the map: past it the list would lose its order.
+    return PlaceFacts.merge([
+      for (final p in await world ?? const <LuxPlace>[])
+        if (map.length < 5 || (p.distanceKm ?? 0) * 1000 <= far) p,
+    ], rows);
+  }
+
+  /// Streets and house numbers of the first rows, one by one.
+  void _fill(List<LuxPlace> rows, int token) {
+    if (!context.read<AppState>().onlineInfoOn) return;
+    for (final p in rows.take(8)) {
+      final c = p.category;
+      if (c == null || c == 'street' || Nearby.tagsOf(p)['name'] == null) continue;
+      PlaceFacts.address(p).then((ok) {
+        if (ok && mounted && token == _token) setState(() {});
+      });
+    }
   }
 
   List<FuelStation> _stations = const [];
@@ -281,19 +353,36 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       return;
     }
     setState(() => _busy = true);
+    final at = _anchor(context.read<AppState>());
     try {
+      // A kind of place means those around, not whatever bears the word.
+      var around = const <LuxPlace>[];
+      if (kind != null && kind.where.isEmpty && at != null) {
+        around = await _around(kind.kind, at.lat, at.lon) ?? const [];
+        if (!mounted || token != _token) return;
+        if (around.isNotEmpty) {
+          setState(() => _remote = around);
+          if (kind.exact) {
+            setState(() => _busy = false);
+            return;
+          }
+        }
+      }
       final parts = _geo.live(
         q,
-        near: _anchor(context.read<AppState>()),
+        near: at,
         language: S.current.languageCode,
         submitted: submitted,
       );
       await for (final res in parts) {
         if (!mounted || token != _token) return;
-        setState(() => _remote = res);
+        setState(() => _remote = [...around.take(8), ...res]);
       }
       if (!mounted || token != _token) return;
+      if (submitted && await _toMap(q, at, token)) return;
+      if (!mounted || token != _token) return;
       setState(() => _busy = false);
+      _fill(_remote, token);
     } catch (_) {
       if (!mounted || token != _token) return;
       setState(() {
@@ -301,6 +390,23 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
         _busy = false;
       });
     }
+  }
+
+  /// "Search" on the keyboard: all places of that name go to the map, a
+  /// single answer opens at once.
+  Future<bool> _toMap(String q, LuxCam? at, int token) async {
+    final onList = widget.onList;
+    if (onList == null || _remote.isEmpty) return false;
+    final all = await _geo.alike(q, _remote, near: at);
+    if (!mounted || token != _token) return true;
+    if (all.length > 1) {
+      onList(FoundList(categoryKey(all.first.cls!), all, title: brandOf(q) ?? all.first.name));
+      Navigator.of(context).pop();
+      return true;
+    }
+    if (all.isEmpty && _remote.length > 1) return false;
+    _pick(all.firstOrNull ?? _remote.first);
+    return true;
   }
 
   /// Saved places answer instantly, before the network does — that is half
@@ -321,6 +427,9 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     final seen = state.recents.where(hit).toList();
     return <LuxPlace>[...mine, ...seen];
   }
+
+  final _wave = Wave();
+  bool _noneYet = true;
 
   void _pick(LuxPlace p) {
     _focus.unfocus();
@@ -347,6 +456,8 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     final remote = (priced ? _fuelRows(state.fuel) : _remote)
         .where((p) => !local.any((l) => l.lat == p.lat && l.lon == p.lon))
         .toList();
+    if (_noneYet && remote.isNotEmpty) _wave.again();
+    _noneYet = remote.isEmpty;
     final kind = searching && _kind == null ? kindIn(q) : null;
     final nothing = searching &&
         !_busy &&
@@ -447,7 +558,8 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                                 ),
                               )
                             else
-                              for (final p in remote) _row(p),
+                              for (final (i, p) in remote.indexed)
+                                _wave(i, _row(p)),
                           ],
                         ],
                       ],
@@ -475,7 +587,9 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
           icon: Symbols.directions_car_rounded,
           color: const Color(0xFF2F7DE1),
           title: pt('myCar'),
-          sub: car.subtitle,
+          sub: state.spot?.short.isNotEmpty ?? false
+              ? state.spot!.short
+              : car.subtitle,
           onTap: () => _pick(car),
           trailing: state.lastGps == null
               ? null
@@ -639,7 +753,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       saved = true;
       if (p.name != mine.name || p.icon != mine.icon) p = mine;
     }
-    final cat = p.category ?? (p.kind == 'poi' ? p.subtitle : null);
+    final cat = p.cls;
     final key = cat == null
         ? null
         : (cat == 'street' ? 'street' : categoryKey(cat));
@@ -654,10 +768,12 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                         p.colorIdx.clamp(0, kFavPinColors.length - 1)],
                   )
                 : _catStyle(key, cat, t);
-    final catLabel = key == null || key == 'place' || key == 'street'
-        ? null
-        : pt(key);
-    final addr = p.kind == 'poi' ? '' : p.subtitle;
+    final catLabel = key == null || key == 'street' ? null : PlaceFacts.label(p);
+    final addr = PlaceFacts.line(p);
+    final live = saved ? null : Nearby.tagsOf(p)['facts'];
+    final hours = live != null
+        ? (open: true, text: live)
+        : saved ? null : openState(Nearby.tagsOf(p));
     final own = p.kind == 'home'
         ? S.of('home')
         : p.kind == 'work'
@@ -687,6 +803,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       color: color,
       title: title,
       sub: price != null && addr.isNotEmpty ? addr : sub,
+      hours: hours,
       onTap: () => _pick(p),
       trailing: price != null
           ? Column(
@@ -725,6 +842,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     required Color color,
     required String title,
     String sub = '',
+    ({bool open, String text})? hours,
     required VoidCallback onTap,
     Widget? trailing,
   }) {
@@ -765,9 +883,25 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                       padding: const EdgeInsets.only(top: 2),
                       child: Text(
                         sub,
-                        maxLines: 1,
+                        maxLines: hours == null ? 1 : 2,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 13, color: t.textMuted),
+                      ),
+                    ),
+                  if (hours != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        hours.text,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: hours.open
+                              ? const Color(0xFF3FB26A)
+                              : const Color(0xFFE0A030),
+                        ),
                       ),
                     ),
                 ],
@@ -890,7 +1024,7 @@ class _KindChips extends StatelessWidget {
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
         children: [
-          for (final k in kNearby.keys)
+          for (final k in const [...kNearbyChips, ...kRentChips])
             Padding(
               padding: const EdgeInsets.only(right: 8),
               child: Material(

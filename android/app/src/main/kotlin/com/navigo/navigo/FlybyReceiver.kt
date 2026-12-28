@@ -37,7 +37,26 @@ class FlybyReceiver : BroadcastReceiver() {
             val at = it.getLong("at")
             at > now && at - lead(o) <= now + SLACK
         } ?: return
+        if (p.optString("id").isNotEmpty() && !flies(c, o, p)) return
         if ((clouds(o, p.getLong("at")) ?: 0) < SHUT) post(c, o, p)
+    }
+
+    /** Launches slip: by now this one is up, or its pass moves with it. */
+    private fun flies(c: Context, o: JSONObject, p: JSONObject): Boolean {
+        val l = Desk.get("https://ll.thespacedevs.com/2.3.0/launches/${p.getString("id")}/?mode=list")
+            ?: return false
+        val net = runCatching { Instant.parse(l.getString("net")).toEpochMilli() }.getOrNull() ?: return false
+        val state = l.optJSONObject("status")?.optInt("id") ?: 0
+        val late = net - p.getLong("net")
+        if (kotlin.math.abs(late) < 150_000L) return state !in setOf(2, 4, 5, 8)
+        if (late in 0..SLIP && state !in setOf(2, 4)) {
+            val at = p.getLong("at") + late
+            p.put("at", at).put("net", net)
+            val hm = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT)
+            p.put("title", p.getString("title").replace(Regex("\\d{1,2}:\\d{2}"), hm.format(java.util.Date(at))))
+            Desk.prefs(c).edit().putString("flybys", o.toString()).commit()
+        }
+        return false
     }
 
     /** Percent of the sky covered at that hour, null when nobody knows. */
@@ -83,6 +102,9 @@ class FlybyReceiver : BroadcastReceiver() {
     companion object {
         private const val SLACK = 90_000L
         private const val SHUT = 70
+
+        /** Later than this the sky is no longer the one it was worked out for. */
+        private const val SLIP = 40 * 60_000L
 
         private fun lead(o: JSONObject) = o.getInt("lead") * 60_000L
 

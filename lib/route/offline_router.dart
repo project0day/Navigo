@@ -1,5 +1,4 @@
-/// Routing on the device over the downloaded [RoadTiles]. The data has no
-/// street names, so the steps carry directions and distances only.
+/// Routing on the device over [RoadTiles]: directions and distances only.
 library;
 
 import 'dart:convert';

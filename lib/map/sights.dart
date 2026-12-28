@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/dlog.dart';
+import '../offline/pack.dart';
 import 'transit_net.dart';
 
 /// A place people come to see. [fame] counts the languages that wrote of it.
@@ -54,24 +55,32 @@ class Sights {
 
   static const zoom = 11;
   static const _fresh = Duration(days: 90);
-  static const _agent = 'Navigo/6.1 (https://github.com/navigo-navigator/navigo; '
-      'navigo-navigator@users.noreply.github.com)';
+  static const _agent = 'nav/1.0';
 
   final Map<String, List<Sight>> _mem = {};
   final Map<String, Future<List<Sight>?>> _busy = {};
   final Map<String, DateTime> _failed = {};
-  Directory? _dir;
 
   List<Sight>? peek(int x, int y, String lang) => _mem['${x}_${y}_$lang'];
 
   Future<List<Sight>?> tile(int x, int y, String lang) {
     final key = '${x}_${y}_$lang';
     if (_mem[key] case final hit?) return Future.value(hit);
-    return _busy[key] ??=
-        _load(key, x, y, lang).whenComplete(() => _busy.remove(key));
+    // The block matters: a returned future would be waited for by itself.
+    return _busy[key] ??= _load(key, x, y, lang).whenComplete(() {
+      _busy.remove(key);
+    });
   }
 
   Future<List<Sight>?> _load(String key, int x, int y, String lang) async {
+    for (final l in {lang, 'en'}) {
+      final own = await RegionPacks.I.text('sights', '${x}_${y}_$l');
+      if (own == null) continue;
+      return _keep(key, [
+        if (own.isNotEmpty)
+          for (final j in jsonDecode(own) as List) Sight.read(j as List),
+      ]);
+    }
     final file = await _file('$key.json');
     List<Sight>? old;
     try {
@@ -185,12 +194,26 @@ class Sights {
     return _mem[key] = l;
   }
 
+  Future<Directory>? _home;
+
+  /// Not the cache folder, which the system may empty.
+  Future<Directory> _open() async {
+    final dir =
+        Directory('${(await getApplicationSupportDirectory()).path}/sights');
+    if (!await dir.exists()) {
+      final old =
+          Directory('${(await getApplicationCacheDirectory()).path}/sights');
+      try {
+        if (await old.exists()) return await old.rename(dir.path);
+      } on FileSystemException catch (_) {}
+      await dir.create(recursive: true);
+    }
+    return dir;
+  }
+
   Future<File?> _file(String name) async {
     try {
-      _dir ??= await Directory(
-              '${(await getApplicationCacheDirectory()).path}/sights')
-          .create(recursive: true);
-      return File('${_dir!.path}/$name');
+      return File('${(await (_home ??= _open())).path}/$name');
     } catch (_) {
       return null;
     }
@@ -212,6 +235,56 @@ class Sights {
             : '';
     return 'https://upload.wikimedia.org/wikipedia/commons/thumb/'
         '${h[0]}/${h.substring(0, 2)}/$f/250px-$f$tail';
+  }
+
+  /// Finished medallions, those used last at the end.
+  final Map<String, ui.Image> _round = {};
+
+  /// The medallion if this phone has it or can make it from its own files.
+  Future<ui.Image?> kept(Sight s) async {
+    if (_round.remove(s.id) case final hit?) return _round[s.id] = hit;
+    try {
+      final done = await _file('${s.id}.2.png');
+      if (done == null) return null;
+      if (await done.exists()) {
+        return _hold(s, await decodePhoto(await done.readAsBytes()));
+      }
+      final photo = await _file('${s.id}.img');
+      if (photo == null || !await photo.exists()) return null;
+      return await _finish(s, await photo.readAsBytes());
+    } catch (e) {
+      DLog.w('sights', '${s.id} $e');
+      return null;
+    }
+  }
+
+  /// The medallion, its photo fetched if need be.
+  Future<ui.Image?> medal(Sight s) async {
+    if (await kept(s) case final hit?) return hit;
+    final photo = await picture(s);
+    if (photo == null) return null;
+    try {
+      return await _finish(s, photo);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<ui.Image> _finish(Sight s, Uint8List photo) async {
+    final img = _hold(s, await medalOf(photo));
+    final png = await img.toByteData(format: ui.ImageByteFormat.png);
+    if (png != null) {
+      await (await _file('${s.id}.2.png'))
+          ?.writeAsBytes(png.buffer.asUint8List(), flush: false);
+      final old = await _file('${s.id}.png');
+      if (old != null && await old.exists()) await old.delete();
+    }
+    return img;
+  }
+
+  ui.Image _hold(Sight s, ui.Image img) {
+    if (_round.length >= 160) _round.remove(_round.keys.first);
+    return _round[s.id] = img;
   }
 
   /// The picture as saved, or fetched when its turn comes. One at a time:
@@ -250,7 +323,9 @@ class Sights {
       }
       if (res.statusCode != 200) throw HttpException('${res.statusCode}');
       final b = BytesBuilder(copy: false);
-      await res.forEach(b.add);
+      await for (final part in res.timeout(const Duration(seconds: 12))) {
+        b.add(part);
+      }
       final bytes = b.takeBytes();
       await file.writeAsBytes(bytes);
       return bytes;
@@ -266,7 +341,7 @@ const double kMedalSize = 176;
 const int kMedalPx = 128;
 
 /// A round picture with a light rim, to stand on the map.
-Future<Uint8List> medalPng(Uint8List photo) async {
+Future<ui.Image> medalOf(Uint8List photo) async {
   final img = await decodePhoto(photo);
   final rec = ui.PictureRecorder();
   final c = Canvas(rec)..scale(kMedalPx / kMedalSize);
@@ -280,14 +355,14 @@ Future<Uint8List> medalPng(Uint8List photo) async {
           ..color = const Color(0x66000000)
           ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 4))
     ..drawCircle(at, r, Paint()..color = const Color(0xFFF1F5FB));
-  drawRound(c, img, at, r - 7);
+  // A hairline of bronze parts the photo from its rim.
+  c.drawCircle(at, r - 5.5, Paint()..color = const Color(0xFFC79A4E));
+  drawRound(c, img, at, r - 8);
   img.dispose();
-  final out = await rec
-      .endRecording()
-      .toImage(kMedalPx, kMedalPx);
-  final data = await out.toByteData(format: ui.ImageByteFormat.png);
-  out.dispose();
-  return data!.buffer.asUint8List();
+  final drawn = rec.endRecording();
+  final out = await drawn.toImage(kMedalPx, kMedalPx);
+  drawn.dispose();
+  return out;
 }
 
 Future<ui.Image> decodePhoto(Uint8List photo) async {

@@ -140,11 +140,13 @@ extension _HomeRoute on _HomeScreenState {
         alts: alts,
         preferredAlt: preferred,
       );
-      await engine.drawRoute(r.line);
+      final drawn = engine.growRoute(r.line);
       await engine.drawTransit(null); // a road route replaces transit legs
       await _drawEnds(state);
       await engine.fitLine(r.line);
       await engine.clearSelection();
+      await drawn;
+      if (!mounted || token != _routeToken) return;
       _probeIncidents(r.line);
       unawaited(_probeTraffic(r));
       // ignore: unawaited_futures
@@ -155,7 +157,9 @@ extension _HomeRoute on _HomeScreenState {
         unawaited(cameras.ensure(RouteTrack(r.line)));
       }
       if (r.offline) {
-        _say(S.of('routeOffline'));
+        _say(r.steps.any((s) => s.road.isNotEmpty)
+            ? pt('routeOwn')
+            : S.of('routeOffline'));
       } else if (r.missedAvoid) {
         _say(S.of('avoidMissed'));
       }
@@ -176,12 +180,14 @@ extension _HomeRoute on _HomeScreenState {
     final state = context.read<AppState>();
     final a = state.selectAlt(i);
     if (a == null) return;
-    await engine.drawRoute(a.line);
+    final drawn = engine.growRoute(a.line);
     await _drawEnds(state);
     await engine.fitLine(a.line);
-    _probeIncidents(a.line);
     state.setTraffic(RouteTraffic.none);
     await engine.drawJams(const []);
+    await drawn;
+    if (!mounted || state.selectedAlt != i) return;
+    _probeIncidents(a.line);
     await engine.drawEvents(const []);
     if (i < _variants.length) unawaited(_probeTraffic(_variants[i]));
   }

@@ -1,0 +1,188 @@
+## Unreleased
+
+- Tiles take about half the GPU memory: buildings 20 bytes a vertex instead of
+  52, fills and lines 16 instead of 24, indices 16 bits instead of 32 but in
+  the densest tiles. Ten zoom 14 tiles of Paris go from 134 to 68 MB.
+- Geometry further than two tiles from its own is cut off there, as MapLibre
+  does.
+- Over terrain, raster, hillshade and background layers keep their place in
+  the style. They were drawn under every fill and line.
+- `hillshade-illumination-anchor` is read. Its default, `viewport`, turns the
+  light with the map: the shade changes when the map stops turning. Set `map`
+  for the light of earlier versions.
+- Terrain takes up to 67 MB less memory in styles without a
+  `fill-layer-opacity` or `line-layer-opacity`.
+- `onError` hears a source that could not start, with its address, and the
+  loading cover goes.
+- GeoJSON named by an address reports a failed download, or an answer that is
+  not GeoJSON, like any other source, and is asked for again.
+- A style that could not be loaded is asked for again until it loads.
+- Fixed: a request that hung while connecting, as behind a silent proxy, never
+  timed out and kept its place in the queue.
+- Fixed: a region downloaded from a vector PMTiles archive was blank without a
+  network when the style gave no `maxzoom`. An archive last opened with an
+  older version has to be opened once with a network.
+- `VmapBounds` may cross the 180th meridian: a west greater than its east does,
+  and `VmapBounds.around` takes the shorter way. Fitting, downloads and
+  `featuresIn` follow. Before, `fitBounds` took corners given the wrong way
+  round.
+- Styles whose palettes are equal compare equal, and so do equal
+  `VmapRenderOptions`, so building them again in `build` loads nothing.
+- `onStyleLoaded` is called for each style that loads, not only the first. A
+  style drawn from the cache and then replaced by a newer one counts as two.
+- `Vmap` works without a `Directionality` around it.
+- A disposed map leaves no timer behind, so widget tests holding one pass.
+- The render tests followed are those of MapLibre GL JS 6.23.1.
+
+## 0.31.2
+
+- Fixed: a source whose TileJSON could not be loaded, with no address kept
+  from an earlier run, started a new set of tile workers every frame and
+  never closed the old ones, until the app ran out of memory. It now closes
+  them and tries again after 3 seconds, twice as long after each failure,
+  up to about six minutes.
+- Fixed: a TileJSON answered with an HTTP error, but a body that looked
+  right, was taken as the source's tiles.
+- Fixed: tiles read at the same time from a PMTiles file on the device
+  could fail.
+- Fixed: a raster layer whose TileJSON, or whose PMTiles archive's deepest
+  zoom, could not be read stayed blank until the map was reloaded. It now
+  tries again like a vector source.
+- Fixed: one failed read of a remote PMTiles archive's header failed every
+  tile of that archive until the map was reloaded.
+- Fixed: a GeoJSON address answered with an HTTP error was read as data.
+- A TileJSON that lists no tiles is now reported as an error instead of
+  drawing nothing.
+
+Thanks to [Mark Schmale](https://github.com/m-schmale) for the TileJSON and
+PMTiles fixes ([#18](https://github.com/ArinFaraj/vmap/pull/18),
+[#19](https://github.com/ArinFaraj/vmap/pull/19)), the first code in vmap from
+outside the project. Reviewing them is how the worker leak above was found.
+
+## 0.31.1
+
+- Fixed: a GPU that refused the label text's texture or command buffer made
+  every frame throw. The map now falls back to the canvas and frees its GPU
+  memory. (From 0.30.2, which 0.31.0 did not include.)
+- Fixed: the first launch after an install could freeze an iPhone while the
+  GPU compiled every shader at once. Shaders are now compiled over the first
+  frames. (From 0.30.2, which 0.31.0 did not include.)
+- Fixed: a GPU that refused a frame could crash the app natively, as Flutter
+  calls a refused frame's completion twice. The map now falls back to the
+  canvas.
+- Fixed: changing `markers` while labels were being placed could throw a
+  `RangeError` in `PointLabels`.
+- Web: shaders compile in parallel, and the page no longer waits on them
+  while the map loads.
+- Web: the map asks for the faster GPU on machines with two, as MapLibre
+  does.
+- Web: a GPU that falls two frames behind now shows the last frame again
+  instead of stalling the page, as native platforms already did.
+
+## 0.31.0
+
+- Tiles fade in instead of popping in, over `VmapRenderOptions.tileFade` (200 ms
+  by default).
+- Fewer blank layers and missing buildings while tiles load.
+- Tiles along a `flyTo` or `headFor` load sooner, and a turning camera stops
+  rebuilding tiles.
+- Web: about 40% fewer WebGL calls a frame, and no flash where the globe meets
+  the flat map.
+- The cache keeps glyph ranges, writes files whole, and fetches broken files
+  again.
+- `flyTo`, `easeTo` and `fitBounds` take the short way across the antimeridian.
+- `markers`, `styleEdits` and `featureStates` edited in place are picked up.
+- A map drawing with an app's `engine` hands it its `markers`.
+- New: `featuresAt(layers:)`, `VmapEngineOptions` and `VmapEngineOwner`.
+- Android needs no setup.
+- **Breaking:** `dart run vmap:setup` is removed. The README lists the steps for
+  other platforms.
+
+## 0.30.2
+
+- Fixed: a GPU that refused the label text's texture or command buffer made
+  every frame throw. The map now falls back to the canvas and frees its GPU
+  memory.
+- Fixed: the first launch after an install could freeze an iPhone for over a
+  second while the GPU compiled every shader at once. Shaders are now
+  compiled over the first frames, as they are needed.
+
+## 0.30.1
+
+- Fixed: right-to-left names that wrap lost their direction on later lines.
+
+## 0.30.0
+
+- Fixed: a blank map on Android phones using Vulkan (since 0.27.0).
+- Fixed: missing road shield numbers on Android phones using OpenGL ES.
+- Fixed: a place's main label could be missing in Firefox and Safari.
+- About a quarter less memory.
+- Much faster in Chrome and Firefox.
+- Pin icons come from `material_ui`.
+
+## 0.29.3
+
+- Fixed: thin lines at the joins of Arabic and Kurdish letters.
+- Labels finish drawing much sooner after the map loads.
+
+## 0.29.2
+
+- Heatmaps and layers above the labels cost less to draw, and the web allocates
+  less each frame.
+
+## 0.29.0
+
+- Buildings reach the horizon in views tilted past 60 degrees.
+  `farBuildings: false` turns it off.
+- Timeline marks are off unless built with `--dart-define=VMAP_TIMELINE=true`.
+
+## 0.28.0
+
+- `VmapController.headFor` loads tiles ahead of your own camera code.
+- Something always stays drawn while tiles load.
+- Tiles load and cache the way MapLibre does.
+- Layers show and hide at their zoom range at once instead of fading.
+
+## 0.27.2
+
+- Fixed: a GPU that refused a texture or command buffer made paint throw. The
+  map now falls back to the canvas.
+- Fixed: an image the GPU could not decode left its load waiting forever.
+
+## 0.27.1
+
+- Fixed: `toLatLng` and `toScreen` threw before the map was laid out.
+
+## 0.27.0
+
+vmap is now its own map engine, drawn on the GPU. flutter_map support moved to
+`vmap_flutter_map`.
+
+- New `Vmap` widget with 3D buildings, terrain, the globe and MapLibre's
+  gestures.
+- New `VmapController`: `flyTo`, `fitBounds`, `featuresAt`, `downloadRegion` and
+  more.
+- Labels use the style's glyph ranges, with vmap's own shaper for the rest.
+- Much faster on the web, and `--wasm` works.
+- **Breaking:** most of the API changed:
+  - `VMap` and `VMapController` are `Vmap` and `VmapController`, and
+    `MapCameraPosition` is `VmapCamera`.
+  - `VmapLayer`, `VmapMap` (now `VmapFlutterMap`), `VmapGestures` and
+    `NamedMarker` moved to `vmap_flutter_map`.
+  - Settings are in `VmapNetworkOptions`, `VmapRenderOptions`,
+    `VmapLabelOptions` and `VmapGestureOptions`.
+  - Zoom levels follow MapLibre, one below flutter_map.
+  - `onError` receives a `VmapError`, and stats moved to
+    `package:vmap/debug.dart`.
+  - Needs Flutter 3.47.1 or newer.
+
+## 0.26.0
+
+- First release on pub.dev.
+- On the web, tiles are built in a web worker that ships with vmap.
+
+## Before 0.26.0
+
+Not published. vmap grew from a flutter_map vector tile layer into a MapLibre
+style renderer with icons, clustering, PMTiles, heatmaps, hillshade, data-driven
+styling, offline downloads and web support.

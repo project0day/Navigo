@@ -429,6 +429,20 @@ class NavSession {
   bool _greeted = false;
   bool _chained = false;
 
+  /// What will be said next, as far as it can be known.
+  List<NavPrompt> coming() {
+    final m = next;
+    if (m == null || nextM > 3000) return const [];
+    final (_, main, near) = _leads();
+    final n = afterNext;
+    return [
+      if (_stage < 3) NavPrompt(PromptKind.now, m, near),
+      if (_stage < 3 && n != null && m.via < 0 && n.s - m.s < (_car ? 250 : 30))
+        NavPrompt(PromptKind.now, m, near, then: n),
+      if (_stage < 2 && nextM > main) NavPrompt(PromptKind.ahead, m, main - _speed * 0.5),
+    ];
+  }
+
   /// Prompt distances for the current speed: early, main, at the turn.
   (double, double, double) _leads() => switch (mode) {
         TravelMode.car => (

@@ -147,6 +147,17 @@ class SettingsPage extends StatelessWidget {
                     ],
                   ),
                 ),
+                if (state.buildingsMode == BuildingsMode.threeD)
+                  _Row(
+                    icon: Symbols.location_city_rounded,
+                    tint: const Color(0xFF7C6BD6),
+                    title: pt('riseOn'),
+                    subtitle: pt('riseSub'),
+                    trailing: _Toggle(
+                      value: state.riseOn,
+                      onChanged: read.setRise,
+                    ),
+                  ),
                 _Row(
                   icon: Symbols.streetview_rounded,
                   tint: const Color(0xFF3D8BFF),

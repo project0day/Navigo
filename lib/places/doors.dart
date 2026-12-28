@@ -6,6 +6,7 @@ import 'dart:math' as math;
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
 import '../route/overpass.dart';
+import 'pack_places.dart';
 
 typedef Door = (double lat, double lon);
 
@@ -25,7 +26,10 @@ class Doors {
     final key = _key(lat, lon);
     if (_have.containsKey(key)) return _have[key];
     final at = '${lat.toStringAsFixed(6)},${lon.toStringAsFixed(6)}';
-    final body = await api.query(
+    final own = await PackPlaces.doors(lat, lon);
+    final body = own != null
+        ? {'elements': own}
+        : await api.query(
       '[out:json][timeout:10];way["building"](around:90,$at);out body geom;'
       'node(w)["entrance"];out body;',
       minGap: const Duration(milliseconds: 500),

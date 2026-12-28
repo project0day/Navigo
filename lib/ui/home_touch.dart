@@ -104,7 +104,6 @@ extension _HomeTouch on _HomeScreenState {
   Future<void> _dropPegman(PegmanFlight flight) async {
     final ground = flight.ground;
     final landed = flight.drop();
-    final size = MediaQuery.sizeOf(context);
     final t = Stopwatch()..start();
     final aim = _aim;
     _aim = null;
@@ -114,11 +113,11 @@ extension _HomeTouch on _HomeScreenState {
         : await engine
             .toLatLng(ground * MediaQuery.devicePixelRatioOf(context));
     if (ll != null) {
-      final p0 = engine.project(ll.latitude, ll.longitude, size);
+      final p0 = engine.project(ll.latitude, ll.longitude);
       if (p0 != null) {
         final fix = ground - p0;
         flight.follow = () {
-          final p = engine.project(ll.latitude, ll.longitude, size);
+          final p = engine.project(ll.latitude, ll.longitude);
           return p == null ? null : p + fix;
         };
         DLog.w('pegman', 'at ${ll.latitude.toStringAsFixed(6)},'
@@ -237,7 +236,7 @@ extension _HomeTouch on _HomeScreenState {
         final r = _metresFor(coords.latitude, 24);
         if (distanceM(coords.latitude, coords.longitude, car.lat, car.lon) < r) {
           _sheetBusy = false;
-          await _openCard(car);
+          await _openCar();
           return;
         }
       }
@@ -313,15 +312,9 @@ extension _HomeTouch on _HomeScreenState {
 
   Future<void> _openCard(LuxPlace place,
       {BuildingInfo? building, String? chip}) async {
-    final kind = place.kind == 'poi' ? place.subtitle : place.category;
-    chip ??= place.kind == 'poi'
-        ? chipNear(kind ?? '') ?? 'a-poi'
-        : kind == null ? null : chipNear(kind);
+    chip ??= chipNear(place.cls ?? '') ?? (place.kind == 'poi' ? 'a-poi' : null);
     if (chip != null) {
-      final style = context.read<AppState>().renderedStyle;
-      unawaited(engine.markPlace(place, chip,
-          dark: style.isDark,
-          plain: style.plain));
+      unawaited(engine.markPlace(place, chip));
     }
     unawaited(_showDoor(place));
     unawaited(_liftIntoView(place.lat, place.lon));
@@ -452,6 +445,11 @@ extension _HomeTouch on _HomeScreenState {
   Future<void> _showPicked(LuxPlace picked) async {
     // A late first GPS fix must not pull the map back from the chosen place.
     _didInitialCenter = true;
+    if (context.read<AppState>().isCar(picked)) {
+      unawaited(_moveProgrammatic(() =>
+          engine.moveTo(ml.LatLng(picked.lat, picked.lon), zoom: 16.5)));
+      return _openCar();
+    }
     DLog.w('search', 'pick "${picked.name}" kind=${picked.kind} '
         '${picked.lat.toStringAsFixed(5)},${picked.lon.toStringAsFixed(5)}');
     if (picked.kind != 'home' && picked.kind != 'work') {

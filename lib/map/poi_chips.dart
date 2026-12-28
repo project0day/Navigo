@@ -1,10 +1,10 @@
-/// POI chips: category-colored gradient discs drawn on a Flutter canvas at
-/// style-load time and registered via addImage(). Names (a-food, a-shop, …)
-/// match the icon-image expressions of the styles; colors come from
-/// carto/carto_palette.dart so chips and their labels share one tone.
+/// The pictures of places: chips as shapes the map colours itself, and the
+/// large one of a chosen place. Names (a-food, a-shop, …) match the styles.
 library;
 
-import 'dart:io';
+import 'dart:async';
+import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -12,18 +12,14 @@ import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import 'carto/carto_palette.dart';
+import 'gl/gl.dart' show VmapImage;
 import 'sights.dart' show decodePhoto, drawRound;
 
-/// Bitmap size of one chip.
-///
-/// MapLibre sizes a symbol as `image_px × icon-size`, so this canvas and the
-/// docs' `icon-size` are two halves of one decision: the product sets the
-/// on-screen size (and with it the collision box), the canvas only sets how
-/// sharp that size is painted. v6.9.0: 192 × 0.30 ≈ 57.6 css px ≈ 158 device
-/// px on a ×2.75 screen — still a slight downscale of the bitmap, which a
-/// 144 px canvas could not have reached. Every dimension inside [_renderChip]
-/// is relative to this constant, so it changes resolution, never layout.
+/// Side of the round pictures that are no chips, in pixels.
 const double kChipSrc = 192;
+
+/// Side of a chip on the screen; the disc fills most of it.
+const double kChipSide = 28;
 
 class _ChipSpec {
   const _ChipSpec(this.name, this.glyph);
@@ -44,6 +40,7 @@ const List<_ChipSpec> _kChips = [
   _ChipSpec('a-hair', Symbols.content_cut_rounded),
   _ChipSpec('a-books', Symbols.menu_book_rounded),
   _ChipSpec('a-flowers', Symbols.local_florist_rounded),
+  _ChipSpec('a-hospital', Symbols.local_hospital_rounded),
   _ChipSpec('a-health', Symbols.stethoscope_rounded),
   _ChipSpec('a-pharmacy', Symbols.pill_rounded),
   _ChipSpec('a-tooth', Symbols.dentistry_rounded),
@@ -56,7 +53,7 @@ const List<_ChipSpec> _kChips = [
   _ChipSpec('a-office', Symbols.business_center_rounded),
   _ChipSpec('a-school', Symbols.school_rounded),
   _ChipSpec('a-book', Symbols.local_library_rounded),
-  _ChipSpec('a-star', Symbols.star_rounded),
+  _ChipSpec('a-star', Symbols.things_to_do_rounded),
   _ChipSpec('a-museum', Symbols.museum_rounded),
   _ChipSpec('a-theatre', Symbols.theater_comedy_rounded),
   _ChipSpec('a-cinema', Symbols.movie_rounded),
@@ -86,76 +83,6 @@ const List<_ChipSpec> _kChips = [
 IconData chipGlyph(String chip) => _kChips
     .firstWhere((s) => s.name == chip, orElse: () => _kChips.last)
     .glyph;
-
-// ── Rendering ─────────────────────────────────────────────────────────────
-
-final Map<String, Uint8List> _chipCache = {};
-
-/// Bump when the chip artwork changes.
-const _kChipRev = 5;
-
-Future<Uint8List> _diskChip(_ChipSpec spec, bool dark, bool plain) async {
-  File? f;
-  try {
-    final dir = Directory('${Directory.systemTemp.path}/chips$_kChipRev');
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    f = File('${dir.path}/${spec.name.replaceAll(RegExp(r'[^a-z0-9-]'), '_')}_$dark${plain ? 'p' : ''}.png');
-    if (f.existsSync()) {
-      final b = await f.readAsBytes();
-      if (b.length > 64) return b;
-    }
-  } catch (_) {}
-  final b = await _renderChip(spec, dark, plain);
-  try {
-    await f?.writeAsBytes(b, flush: false);
-  } catch (_) {}
-  return b;
-}
-
-/// Draws one chip and returns PNG bytes for addImage(): a category-colored
-/// gradient disc with a dark glyph on dark maps and a white glyph on light
-/// ones.
-Future<Uint8List> _renderChip(_ChipSpec spec, bool dark, bool plain) async {
-  final recorder = ui.PictureRecorder();
-  final canvas = Canvas(recorder);
-  final s = kChipSrc;
-  final center = Offset(s / 2, s / 2);
-  final r = s * 0.44;
-
-  final color = chipColor(spec.name, dark: dark, plain: plain);
-  final ring = dark ? const Color(0xFF1B2230) : Colors.white;
-  final glyphColor = dark
-      ? Color.lerp(color, Colors.black, 0.78)!
-      : Colors.white;
-
-  canvas.drawCircle(
-    center + Offset(0, s * 0.017),
-    r,
-    Paint()
-      ..color = Colors.black.withValues(alpha: dark ? 0.40 : 0.22)
-      ..maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, s * 0.02),
-  );
-  canvas.drawCircle(center, r, Paint()..color = ring);
-  final bodyR = r - s * 0.026;
-  final body = Rect.fromCircle(center: center, radius: bodyR);
-  canvas.drawCircle(
-    center,
-    bodyR,
-    Paint()
-      ..shader = ui.Gradient.linear(body.topCenter, body.bottomCenter, [
-        Color.lerp(color, Colors.white, plain ? 0 : dark ? 0.16 : 0.12)!,
-        Color.lerp(color, Colors.black, plain ? 0 : dark ? 0.14 : 0.10)!,
-      ]),
-  );
-
-  _glyph(canvas, center, spec.glyph, s * (spec.name == 'a-poi' ? 0.32 : 0.56),
-      glyphColor);
-
-  final picture = recorder.endRecording();
-  final img = await picture.toImage(s.toInt(), s.toInt());
-  final data = await img.toByteData(format: ui.ImageByteFormat.png);
-  return data!.buffer.asUint8List();
-}
 
 /// Size of the picture of a chosen place, and the disc in it.
 const Size kChosenSize = Size(200, 262);
@@ -193,16 +120,18 @@ Future<Uint8List> chosenPng(String chip,
     r - 6,
     Paint()
       ..shader = ui.Gradient.linear(at.translate(0, -r), at.translate(0, r), [
-        Color.lerp(color, Colors.white, 0.18)!,
-        Color.lerp(color, Colors.black, 0.12)!,
+        Color.lerp(color, Colors.white, 0.26)!,
+        Color.lerp(color, Colors.black, 0.3)!,
       ]),
   );
   if (picture != null) {
     drawRound(c, picture, at, r - 7);
     picture.dispose();
   } else {
-    _glyph(c, at, chipGlyph(chip), chip == 'a-poi' ? 60 : 104,
-        dark ? Color.lerp(color, Colors.black, 0.78)! : Colors.white);
+    final ink = dark ? Color.lerp(color, Colors.black, 0.78)! : Colors.white;
+    chip == 'a-hospital'
+        ? _letterH(c, at, 104, ink)
+        : _glyph(c, at, chipGlyph(chip), chip == 'a-poi' ? 60 : 104, ink);
   }
   final dot = Offset(at.dx, kChosenSize.height - 13);
   c
@@ -238,6 +167,19 @@ void _glyph(Canvas c, Offset at, IconData icon, double size, Color color) {
   p.paint(c, at - Offset(p.width / 2, p.height / 2));
 }
 
+/// The H of a hospital, [size] as for a glyph.
+void _letterH(Canvas c, Offset at, double size, Color color) {
+  final h = size * 0.78, w = size * 0.66, bar = size * 0.19;
+  final p = Paint()..color = color;
+  final r = Radius.circular(bar * 0.22);
+  final box = Rect.fromCenter(center: at, width: w, height: h);
+  c
+    ..drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(box.left, box.top, bar, h), r), p)
+    ..drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(box.right - bar, box.top, bar, h), r), p)
+    ..drawRect(Rect.fromCenter(center: at, width: w - bar, height: bar), p);
+}
+
 /// Badge color of a chip.
 Color chipColor(String chip, {required bool dark, bool plain = false}) {
   final t = chipTone(chip, plain: plain);
@@ -250,23 +192,115 @@ List<Color> poiChipSwatches({required bool dark}) => [
     chipColor(s.name, dark: dark),
 ];
 
-/// Registers all chips for the active basemap; every addImage is isolated.
-/// [cacheId] keys the bitmap cache per basemap; [tag] is the basemap's own
-/// image-id namespace (see chipTagFor).
-Future<void> registerPoiChips(
-  Future<void> Function(String name, Uint8List bytes) addImage,
-  bool dark, {
-  bool plain = false,
-  String cacheId = '',
-  String tag = '',
-}) async {
-  for (final spec in _kChips) {
-    final key = '${spec.name}|$dark|$cacheId';
-    try {
-      final bytes = _chipCache[key] ??= await _diskChip(spec, dark, plain);
-      await addImage('${spec.name}$tag', bytes);
-    } catch (_) {
-      // A missing chip degrades to a label-only POI — never fatal.
+Future<Map<String, VmapImage>>? _made;
+
+/// The same shapes serve every theme.
+Future<Map<String, VmapImage>> chipImages() => _made ??= _drawChips();
+
+/// Pixels of a stored shape to a logical pixel, and how much finer the
+/// drawing it is measured on.
+const int _dots = 3, _fine = 3;
+
+/// The chips as shapes, not pictures: each pixel says how far the edge is,
+/// so a chip is sharp at any size and between pixels, like a letter. The
+/// disc is ink, the glyph a gap in it that the dark rim colour fills.
+Future<Map<String, VmapImage>> _drawChips() async {
+  const fine = kChipSide * _dots * _fine;
+  final names = [for (final s in _kChips) s.name];
+  final masks = <Uint8List>[];
+  for (final name in names) {
+    final rec = ui.PictureRecorder();
+    final c = Canvas(rec);
+    const mid = Offset(fine / 2, fine / 2), white = Color(0xFFFFFFFF);
+    name == 'a-hospital'
+        ? _letterH(c, mid, fine * 0.56, white)
+        : _glyph(c, mid, chipGlyph(name), fine * (name == 'a-poi' ? 0.32 : 0.56), white);
+    final picture = rec.endRecording();
+    final image = await picture.toImage(fine.toInt(), fine.toInt());
+    final data = await image.toByteData();
+    masks.add(Uint8List.sublistView(data!));
+    picture.dispose();
+    image.dispose();
+  }
+  final fields = await Isolate.run(() => [for (final m in masks) chipField(m)]);
+  final side = kChipSide.toInt() * _dots;
+  final out = <String, VmapImage>{};
+  for (final (n, name) in names.indexed) {
+    final done = Completer<ui.Image>();
+    ui.decodeImageFromPixels(fields[n], side, side, ui.PixelFormat.rgba8888, done.complete);
+    out[name] = VmapImage(await done.future, pixelRatio: _dots.toDouble(), sdf: true);
+  }
+  return out;
+}
+
+/// The distance field of a chip whose glyph is the white of [mask]: three
+/// quarters at the edge, an eighth more for each logical pixel inside.
+Uint8List chipField(Uint8List mask) {
+  final side = kChipSide.toInt() * _dots, big = side * _fine;
+  const per = _dots * _fine;
+  final to = _distances(mask, big, inside: false), out = _distances(mask, big, inside: true);
+  final px = Uint8List(side * side * 4);
+  const mid = kChipSide / 2, r = kChipSide * 0.42;
+  for (var y = 0; y < side; y++) {
+    for (var x = 0; x < side; x++) {
+      final at = (y * _fine + _fine ~/ 2) * big + x * _fine + _fine ~/ 2;
+      final dx = (x + 0.5) / _dots - mid, dy = (y + 0.5) / _dots - mid;
+      final disc = r - math.sqrt(dx * dx + dy * dy);
+      final glyph = (math.sqrt(out[at]) - math.sqrt(to[at])) / per;
+      var d = math.min(disc, -glyph);
+      // Deep inside a glyph the rim colour still has to reach.
+      if (disc > 0) d = math.max(d, -0.9);
+      final a = ((0.75 + d / 8) * 255).round().clamp(0, 255);
+      px.fillRange((y * side + x) * 4, (y * side + x) * 4 + 4, a);
     }
   }
+  return px;
+}
+
+/// Squared distance of every pixel to the nearest one in the glyph, or with
+/// [inside] to the nearest one out of it.
+Float64List _distances(Uint8List mask, int n, {required bool inside}) {
+  const far = 1e9;
+  final d = Float64List(n * n);
+  for (var i = 0; i < n * n; i++) {
+    d[i] = (mask[i * 4 + 3] > 127) != inside ? 0 : far;
+  }
+  final f = Float64List(n), z = Float64List(n + 1), v = Int32List(n);
+  void pass(int start, int step) {
+    for (var q = 0; q < n; q++) {
+      f[q] = d[start + q * step];
+    }
+    var k = 0;
+    v[0] = 0;
+    z[0] = -far;
+    z[1] = far;
+    for (var q = 1; q < n; q++) {
+      double cross() => (f[q] + q * q - f[v[k]] - v[k] * v[k]) / (2 * q - 2 * v[k]);
+      var s = cross();
+      while (k > 0 && s <= z[k]) {
+        k--;
+        s = cross();
+      }
+      k++;
+      v[k] = q;
+      z[k] = s;
+      z[k + 1] = far;
+    }
+    k = 0;
+    for (var q = 0; q < n; q++) {
+      while (z[k + 1] < q) {
+        k++;
+      }
+      final a = q - v[k];
+      d[start + q * step] = a * a + f[v[k]];
+    }
+  }
+
+  for (var x = 0; x < n; x++) {
+    pass(x, n);
+  }
+  for (var y = 0; y < n; y++) {
+    pass(y * n, 1);
+  }
+  return d;
 }

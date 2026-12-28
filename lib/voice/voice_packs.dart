@@ -43,9 +43,23 @@ class VoicePack {
     required this.label,
     required this.license,
     required this.files,
+    this.repo,
+    this.also = const {},
+    this.speakers = 1,
   });
 
-  /// Piper repository suffix, e.g. `ru_RU-dmitri-medium`.
+  /// Where the files are when not in the usual place.
+  final String? repo;
+
+  /// Further languages it speaks.
+  final Set<String> also;
+
+  /// How many people speak in it, the women first.
+  final int speakers;
+
+  bool speaks(String l) => l == lang || also.contains(l);
+
+  /// Folder on the device; for a voice of one person the repository's end.
   final String id;
 
   /// BCP-47 primary subtag this pack speaks.
@@ -66,15 +80,36 @@ class VoicePack {
 
   static const _host = 'https://huggingface.co/csukuangfj/vits-piper-';
 
-  String url(VoiceFile f) => '$_host$id/resolve/main/${f.remote}';
+  String url(VoiceFile f) =>
+      '${repo ?? '$_host$id'}/resolve/main/${f.remote}';
 }
 
-/// Exactly one pack per language, so "which voice for Russian?" never needs
-/// a second setting: the catalog entry IS the choice.
+/// The first installed pack that speaks a language is the one that does.
 class VoicePacks {
   VoicePacks._();
 
+  static const many = VoicePack(
+    id: 'supertonic-3',
+    lang: 'ru',
+    also: {'en', 'fr', 'es', 'de', 'pt', 'tr', 'pl'},
+    label: 'Supertonic 3',
+    license: 'OpenRAIL-M',
+    speakers: 10,
+    repo: 'https://huggingface.co/csukuangfj2/'
+        'sherpa-onnx-supertonic-3-tts-int8-2026-05-11',
+    files: [
+      VoiceFile('vector_estimator.int8.onnx', 'vector_estimator.onnx', 78400833),
+      VoiceFile('text_encoder.int8.onnx', 'text_encoder.onnx', 36416150),
+      VoiceFile('vocoder.int8.onnx', 'vocoder.onnx', 25991073),
+      VoiceFile('duration_predictor.int8.onnx', 'duration_predictor.onnx', 3700147),
+      VoiceFile('voice.bin', 'voice.bin', 517168),
+      VoiceFile('unicode_indexer.bin', 'unicode_indexer.bin', 262144),
+      VoiceFile('tts.json', 'tts.json', 8253),
+    ],
+  );
+
   static const List<VoicePack> all = [
+    many,
     VoicePack(
       id: 'ru_RU-dmitri-medium',
       lang: 'ru',
@@ -183,7 +218,7 @@ class VoicePacks {
   /// Packs whose language matches [lang], catalog order (the recommended one
   /// for each of the app's own interface languages comes first).
   static List<VoicePack> forLang(String lang) =>
-      all.where((p) => p.lang == lang.toLowerCase()).toList();
+      all.where((p) => p.speaks(lang.toLowerCase())).toList();
 }
 
 /// Install state + the downloader. One global instance: the settings page
@@ -276,6 +311,9 @@ class VoicePackStore extends ChangeNotifier {
     return null;
   }
 
+  Future<String> folderOf(VoicePack p) async =>
+      '${(await _rootDir()).path}/${p.id}';
+
   Future<String> modelPath(VoicePack p) async => (await _local(p, p.model)).path;
 
   Future<String> tokensPath(VoicePack p) async =>
@@ -291,7 +329,7 @@ class VoicePackStore extends ChangeNotifier {
     notifyListeners();
     var ok = true;
     try {
-      await espeakDataDir();
+      if (p.speakers == 1) await espeakDataDir();
       final done = p.files
           .where((f) => !f.optional)
           .fold<int>(0, (a, f) => a + f.bytes);
@@ -339,7 +377,7 @@ class VoicePackStore extends ChangeNotifier {
     try {
       final req = http.Request('GET', Uri.parse(p.url(f)))
         ..followRedirects = true
-        ..headers['User-Agent'] = 'Navigo/6.8 voice pack';
+        ..headers['User-Agent'] = 'nav/1.0';
       final res = await client.send(req);
       if (res.statusCode != 200) {
         throw HttpException('HTTP ${res.statusCode}');

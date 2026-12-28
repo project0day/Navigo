@@ -59,6 +59,11 @@ String _withRoad(RouteStep step) {
   return '$what${S.of('sayOnto')}${step.road}';
 }
 
+/// A line to judge a voice by.
+String sampleText({bool metric = true}) =>
+    '${S.of('sayIn').replaceAll('{d}', spokenDistance(300, metric: metric))}'
+    '${_lower(maneuverTitle('turn|right'))}';
+
 String promptText(NavPrompt p, {bool metric = true}) {
   final dist = spokenDistance(p.distance, metric: metric);
   switch (p.kind) {

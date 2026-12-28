@@ -36,6 +36,12 @@ class SavedSheet extends StatefulWidget {
 
 class _SavedSheetState extends State<SavedSheet> {
   String? _list;
+  final _wave = Wave();
+
+  void _show(String? id) => setState(() {
+        _list = id;
+        _wave.again();
+      });
 
   @override
   Widget build(BuildContext context) {
@@ -102,14 +108,14 @@ class _SavedSheetState extends State<SavedSheet> {
               ListChip.all(
                 on: list == null,
                 count: state.favorites.length,
-                onTap: () => setState(() => _list = null),
+                onTap: () => _show(null),
               ),
               for (final l in state.lists)
                 ListChip(
                   list: l,
                   on: l.id == _list,
                   count: state.inList(l.id).length,
-                  onTap: () => setState(() => _list = l.id),
+                  onTap: () => _show(l.id),
                 ),
               ListChip.add(onTap: () async {
                 final l = await editList(context);
@@ -146,7 +152,7 @@ class _SavedSheetState extends State<SavedSheet> {
               itemCount: entries.length,
               itemBuilder: (context, i) {
                 final e = entries[i];
-                return _SavedRow(
+                return _wave(i, key: ValueKey('$_list|${e.kind.name}|${e.place.lat},${e.place.lon}'), _SavedRow(
                   entry: e,
                   onShow: () => Navigator.of(context)
                       .pop(SavedPick(e.place, SavedAction.show)),
@@ -165,7 +171,7 @@ class _SavedSheetState extends State<SavedSheet> {
                       ),
                     );
                   },
-                );
+                ));
               },
             ),
           ),

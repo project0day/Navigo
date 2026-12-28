@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../places/place_text.dart';
 import '../route/transit_model.dart';
 import 'app_state.dart';
+import 'car_link.dart';
 import 'dlog.dart';
 import 'strings.dart';
 
@@ -45,7 +46,13 @@ class Desk {
       for (final (id, p, title, mode) in [
         ('home', st.home, S.of('home'), TravelMode.car),
         ('work', st.work, S.of('work'), TravelMode.car),
-        ('car', st.car, pt('myCar'), TravelMode.foot),
+        (
+          'car',
+          st.car,
+          [pt('myCar'), if (st.spot case final s? when s.short.isNotEmpty) s.short]
+              .join(' '),
+          TravelMode.foot,
+        ),
       ])
         if (p != null)
           {
@@ -53,7 +60,7 @@ class Desk {
             'title': title,
             'lat': p.lat,
             'lon': p.lon,
-            'link': link(p, title, mode),
+            'link': id == 'car' ? CarLink.link : link(p, title, mode),
           },
     ];
     final sig = '$list';

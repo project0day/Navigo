@@ -7,6 +7,7 @@ import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../ui/sky_parts.dart' show hm;
 import 'place_text.dart';
+import 'rocket_pass.dart';
 import 'space.dart';
 import 'swarm.dart';
 
@@ -41,7 +42,8 @@ class FlybyAlarm {
         final all = await s.flybys(now, lat, lon);
         s.close();
         if (all == null || !st.flybyOn) return;
-        list = rows(all, now);
+        final rockets = await Space.I.launches() ?? const <Launch>[];
+        list = rows([...all, ...RocketPass.over(rockets, now, lat, lon)], now);
       }
       DLog.w('sky', 'reminders ${list.length}');
       await _ch.invokeMethod<void>('flybys', {
@@ -65,14 +67,21 @@ class FlybyAlarm {
         if (f.count == 1 && f.pass.start.difference(now).inMinutes > lead)
           {
             'at': f.pass.start.millisecondsSinceEpoch,
+            if (f.rocket case final r?) ...{
+              'id': r.id,
+              'net': r.at.millisecondsSinceEpoch,
+            },
             'title': pt('flyTitle', {
-              'n': pt(f.name == 'ISS' ? 'overIss' : 'overCss'),
+              'n': f.rocket != null ? f.name : pt(f.name == 'ISS' ? 'overIss' : 'overCss'),
               't': hm(f.pass.start),
             }),
-            'text': dir(f.pass.from.az) == dir(f.pass.to.az)
-                ? pt('overSame', {'a': dir(f.pass.from.az)})
-                : pt('overLook',
-                    {'a': dir(f.pass.from.az), 'b': dir(f.pass.to.az)}),
+            'text': [
+              dir(f.pass.from.az) == dir(f.pass.to.az)
+                  ? pt('overSame', {'a': dir(f.pass.from.az)})
+                  : pt('overLook',
+                      {'a': dir(f.pass.from.az), 'b': dir(f.pass.to.az)}),
+              if (f.rocket != null) pt('rocketMay'),
+            ].join(' '),
           },
     ];
   }

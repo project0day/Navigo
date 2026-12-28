@@ -7,6 +7,11 @@ import 'package:http/http.dart' as http;
 
 import '../route/overpass.dart';
 import 'address.dart';
+import 'pack_places.dart';
+import '../core/app_state.dart';
+import 'french_places.dart';
+import 'nearby.dart';
+import 'place_facts.dart';
 import 'place_store.dart';
 import 'wiki.dart';
 
@@ -151,8 +156,7 @@ class PlaceMedia {
   static const _ua = {
     // Same compliant UA as WikiService — Wikimedia 403s generic clients.
     'User-Agent':
-        'Navigo/6.1 (https://github.com/navigo-navigator/navigo; '
-        'navigo-navigator@users.noreply.github.com)',
+        'nav/1.0',
   };
 
   final http.Client _client;
@@ -360,12 +364,16 @@ class PlaceMedia {
     String? tappedName,
     bool tappedCityLike = false,
     String locale = 'ru',
-  }) {
+  }) async {
+    if (!tappedCityLike) {
+      if (await _packed(lat, lon, tappedName ?? '') case final own?) return own;
+      if (await _listed(lat, lon, tappedName ?? '') case final own?) return own;
+    }
     final key = 'd|${lat.toStringAsFixed(5)}|${lon.toStringAsFixed(5)}|'
         '${(tappedName ?? '').trim().toLowerCase()}|$tappedCityLike|$locale';
     final hit = PlaceStore.get(key);
     if (hit is Map<String, dynamic>) {
-      return Future.value(PlaceDetails.fromJson(hit));
+      return PlaceDetails.fromJson(hit);
     }
     // v6.2: behind the 1 req/s gate — rapid multi-tap can no longer trip
     // Nominatim throttling.
@@ -378,6 +386,43 @@ class PlaceMedia {
       return d;
     });
   }
+
+  /// The place from the pack of the region, without a server.
+  static Future<PlaceDetails?> _packed(double lat, double lon, String name) async {
+    final own = await PackPlaces.named(lat, lon, name, WikiService.nameMatches);
+    if (own == null) return null;
+    return _tagged(own.$1);
+  }
+
+  /// The place as a list showed it, or as the open tables have it.
+  static Future<PlaceDetails?> _listed(double lat, double lon, String name) async {
+    if (name.trim().isEmpty) return null;
+    var p = LuxPlace(name: name, lat: lat, lon: lon);
+    if (Nearby.tagsOf(p)['name'] == null) {
+      final got = await FrenchPlaces.I.at(name, lat, lon);
+      if (got == null) return null;
+      p = got;
+    }
+    await PlaceFacts.address(p);
+    final t = Nearby.tagsOf(p);
+    // Without a street the other sources may still know better.
+    return t['addr:street'] == null ? null : _tagged(t);
+  }
+
+  static PlaceDetails _tagged(Map<String, String> t) => _read({
+      'name': t['name'] ?? t['brand'],
+      'osm_type': ?t['osm:type'],
+      'osm_id': ?int.tryParse(t['osm:id'] ?? ''),
+      'addresstype': 'amenity',
+      'address': {
+        'country_code': t['addr:country'] ?? 'fr',
+        'road': ?t['addr:street'],
+        'house_number': ?t['addr:housenumber'],
+        'postcode': ?t['addr:postcode'],
+        'city': ?t['addr:city'],
+      },
+      'extratags': t,
+    });
 
   static PlaceDetails _read(Map<String, dynamic> j) {
     final addr = (j['address'] as Map?)?.cast<String, dynamic>() ?? const {};

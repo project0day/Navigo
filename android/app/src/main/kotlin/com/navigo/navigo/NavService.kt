@@ -47,7 +47,7 @@ class NavService : Service() {
         // A calm channel: the app itself speaks, a pop-up would hide the turn.
         const val CHANNEL_ID = "nav_guidance"
         const val NOTIF_ID = 4711
-        private const val ACTION = "com.navigo.navigo.NAV_ACTION"
+        private const val ACTION = "com.navigo.fresh.NAV_ACTION"
 
         private var info: Info? = null
         private var icon: Bitmap? = null

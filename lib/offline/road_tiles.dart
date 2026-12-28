@@ -38,6 +38,12 @@ class RoadTiles extends ChangeNotifier {
 
   /// Bytes received and expected of the files being downloaded.
   final Map<String, (int, int)> _busy = {};
+  final Map<String, Future<void>> _coming = {};
+
+  /// The regions asked for. Neighbours share squares, but only the one asked
+  /// for is shown as on its way.
+  final Set<String> _asked = {};
+  Future<void> _line = Future.value();
   Directory? _dir;
   Future<void>? _loading;
 
@@ -68,9 +74,10 @@ class RoadTiles extends ChangeNotifier {
       tiles.any(has) &&
       tiles.every((t) => has(t) || (_sizes.containsKey(t) && _sizes[t] == null));
 
-  /// Share of [tiles] that has arrived, or null when none is on its way.
-  double? progress(Iterable<String> tiles) {
-    if (!tiles.any(_busy.containsKey)) return null;
+  /// Share of [tiles] that has arrived, or null when [region] was not asked
+  /// for.
+  double? progress(String region, Iterable<String> tiles) {
+    if (!_asked.contains(region)) return null;
     var got = 0, all = 0;
     for (final t in tiles) {
       final b = _busy[t];
@@ -100,26 +107,36 @@ class RoadTiles extends ChangeNotifier {
     return _sizes[tile] = int.parse(r.headers['content-length']!);
   }
 
-  Future<void> download(Iterable<String> tiles) async {
-    await load();
-    final todo = <String>[];
-    for (final t in tiles) {
-      if (has(t) || _busy.containsKey(t)) continue;
-      final size = await _size(t);
-      if (size == null) continue;
-      _busy[t] = (0, size);
-      todo.add(t);
-    }
+  Future<void> download(String region, Iterable<String> tiles) async {
+    if (!_asked.add(region)) return;
     notifyListeners();
     try {
-      for (final t in todo) {
-        await _fetch(t);
-        _busy.remove(t);
+      await load();
+      final parts = <Future<void>>[];
+      for (final t in tiles) {
+        if (has(t)) continue;
+        final size = await _size(t);
+        if (size == null || has(t)) continue;
+        parts.add(_coming[t] ??= _next(t, size));
       }
+      notifyListeners();
+      await Future.wait(parts);
     } finally {
-      todo.forEach(_busy.remove);
+      _asked.remove(region);
       notifyListeners();
     }
+  }
+
+  /// One square after another, whoever asked for it.
+  Future<void> _next(String tile, int size) {
+    _busy[tile] = (0, size);
+    final done = _line.then((_) => _fetch(tile)).whenComplete(() {
+      _busy.remove(tile);
+      _coming.remove(tile);
+      notifyListeners();
+    });
+    _line = done.catchError((_) {});
+    return done;
   }
 
   /// Goes on from where an interrupted download stopped, unless the file on

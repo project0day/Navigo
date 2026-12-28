@@ -87,7 +87,7 @@ class LuxRoute {
   /// The avoid settings could not be honoured.
   final bool missedAvoid;
 
-  /// Computed on the device: no street names, no lanes.
+  /// Computed on the device.
   final bool offline;
 
   /// Metres on toll roads.
@@ -112,7 +112,7 @@ class LuxRoute {
   double get planned =>
       steps.isEmpty ? seconds : steps.fold(0.0, (a, s) => a + s.seconds);
 
-  LuxRoute _copy({RouteKind? kind, bool? missedAvoid, double? seconds}) =>
+  LuxRoute _copy({RouteKind? kind, bool? missedAvoid, double? seconds, bool? offline}) =>
       LuxRoute(
         line: line,
         meters: meters,
@@ -124,7 +124,7 @@ class LuxRoute {
         hasHighway: hasHighway,
         hasFerry: hasFerry,
         missedAvoid: missedAvoid ?? this.missedAvoid,
-        offline: offline,
+        offline: offline ?? this.offline,
       );
 }
 
@@ -220,6 +220,9 @@ class RouteService {
       const Duration(seconds: 7),
     );
   }
+
+  static String softTolls(String request) =>
+      request.replaceFirst(',"exclude_tolls":true', '');
 
   Future<List<LuxRoute>> _fetchOnline({
     required TravelMode mode,
@@ -386,7 +389,7 @@ class RouteService {
             .get(
               Uri.parse('$base/table/v1/driving/${pts.join(';')}'
                   '?annotations=duration'),
-              headers: {'User-Agent': 'Navigo/3.0 (Android)'},
+              headers: {'User-Agent': 'nav/1.0'},
             )
             .timeout(const Duration(seconds: 8));
         if (res.statusCode != 200) continue;
@@ -588,7 +591,7 @@ class RouteService {
         '?overview=full&geometries=geojson&steps=true$bearings'
         '${alternatives && via.isEmpty ? '&alternatives=3' : ''}';
     final res = await _client
-        .get(Uri.parse(url), headers: {'User-Agent': 'Navigo/3.0 (Android)'})
+        .get(Uri.parse(url), headers: {'User-Agent': 'nav/1.0'})
         .timeout(const Duration(seconds: 9));
     if (res.statusCode != 200) {
       // No road in that direction: ask again without it.
@@ -619,7 +622,7 @@ class RouteService {
       try {
         final res = await _client
             .get(Uri.parse('$base/route/v1/driving/$ask'),
-                headers: {'User-Agent': 'Navigo/3.0 (Android)'})
+                headers: {'User-Agent': 'nav/1.0'})
             .timeout(const Duration(seconds: 8));
         if (res.statusCode != 200) continue;
         final r = parseOsrm(
@@ -735,43 +738,23 @@ class RouteService {
     required bool alternatives,
     double? heading,
   }) async {
-    final costingOptions = <String, dynamic>{};
-    if (mode == TravelMode.car) {
-      costingOptions['auto'] = {
-        if (options.avoidTolls) ...{'use_tolls': 0, 'exclude_tolls': true},
-        if (options.shorter) 'use_distance': 0.6,
-        if (options.avoidMotorways) 'use_highways': 0.3,
-        if (options.avoidFerries) 'use_ferries': 0,
-      };
-    }
-    final payload = jsonEncode({
-      'locations': [
-        {
-          'lat': fromLat,
-          'lon': fromLon,
-          'type': 'break',
-          if (heading != null) 'heading': heading.round() % 360,
-        },
-        for (final p in via)
-          {'lat': p.lat, 'lon': p.lon, 'type': 'break'},
-        {'lat': toLat, 'lon': toLon, 'type': 'break'},
+    final payload = valhallaRequest(
+      mode: mode,
+      points: [
+        (fromLat, fromLon),
+        for (final p in via) (p.lat, p.lon),
+        (toLat, toLon),
       ],
-      'costing': _valhallaCosting(mode),
-      if (options.flatter && mode != TravelMode.car)
-        'costing_options': {
-          _valhallaCosting(mode): {'use_hills': 0},
-        }
-      else if (costingOptions.isNotEmpty) 'costing_options': costingOptions,
-      'directions_type': 'detailed',
-      'turn_lanes': true,
-      'alternates': alternatives && via.isEmpty ? 2 : 0,
-    });
+      options: options,
+      alternatives: alternatives,
+      heading: heading,
+    );
     var res = await _client
         .post(
           Uri.parse(kValhallaUrl),
           headers: {
             'Content-Type': 'application/json',
-            'User-Agent': 'Navigo/3.0 (Android)',
+            'User-Agent': 'nav/1.0',
           },
           body: payload,
         )
@@ -783,9 +766,9 @@ class RouteService {
             Uri.parse(kValhallaUrl),
             headers: {
               'Content-Type': 'application/json',
-              'User-Agent': 'Navigo/3.0 (Android)',
+              'User-Agent': 'nav/1.0',
             },
-            body: payload.replaceFirst(',"exclude_tolls":true', ''),
+            body: softTolls(payload),
           )
           .timeout(const Duration(seconds: 12));
     }
@@ -793,6 +776,44 @@ class RouteService {
       throw Exception('Valhalla HTTP ${res.statusCode}');
     }
     return parseValhalla(jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>);
+  }
+
+  static String valhallaRequest({
+    required TravelMode mode,
+    required List<(double, double)> points,
+    required RouteOptions options,
+    required bool alternatives,
+    double? heading,
+  }) {
+    final costingOptions = <String, dynamic>{};
+    if (mode == TravelMode.car) {
+      costingOptions['auto'] = {
+        if (options.avoidTolls) ...{'use_tolls': 0, 'exclude_tolls': true},
+        if (options.shorter) 'use_distance': 0.6,
+        if (options.avoidMotorways) 'use_highways': 0.3,
+        if (options.avoidFerries) 'use_ferries': 0,
+      };
+    }
+    return jsonEncode({
+      'locations': [
+        for (final (i, p) in points.indexed)
+          {
+            'lat': p.$1,
+            'lon': p.$2,
+            'type': 'break',
+            if (i == 0 && heading != null) 'heading': heading.round() % 360,
+          },
+      ],
+      'costing': _valhallaCosting(mode),
+      if (options.flatter && mode != TravelMode.car)
+        'costing_options': {
+          _valhallaCosting(mode): {'use_hills': 0},
+        }
+      else if (costingOptions.isNotEmpty) 'costing_options': costingOptions,
+      'directions_type': 'detailed',
+      'turn_lanes': true,
+      'alternates': alternatives && points.length == 2 ? 2 : 0,
+    });
   }
 
   static List<LuxRoute> parseValhalla(Map<String, dynamic> body) {

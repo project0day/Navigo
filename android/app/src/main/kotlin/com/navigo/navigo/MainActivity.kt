@@ -2,7 +2,6 @@ package com.navigo.navigo
 
 import android.Manifest
 import android.app.PictureInPictureParams
-import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -12,16 +11,20 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.Rational
 import android.view.WindowManager
 import androidx.core.app.ActivityCompat
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
-import org.maplibre.android.MapLibre
+import java.io.File
 
 private const val FILE_CODE = 4710
+private const val PHOTO_CODE = 4711
+private const val RADIO_CODE = 4705
 
 class MainActivity : FlutterActivity() {
 
@@ -44,6 +47,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        SteadyRate.apply(this)
         val old = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         if (savedInstanceState == null && !old) linkOf(intent)?.let { channels?.link(it) }
     }
@@ -69,55 +73,10 @@ class MainActivity : FlutterActivity() {
         else -> null
     }
 
-    // On resume Flutter puts a new virtual display on the map's surface. If
-    // the old one still holds it, the new one fails to connect and the map
-    // stays blank, so the surface is let go while the app is away.
     private val handler = Handler(Looper.getMainLooper())
-    private val releaseMap = Runnable {
-        if (!inPip() || stopped) {
-            flutterEngine?.platformViewsController
-                ?.onTrimMemory(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
-        }
-    }
-    private var stopped = false
 
     private fun inPip() =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
-
-    override fun onPause() {
-        super.onPause()
-        // The small window is reported a moment later than the pause.
-        handler.postDelayed(releaseMap, if (channels?.pip == true) 700 else 150)
-    }
-
-    override fun onStart() {
-        super.onStart()
-        stopped = false
-        channels?.calmMap()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        stopped = true
-        handler.removeCallbacks(releaseMap)
-        releaseMap.run()
-    }
-
-    override fun onResume() {
-        handler.removeCallbacks(releaseMap)
-        super.onResume()
-        // A map that failed to load out of sight waits minutes before it asks
-        // again; now it asks at once, and once more when the network is up.
-        for (wait in longArrayOf(900, 2_500, 8_000)) handler.postDelayed(askAgain, wait)
-    }
-
-    private val askAgain = Runnable {
-        if (stopped) return@Runnable
-        runCatching {
-            MapLibre.setConnected(true)
-            MapLibre.setConnected(null)
-        }
-    }
 
     private var fileResult: MethodChannel.Result? = null
     private var fileText: String? = null
@@ -140,9 +99,50 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var photoResult: MethodChannel.Result? = null
+    private var photoFile: File? = null
+
+    /** Lets the camera app take a picture of the parking place. */
+    fun carPhoto(result: MethodChannel.Result) {
+        photoResult?.success(null)
+        photoResult = null
+        val f = File(File(filesDir, "car").apply { mkdirs() }, "${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+        val i = Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivityForResult(i, PHOTO_CODE)
+            photoResult = result
+            photoFile = f
+        } catch (e: Exception) {
+            result.error("photo", e.toString(), null)
+        }
+    }
+
+    private var onRadio: ((Boolean) -> Unit)? = null
+
+    fun askRadio(then: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < 31) return then(true)
+        onRadio?.invoke(false)
+        onRadio = then
+        ActivityCompat.requestPermissions(
+            this, arrayOf(Manifest.permission.BLUETOOTH_CONNECT), RADIO_CODE
+        )
+    }
+
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == PHOTO_CODE) {
+            val f = photoFile
+            val ok = resultCode == RESULT_OK && f != null && f.length() > 0
+            // One picture is kept, that of the last place.
+            if (ok) f!!.parentFile?.listFiles()?.forEach { if (it != f) it.delete() } else f?.delete()
+            photoResult?.success(if (ok) f!!.path else null)
+            photoResult = null
+            photoFile = null
+            return
+        }
         if (requestCode != FILE_CODE) return
         val result = fileResult ?: return
         val text = fileText
@@ -275,5 +275,9 @@ class MainActivity : FlutterActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 4701) requestBackgroundLocation()
+        if (requestCode == RADIO_CODE) {
+            onRadio?.invoke(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            onRadio = null
+        }
     }
 }

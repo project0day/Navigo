@@ -1,4 +1,4 @@
-/// v6.8: the on-device speech engine (sherpa-onnx + a Piper voice).
+/// The on-device speech engine.
 ///
 /// Two hard facts shaped this file:
 ///  • `OfflineTts.generate()` is SYNCHRONOUS FFI — 0.2…2 s of CPU per
@@ -19,6 +19,7 @@ import 'package:sherpa_onnx/sherpa_onnx.dart' as sherpa;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/dlog.dart';
+import 'numbers.dart';
 import 'voice_packs.dart';
 
 /// Sent to the worker: `load` builds the engine, `say` renders one sentence,
@@ -45,8 +46,26 @@ void _ttsWorker(SendPort main) {
           tts?.free();
           tts = null;
           sherpa.initBindings();
+          final many = msg['many'];
           tts = sherpa.OfflineTts(
-            sherpa.OfflineTtsConfig(
+            many is String
+                ? sherpa.OfflineTtsConfig(
+                    model: sherpa.OfflineTtsModelConfig(
+                      supertonic: sherpa.OfflineTtsSupertonicModelConfig(
+                        durationPredictor: '$many/duration_predictor.onnx',
+                        textEncoder: '$many/text_encoder.onnx',
+                        vectorEstimator: '$many/vector_estimator.onnx',
+                        vocoder: '$many/vocoder.onnx',
+                        ttsJson: '$many/tts.json',
+                        unicodeIndexer: '$many/unicode_indexer.bin',
+                        voiceStyle: '$many/voice.bin',
+                      ),
+                      numThreads: 2,
+                      debug: false,
+                      provider: 'cpu',
+                    ),
+                  )
+                : sherpa.OfflineTtsConfig(
               model: sherpa.OfflineTtsModelConfig(
                 vits: sherpa.OfflineTtsVitsModelConfig(
                   model: '${msg['model']}',
@@ -71,11 +90,17 @@ void _ttsWorker(SendPort main) {
         case 'say':
           final engine = tts;
           if (engine == null) throw 'голос не загружен';
-          final audio = engine.generate(
-            text: '${msg['text']}',
-            sid: 0,
-            speed: (msg['speed'] as num?)?.toDouble() ?? 0.95,
-          );
+          final lang = msg['lang'];
+          final audio = lang is String
+              ? engine.generateWithConfig(
+                  text: '${msg['text']}',
+                  config: sherpa.OfflineTtsGenerationConfig(
+                    sid: msg['sid'] as int? ?? 0,
+                    numSteps: 6,
+                    extra: {'lang': lang},
+                  ),
+                )
+              : engine.generate(text: '${msg['text']}', sid: 0, speed: 0.95);
           if (audio.samples.isEmpty) {
             throw 'пустой звук: проверьте espeak-ng-data и модель';
           }
@@ -112,12 +137,27 @@ class PiperTts {
   ReceivePort? _rp;
   SendPort? _toWorker;
   final Map<int, Completer<Map<String, Object?>>> _replies = {};
-  final AudioPlayer _player = AudioPlayer();
+  late final AudioPlayer _player = AudioPlayer();
 
   int _req = 0;
   int _slot = 0;
   Directory? _out;
-  String? _wavPath;
+
+  /// Who speaks in a voice of many, and in which language.
+  int speaker = 5;
+  String lang = 'en';
+  bool _many = false;
+
+  /// Lines rendered already, the one used last at the end.
+  final Map<String, String> _ready = {};
+  static const _keep = 40;
+
+  /// Lines to render, by key; a line that has to be heard now goes first.
+  final Map<String, ({String text, Completer<String?> done})> _wanted = {};
+  final List<String> _order = [];
+  bool _rendering = false;
+
+  String _key(String text) => '$_loaded|${_many ? '$speaker|$lang' : ''}|$text';
 
   /// Id of the voice currently resident in the worker isolate.
   String? get loadedId => _loaded;
@@ -168,23 +208,29 @@ class PiperTts {
     if (d != null) return d;
     final sup = await getApplicationSupportDirectory();
     final dir = Directory('${sup.path}/navigo-tts/speech');
-    if (!await dir.exists()) await dir.create(recursive: true);
+    // Left from a run that was cut off.
+    if (await dir.exists()) await dir.delete(recursive: true);
+    await dir.create(recursive: true);
     return _out = dir;
   }
 
   /// Loads [pack] into the engine. True when the voice can speak.
   Future<bool> use(VoicePack pack) async {
     final store = VoicePackStore.I;
+    final many = pack.speakers > 1;
     final res = await _ask({
       'op': 'load',
       'key': pack.id,
-      'model': await store.modelPath(pack),
-      'tokens': await store.tokensPath(pack),
-      'dataDir': await store.espeakDataDir(),
+      if (many) 'many': await store.folderOf(pack) else ...{
+        'model': await store.modelPath(pack),
+        'tokens': await store.tokensPath(pack),
+        'dataDir': await store.espeakDataDir(),
+      },
     }, timeout: const Duration(minutes: 2));
     if (res['ok'] == true) {
       lastError = '';
       _loaded = pack.id;
+      _many = many;
       return true;
     }
     lastError = '${res['err']}';
@@ -209,23 +255,76 @@ class PiperTts {
     } catch (_) {}
   }
 
-  /// Renders [text], plays it and returns when it has been heard.
+  /// Renders [text] ahead of the moment it is needed.
+  void prepare(String text) {
+    if (_loaded != null && text.trim().isNotEmpty) unawaited(_render(text));
+  }
+
+  /// The file [text] is in, made now if there is none.
+  Future<String?> _render(String text, {bool first = false}) {
+    final key = _key(text);
+    final path = _ready.remove(key);
+    if (path != null) {
+      _ready[key] = path;
+      return Future.value(path);
+    }
+    final job = _wanted.putIfAbsent(
+        key, () => (text: text, done: Completer<String?>()));
+    _order.remove(key);
+    first ? _order.insert(0, key) : _order.add(key);
+    if (!_rendering) unawaited(_renderAll());
+    return job.done.future;
+  }
+
+  Future<void> _renderAll() async {
+    _rendering = true;
+    try {
+      final dir = await _outDir();
+      while (_order.isNotEmpty) {
+        final key = _order.removeAt(0);
+        final job = _wanted[key];
+        if (job == null) continue;
+        String? path;
+        // The voice was changed while the line was waiting.
+        if (_loaded != null && key == _key(job.text)) {
+          path = '${dir.path}/s${++_slot}.wav';
+          final res = await _ask({
+            'op': 'say',
+            'text': _many ? spell(job.text, lang) : job.text,
+            if (_many) ...{'sid': speaker, 'lang': lang},
+            'out': path,
+          }, timeout: const Duration(seconds: 90));
+          if (res['ok'] == true) {
+            lastError = '';
+            _ready[key] = path;
+            if (_ready.length > _keep) _drop(_ready.keys.first);
+          } else {
+            lastError = '${res['err']}';
+            DLog.w('voice', 'synthesis failed: $lastError');
+            path = null;
+          }
+        }
+        _wanted.remove(key);
+        job.done.complete(path);
+      }
+    } finally {
+      _rendering = false;
+    }
+  }
+
+  void _drop(String key) {
+    final path = _ready.remove(key);
+    if (path != null) File(path).delete().ignore();
+  }
+
+  /// Plays [text] and returns when it has been heard.
   Future<void> say(String text, {bool Function()? cancelled}) async {
     if (text.trim().isEmpty || _loaded == null) return;
-    final dir = await _outDir();
-    final path = '${dir.path}/s${++_slot}.wav';
-    final res = await _ask({
-      'op': 'say',
-      'text': text,
-      'out': path,
-    }, timeout: const Duration(seconds: 90));
-    if (res['ok'] != true) {
-      lastError = '${res['err']}';
-      DLog.w('voice', 'synthesis failed: $lastError');
-      return;
-    }
-    lastError = '';
-    final old = _wavPath;
+    final wait = Stopwatch()..start();
+    final had = _ready.containsKey(_key(text));
+    final path = await _render(text, first: true);
+    if (path == null) return;
+    DLog.w('voice', had ? 'was ready' : 'made in ${wait.elapsedMilliseconds}ms');
     final heard = Completer<void>();
     StreamSubscription<void>? end;
     void finish() {
@@ -235,24 +334,14 @@ class PiperTts {
     try {
       await _duckOthers();
       await _player.stop();
-      if (cancelled?.call() ?? false) {
-        await File(path).delete();
-        return;
-      }
+      if (cancelled?.call() ?? false) return;
       end = _player.onPlayerComplete
           .listen((_) => finish(), onError: (Object _) => finish());
       await _player.play(DeviceFileSource(path));
-      _wavPath = path;
     } catch (e) {
       lastError = '$e';
       DLog.w('voice', 'play failed: $e');
       finish();
-    }
-    if (old != null && old != path) {
-      final f = File(old);
-      try {
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
     }
     await Future.any(
         [heard.future, Future<void>.delayed(const Duration(seconds: 20))]);
@@ -272,12 +361,7 @@ class PiperTts {
       _loaded = null;
     }
     await stop();
-    final wav = _wavPath;
-    if (wav != null) {
-      final f = File(wav);
-      if (await f.exists()) await f.delete();
-      _wavPath = null;
-    }
+    _ready.keys.toList().forEach(_drop);
     _toWorker = null;
     _rp?.close();
     _rp = null;

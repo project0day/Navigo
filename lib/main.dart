@@ -1,4 +1,4 @@
-import 'dart:io';
+import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,9 +9,7 @@ import 'package:provider/provider.dart';
 import 'app_shell.dart';
 import 'core/app_state.dart';
 import 'core/dlog.dart';
-import 'map/carto/carto_style.dart';
-import 'map/direct_map.dart';
-import 'map/last_map.dart';
+import 'map/gl/gl.dart' show tidyTiles, tileFolder;
 
 Future<void> main() async {
   final binding = WidgetsFlutterBinding.ensureInitialized();
@@ -25,7 +23,11 @@ Future<void> main() async {
       systemNavigationBarDividerColor: Colors.transparent,
     ),
   );
-  await Future.wait([DirectMap.init(), LastMap.load(), _findCity()]);
+  // Not the cache folder: maps saved for the road must stay.
+  // Out of the backup too, which would be too large with them.
+  tileFolder =
+      '${(await getApplicationSupportDirectory()).parent.path}/no_backup/tiles';
+  Timer(const Duration(seconds: 40), () => unawaited(tidyTiles()));
   final state = AppState();
   // The first frame is the map itself, not a passing screen.
   if (!state.loaded) {
@@ -50,12 +52,4 @@ Future<void> main() async {
       child: const NavigoApp(),
     ),
   );
-}
-
-Future<void> _findCity() async {
-  try {
-    final dir = await getExternalStorageDirectory();
-    cityFile = dir != null && File('${dir.path}/city.mbtiles').existsSync();
-    if (cityFile) DLog.w('map', 'city file');
-  } catch (_) {}
 }

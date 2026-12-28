@@ -10,23 +10,75 @@ import 'package:http/http.dart' as http;
 import '../core/app_state.dart';
 import '../core/dlog.dart';
 import '../core/strings.dart';
-import '../offline/address_book.dart';
 import '../offline/place_index.dart';
 import 'address.dart';
+import 'brand_names.dart';
 import 'place_media.dart';
 import 'place_sources.dart';
 import 'search_text.dart';
+import 'french_places.dart';
+import 'world_places.dart';
+import 'nearby.dart';
+import 'place_facts.dart';
+import 'place_text.dart' show categoryKey;
 import 'wiki_places.dart';
+
+/// How the app names itself to the search server.
+const photonHeaders = {'User-Agent': 'Navigo/7.0 (Android; navigator app)'};
 
 class Geocoding {
   Geocoding({http.Client? client}) : _client = client ?? http.Client();
   final http.Client _client;
 
-  static const _ua = {'User-Agent': 'Navigo/3.0 (Android; navigator app)'};
+  static const _ua = {'User-Agent': 'nav/1.0'};
+
+  /// This server turns away apps that do not say who they are.
 
   late final WikiPlaces _wiki = WikiPlaces(_client);
 
   late final PlaceSources _open = PlaceSources(_client);
+
+  late final FrenchPlaces _french = FrenchPlaces(client: _client);
+
+  Future<List<Found>> _signs(String q, double lat, double lon) async => [
+        for (final (i, p) in (await _french.named(q, lat, lon, max: 12)).indexed)
+          Found(p, prior: 0.35, rank: i ~/ 2, also: Nearby.tagsOf(p)['brand'] ?? ''),
+      ];
+
+  static List<Found> _world(String q, LuxCam at) => [
+        for (final (i, p) in WorldPlaces.I.named(q, at.lat, at.lon).indexed)
+          Found(p, prior: 0.25, rank: i ~/ 2, also: Nearby.tagsOf(p)['brand'] ?? ''),
+      ];
+
+  /// Everything of that name around, for the map; empty when the text
+  /// means a street, a town or one single thing.
+  Future<List<LuxPlace>> alike(String typed, List<LuxPlace> found, {LuxCam? near}) async {
+    final q = brandOf(typed.trim()) ?? typed.trim();
+    final top = found.firstOrNull;
+    if (top == null) return const [];
+    final key = categoryKey(top.cls ?? '');
+    if (key == 'place' || _notShops.contains(top.cls)) return const [];
+    final words = tokens(q);
+    bool fits(LuxPlace p) =>
+        categoryKey(p.cls ?? '') == key &&
+        !_notShops.contains(p.cls) &&
+        (hits(words, p.name) == 1 ||
+            hits(words, p.name) > 0 && hits(words, '${p.name} ${p.subtitle}') == 1);
+    if (!fits(top)) return const [];
+    final more = near == null ? const <LuxPlace>[] : await _french.named(q, near.lat, near.lon);
+    return PlaceFacts.merge(
+      PlaceFacts.merge([
+        if (near != null)
+          for (final p in WorldPlaces.I.named(q, near.lat, near.lon, max: 30)) if (fits(p)) p,
+      ], [for (final p in found) if (fits(p) && (p.distanceKm ?? 0) < 150) p]),
+      [for (final p in more) if (fits(p)) p],
+    );
+  }
+
+  static const _notShops = {
+    'street', 'house', 'building', 'city', 'town', 'village', 'hamlet', 'suburb',
+    'state', 'region', 'county', 'country', 'office',
+  };
 
   Future<List<LuxPlace>> suggest(
     String query, {
@@ -45,7 +97,10 @@ class Geocoding {
     String? language,
     bool submitted = false,
   }) async* {
-    final q = query.trim();
+    final typed = query.trim();
+    // The signs of a chain are the same in every town, in Latin letters.
+    final brand = brandOf(typed);
+    final q = brand ?? typed;
     if (q.length < 2) {
       yield const [];
       return;
@@ -60,9 +115,9 @@ class Geocoding {
     final words = tokens(q);
     final wordy = q.length >= 3 && !RegExp(r'^\d').hasMatch(q);
 
-    Future<List<LuxPlace>> photon(String text, LuxCam? at) => _photonOff
+    Future<List<LuxPlace>> photon(String text, LuxCam? at, {double? within}) => _photonOff
         ? Future.value(<LuxPlace>[])
-        : _photon(text, near: at, language: language)
+        : _photon(text, near: at, language: language, within: within)
             .timeout(Duration(milliseconds: submitted ? 6000 : 2800))
             .catchError((Object e) {
           DLog.w('search', 'photon $e');
@@ -73,7 +128,6 @@ class Geocoding {
 
     // What is on the device needs no network and comes first.
     final own = await Future.wait([
-      if (!russian && q.length > 2) AddressBook.I.find(q, near: near),
       if (q.length > 2) PlaceIndex.find(q, near: near),
     ]);
     final kept = [for (final l in own) ...l];
@@ -81,14 +135,24 @@ class Geocoding {
       yield order(kept, words, anchor: near, near: near);
     }
     final townF = _where(q, wikiLang, france || !russian);
+    final signs = near == null ? lang : signLanguage(near.lat, near.lon);
     final basic = Future.wait([
-      photon(q, near),
-      if (foreign) _wiki.find(q, wikiLang) else Future.value(<LuxPlace>[]),
+      if (brand != null && near != null)
+        Future.wait([photon(q, near, within: 60), photon(q, near)])
+            .then((l) => [...l[0], ...l[1]])
+      else
+        photon(q, near),
+      if (foreign && brand == null)
+        _wiki.find(q, wikiLang, signs: signs)
+      else
+        Future.value(<LuxPlace>[]),
     ]).then((r) => blend(r[0], r[1], q, near: near));
     final open = Future.wait([
       if (france && !russian && q.length > 2) _open.addresses(q, near: near),
       if (france && !russian && wordy) _open.services(q),
       if (france && !russian && wordy) _open.companies(q),
+      if (near != null && !russian && wordy) _signs(q, near.lat, near.lon),
+      if (near != null && !russian && wordy) Future.value(_world(q, near)),
     ]);
 
     // Whichever answers first is shown at once, the rest joins it.
@@ -101,17 +165,30 @@ class Geocoding {
     final quick = await basic;
     if (first.isEmpty && kept.isEmpty && quick.isNotEmpty) yield quick;
 
+    // "Эйфелева башня" is asked for once more as "Tour Eiffel".
+    final sign = russian ? _wiki.signOf(q, wikiLang) : null;
+    Future<List<Found>> asSigned(String name) async => [
+          for (final l in await Future.wait([
+            photon(name, near).then(_ranked),
+            if (france) _open.addresses(name, near: near),
+          ]))
+            ...l,
+        ];
+    final signed = sign == null ? const <Found>[] : await asSigned(sign);
     final town = await townF;
+    final wanted = town == null ? '' : brandOf(town.what) ?? town.what;
+    final plain = !cyrillic.hasMatch(wanted);
     final inTown = town == null
         ? const <List<Found>>[]
         : await Future.wait([
-            photon(town.what, _cam(town.at)).then(_ranked),
-            if (russian || foreign)
-              _open.articles(town.what, wikiLang, around: town.at),
-            if (!russian && PlaceSources.inFrance(town.at.lat, town.at.lon)) ...[
-              _open.services(town.what),
-              _open.companies(town.what),
-              _open.addresses(town.what, near: _cam(town.at)),
+            photon(wanted, _cam(town.at)).then(_ranked),
+            if (!plain || foreign && !russian)
+              _open.articles(wanted, wikiLang, around: town.at),
+            if (plain && PlaceSources.inFrance(town.at.lat, town.at.lon)) ...[
+              _signs(wanted, town.at.lat, town.at.lon),
+              _open.services(wanted),
+              _open.companies(wanted),
+              _open.addresses(wanted, near: _cam(town.at)),
             ],
           ]);
     final text = russian && wordy && (town != null || quick.length < 3)
@@ -120,18 +197,22 @@ class Geocoding {
     var all = order(
       [
         ..._ranked(quick),
+        ...signed,
         ...kept,
         for (final l in await open) ...l,
         for (final l in inTown) ...l,
         ...text,
       ],
       words,
-      what: town == null ? null : tokens(town.what),
+      what: town == null ? null : tokens(wanted),
+      signed: sign == null ? null : tokens(sign),
       anchor: town == null ? near : _cam(town.at),
       near: near,
     );
-    if (all.isEmpty && russian) {
-      all = await photon(toLatin(q), near);
+    if (russian && town == null && !all.any((p) => (p.distanceKm ?? 0) < 60)) {
+      final guess = signGuess(q, signs);
+      all = order([..._ranked(all), ...await asSigned(guess)], words,
+          signed: tokens(guess), anchor: near, near: near);
     }
     if ((all.isEmpty || _photonOff) && submitted) {
       try {
@@ -143,7 +224,7 @@ class Geocoding {
         DLog.w('search', 'nominatim $e');
       }
     }
-    DLog.w('search', 'found quick=${quick.length} all=${all.length} '
+    DLog.w('search', 'found brand=${brand != null} sign=${sign != null} quick=${quick.length} all=${all.length} '
         'town=${town != null}');
     yield all;
   }
@@ -217,6 +298,7 @@ class Geocoding {
     List<Found> all,
     List<String> words, {
     List<String>? what,
+    List<String>? signed,
     LuxCam? anchor,
     LuxCam? near,
   }) {
@@ -227,18 +309,41 @@ class Geocoding {
       var named = hits(what ?? words, name);
       // A server matched across scripts, letters cannot tell how well.
       if (named == 0 && !latin && !cyrillic.hasMatch(name)) named = 0.6;
-      final whole = hits(words, '$name ${p.subtitle}');
+      var whole = hits(words, '$name ${p.subtitle}');
+      if (signed != null) {
+        named = math.max(named, hits(signed, name));
+        whole = math.max(whole, hits(signed, '$name ${p.subtitle}'));
+      }
       final km =
           anchor == null ? null : _km(anchor.lat, anchor.lon, p.lat, p.lon);
       var s = 1.3 * named + 0.7 * whole + f.prior - f.rank * 0.03;
       s += _nearBoost(km) * (what == null ? 0.8 : 1.1);
-      if (fold(p.name) == (what ?? words).join(' ')) s += 0.4;
+      if (fold(p.name) == (what ?? words).join(' ') ||
+          signed != null && fold(p.name) == signed.join(' ')) {
+        s += 0.4;
+      }
       // "Gare de Lyon" is not a station in Lyon.
       if (what != null && hits(words, p.name) == 1) s += 0.6;
       if (named == 0 && what != null) s -= 2;
       return s;
     }
 
+    // A shop or a street across the border is no use when one of that name
+    // is around the corner.
+    if (what == null && anchor != null) {
+      double off(Found f) =>
+          _km(anchor.lat, anchor.lon, f.place.lat, f.place.lon);
+      bool local(Found f) => !_travel.contains(f.place.category);
+      bool fits(Found f) =>
+          hits(words, '${f.place.name} ${f.also}') == 1 ||
+          signed != null && hits(signed, '${f.place.name} ${f.also}') == 1;
+      if (all.any((f) => local(f) && fits(f) && off(f) < 60)) {
+        all = [
+          for (final f in all)
+            if (!local(f) || off(f) < 150) f,
+        ];
+      }
+    }
     // Asked for in a town: the same name elsewhere is only in the way.
     double off(Found f) =>
         _km(anchor!.lat, anchor.lon, f.place.lat, f.place.lon);
@@ -258,6 +363,8 @@ class Geocoding {
         final km = _km(o.lat, o.lon, p.lat, p.lon);
         final other = fold(o.name);
         if (other == name) return km < (p.category == 'street' ? 3 : 0.4);
+        // The head office of a chain says nothing its shop does not.
+        if (p.category == 'office' && other.startsWith(name)) return km < 1;
         return km < 0.25 && (other.contains(name) || name.contains(other));
       });
       if (twin) continue;
@@ -323,6 +430,14 @@ class Geocoding {
     'city', 'town', 'village', 'capital', 'municipality', 'administrative',
   };
 
+  /// What one goes to see however far it is.
+  static const _travel = {
+    ..._towns, 'suburb', 'aerodrome', 'airport', 'train_station', 'station',
+    'museum', 'attraction', 'castle', 'cathedral', 'monument', 'stadium',
+    'zoo', 'theme_park', 'university', 'tower', 'peak', 'water', 'beach',
+    'island', 'state', 'country', 'county', 'region',
+  };
+
   static const _junk = {
     'platform', 'vending_machine', 'footway', 'bicycle_parking', 'bench',
     'waste_basket', 'entrance', 'stop_position', 'stop_area', 'cycleway',
@@ -355,8 +470,10 @@ class Geocoding {
     String q, {
     LuxCam? near,
     String? language,
+    double? within,
   }) async {
     final params = <String, String>{
+      if (near != null && within != null) 'bbox': _box(near, within),
       'q': q,
       'limit': '24',
       'lang': cyrillic.hasMatch(q) ? 'default' : _photonLang(language),
@@ -365,10 +482,10 @@ class Geocoding {
       if (near != null) 'zoom': '12',
     };
     final res = await _client
-        .get(Uri.https('photon.komoot.io', 'api', params), headers: _ua)
+        .get(Uri.https('photon.komoot.io', 'api', params), headers: photonHeaders)
         .timeout(const Duration(seconds: 8));
     if (res.statusCode != 200) throw Exception('photon HTTP ${res.statusCode}');
-    final feats = (jsonDecode(res.body) as Map<String, dynamic>)['features'];
+    final feats = (jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>)['features'];
     if (feats is! List) return [];
     final hits = <_Hit>[];
     final needle = fold(q);
@@ -446,6 +563,14 @@ class Geocoding {
       if (out.length >= 10) break;
     }
     return out;
+  }
+
+  /// West, south, east, north, [km] to each side.
+  static String _box(LuxCam c, double km) {
+    final dy = km / 111, dx = dy / math.cos(c.lat * math.pi / 180);
+    return [c.lon - dx, c.lat - dy, c.lon + dx, c.lat + dy]
+        .map((v) => v.toStringAsFixed(3))
+        .join(',');
   }
 
   static double _nearBoost(double? km) => switch (km) {
@@ -585,9 +710,10 @@ class Geocoding {
     );
   }
 
-  Future<Map<String, dynamic>> _json(Uri url, int ms) async {
+  Future<Map<String, dynamic>> _json(Uri url, int ms,
+      {Map<String, String> headers = _ua}) async {
     final res =
-        await _client.get(url, headers: _ua).timeout(Duration(milliseconds: ms));
+        await _client.get(url, headers: headers).timeout(Duration(milliseconds: ms));
     if (res.statusCode != 200) throw Exception('HTTP ${res.statusCode}');
     return jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
   }
@@ -648,6 +774,7 @@ class Geocoding {
     final j = await _json(
       Uri.https('photon.komoot.io', 'reverse', {'lat': '$lat', 'lon': '$lon'}),
       2000,
+      headers: photonHeaders,
     );
     final feats = j['features'];
     if (feats is! List || feats.isEmpty) return null;

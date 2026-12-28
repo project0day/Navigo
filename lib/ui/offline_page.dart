@@ -5,16 +5,15 @@ library;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:maplibre_gl/maplibre_gl.dart' as ml;
+import '../map/gl/gl.dart' as ml;
 import 'package:material_symbols_icons/symbols.dart';
 
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
-import '../map/style_pack.dart';
 import '../offline/place_index.dart';
 import '../offline/regions.dart';
 import '../offline/road_tiles.dart';
-import 'address_section.dart';
+import '../places/place_text.dart';
 import 'page_parts.dart';
 import 'widgets.dart';
 
@@ -27,7 +26,7 @@ extension on _Level {
   double get maxZoom => switch (this) {
         _Level.overview => 9,
         _Level.standard => 11,
-        _Level.detailed => 13,
+        _Level.detailed => 14,
       };
   String get label => switch (this) {
         _Level.overview => S.of('levelOverview'),
@@ -154,7 +153,6 @@ class _OfflinePageState extends State<OfflinePage> {
             southwest: ml.LatLng(r.south, r.west),
             northeast: ml.LatLng(r.north, r.east),
           ),
-          mapStyleUrl: kStyleLiberty,
           minZoom: 0,
           maxZoom: _level.maxZoom,
         ),
@@ -209,7 +207,7 @@ class _OfflinePageState extends State<OfflinePage> {
         ),
       );
       if (yes != true) return;
-      await _roads.download(tiles);
+      await _roads.download(key, tiles);
     } catch (_) {
       if (!mounted) return;
       setState(() => _asking = null);
@@ -225,7 +223,6 @@ class _OfflinePageState extends State<OfflinePage> {
   Future<void> _delete(ml.OfflineRegion reg) async {
     try {
       await ml.deleteOfflineRegion(reg.id);
-      await ml.clearAmbientCache();
     } catch (_) {}
     if (!mounted) return;
     _toast(S.of('regionDeleted'));
@@ -302,8 +299,6 @@ class _OfflinePageState extends State<OfflinePage> {
                             ],
                           ),
                           const SizedBox(height: 12),
-                          LuxNote(Symbols.tune_rounded, S.of('offlineHint')),
-                          const SizedBox(height: 8),
                           LuxNote(Symbols.info_rounded, S.of('offlineNote')),
                         ],
                       ),
@@ -349,26 +344,21 @@ class _OfflinePageState extends State<OfflinePage> {
                       ),
                     ],
                     const SizedBox(height: 22),
-                    const AddressSection(),
                     if (!_roads.isEmpty) ...[
-                      const SizedBox(height: 22),
-                      LuxSection(S.of('roadsTitle')),
-                      LuxCard(
-                        child: LuxItemRow(
-                          leading: const LuxIconTile(
-                              Symbols.route_rounded, kLuxGreen),
-                          title: S.of('roads'),
-                          subtitle: _bytes(_roads.bytes),
-                          action: LuxActionButton(
-                            icon: Symbols.delete_rounded,
-                            color: kLuxRed,
-                            tooltip: S.of('deleteRegion'),
-                            onTap: _deleteRoads,
-                          ),
+                      LuxItemRow(
+                        leading:
+                            const LuxIconTile(Symbols.route_rounded, kLuxGreen),
+                        title: pt('roadsPlain'),
+                        subtitle: _bytes(_roads.bytes),
+                        action: LuxActionButton(
+                          icon: Symbols.delete_rounded,
+                          color: kLuxRed,
+                          tooltip: S.of('deleteRegion'),
+                          onTap: _deleteRoads,
                         ),
                       ),
+                      const SizedBox(height: 22),
                     ],
-                    const SizedBox(height: 22),
                     LuxSection(S.of('offlineCatalog'),
                         trailing: '${countries.length}'),
                   ],
@@ -408,7 +398,7 @@ class _OfflinePageState extends State<OfflinePage> {
                             done: _roads.hasAll(_tilesOf(r)),
                             progress: _asking == _keyOf(c, r)
                                 ? 0
-                                : _roads.progress(_tilesOf(r)),
+                                : _roads.progress(_keyOf(c, r), _tilesOf(r)),
                           ),
                           onRoads: (r) => _downloadRoads(c, r),
                         ),

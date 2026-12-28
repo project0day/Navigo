@@ -11,8 +11,9 @@ import 'package:provider/provider.dart';
 import '../core/app_state.dart';
 import '../core/lux_theme.dart';
 import '../core/strings.dart';
-import '../map/direct_map.dart';
 import '../map/map_glass.dart';
+import 'motion.dart';
+export 'motion.dart';
 
 /// Palette of the moment for atoms without a provider dependency.
 LuxTheme luxThemeOf(BuildContext context) =>
@@ -79,7 +80,7 @@ class RoundFab extends StatelessWidget {
     final fg = active ? t.onPrimary : t.onBackground;
     return Tooltip(
       message: tooltip ?? '',
-      child: LiquidGlass(
+      child: Pressable(child: LiquidGlass(
         tint: active ? t.primary : null,
         child: Material(
           type: MaterialType.transparency,
@@ -103,7 +104,7 @@ class RoundFab extends StatelessWidget {
             ),
           ),
         ),
-      ),
+      )),
     );
   }
 }
@@ -169,17 +170,10 @@ class LiquidGlass extends StatelessWidget {
         borderRadius: br,
         child: !clear
             ? pane
-            : DirectMap.on
-                ? GlassPane(
-                    bare: t.isDark
-                        ? const Color(0xB01B2230)
-                        : const Color(0xB0FFFFFF),
-                    child: pane,
-                  )
-                : BackdropFilter.grouped(
-                    filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                    child: pane,
-                  ),
+            : BackdropFilter.grouped(
+                filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: pane,
+              ),
       ),
     );
   }
@@ -281,7 +275,10 @@ class PrimaryButton extends StatelessWidget {
                     Icon(icon, size: 20),
                     const SizedBox(width: 8),
                   ],
-                  Text(label),
+                  Flexible(
+                    child: Text(label,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
                 ],
               ),
       ),

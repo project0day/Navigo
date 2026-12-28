@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:navigo/core/app_state.dart';
+import 'package:navigo/offline/pack.dart';
 import 'package:navigo/places/opening_hours.dart';
 import 'package:navigo/places/place_hours.dart';
 import 'package:navigo/ui/go_buttons.dart';
@@ -94,6 +95,7 @@ void main() {
   });
 
     testWidgets('nothing moves, even when a neighbour answers first', (t) async {
+      RegionPacks.I.use();
       SharedPreferences.setMockInitialValues({'lux.lang': 'ru'});
       final st = AppState();
       await t.pump();

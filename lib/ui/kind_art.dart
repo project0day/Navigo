@@ -33,6 +33,9 @@ const _own = {
 String artOf(String cls) {
   final c = cls.toLowerCase();
   for (final (part, art) in const [
+    ('scooters', 'scooter'),
+    ('bikes', 'bicycle'),
+    ('carshare', 'car'),
     ('toilet', 'toilets'),
     ('mosque', 'mosque'),
     ('synagogue', 'synagogue'),

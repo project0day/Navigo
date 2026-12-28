@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import '../core/geo_math.dart';
 import 'overpass.dart';
+import 'pack_roads.dart';
 import 'route_track.dart';
 
 class RoadSign {
@@ -23,6 +24,10 @@ class RoadSigns {
   static Future<List<RoadSign>?> load(
       Overpass api, RouteTrack track, double from) async {
     final to = math.min(track.length, from + reach);
+    if (await PackRoads.signs(track, from, to) case final own?) {
+      _remember(own);
+      return read(own, track, from, to);
+    }
     final line = [
       for (var s = from; s < to; s += 35) track.pointAt(s),
       track.pointAt(to),
@@ -42,11 +47,15 @@ class RoadSigns {
       return null;
     }
     final got = body['elements'] as List;
+    _remember(got);
+    return read(got, track, from, to);
+  }
+
+  static void _remember(List<dynamic> got) {
     if (_seen.length > 6000) _seen.clear();
     for (final e in got) {
       if (e is Map) _seen['${e['type']}${e['id']}'] = e;
     }
-    return read(got, track, from, to);
   }
 
   /// Everything loaded so far, for a new route over the same streets.

@@ -16,8 +16,7 @@ class PhotoCache {
 
   static const ua = {
     'User-Agent':
-        'Navigo/6.1 (https://github.com/navigo-navigator/navigo; '
-        'navigo-navigator@users.noreply.github.com)',
+        'nav/1.0',
   };
 
   /// url → bytes of the CURRENT session (instant re-shows).

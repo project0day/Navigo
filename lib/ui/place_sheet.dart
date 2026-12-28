@@ -23,6 +23,7 @@ import '../places/photo_cache.dart';
 import '../places/pin_names.dart';
 import '../places/place_text.dart';
 import '../places/street_photos.dart';
+import '../places/place_facts.dart';
 import '../places/place_hours.dart';
 import '../places/fuel.dart';
 import '../places/opinions.dart';
@@ -30,6 +31,7 @@ import '../places/place_media.dart';
 import '../places/site_picture.dart';
 import '../places/station_facts.dart';
 import '../places/wiki.dart';
+import '../places/world_places.dart';
 import '../route/nav_notifications.dart';
 import 'kind_art.dart';
 import 'fuel_parts.dart';
@@ -426,9 +428,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
         lat: widget.place.lat,
         lon: widget.place.lon,
         name: tappedName,
-        category: widget.place.kind == 'poi'
-            ? widget.place.subtitle
-            : widget.place.category,
+        category: widget.place.cls,
         locale: st.locale.languageCode,
         onPhotos: (urls, r) {
           if (mounted) _queuePhotos(urls, rank: r);
@@ -437,7 +437,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
           if (mounted && _wiki == null) setState(() => _wiki = w);
         },
       );
-      final cls = widget.place.subtitle.toLowerCase();
+      final cls = (widget.place.cls ?? widget.place.subtitle).toLowerCase();
       final cityTap = widget.place.kind != 'poi' &&
           const ['city', 'town', 'village', 'suburb', 'quarter', 'country',
                   'state', 'region']
@@ -555,14 +555,29 @@ class _PlaceSheetState extends State<PlaceSheet> {
           }.contains(_kindKey));
 
   Future<void> _askSite(PlaceDetails d) async {
+    final p = widget.place;
+    var site = d.website, phone = d.phone;
+    if ((site == null || phone == null) &&
+        PlaceFacts.searchable(p) &&
+        !_isGenericName(p.name)) {
+      final own = await WorldPlaces.I
+          .at(p.name, p.lat, p.lon)
+          .timeout(const Duration(seconds: 7), onTimeout: () => null);
+      if (!mounted) return;
+      if (own != null) {
+        site ??= own.site.isEmpty ? null : own.site;
+        phone ??= own.phone.isEmpty ? null : own.phone;
+        setState(() => _contact = (site: site, phone: phone));
+      }
+    }
     if (!_reviewed) return;
-    var site = d.website;
-    if (site == null || d.phone == null) {
-      final p = widget.place;
+    if (site == null || phone == null) {
       final c = await LivePlaces.contact(p.name, p.lat, p.lon);
       if (!mounted) return;
-      if (c != null) setState(() => _contact = c);
       site ??= c?.site;
+      if (c != null) {
+        setState(() => _contact = (site: site, phone: phone ?? c.phone));
+      }
     }
     if (site == null) return;
     final got = await SitePicture().of(site);
@@ -570,8 +585,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
   }
 
   String get _kindKey {
-    final p = widget.place;
-    final c = p.kind == 'poi' ? p.subtitle : p.category;
+    final c = widget.place.cls;
     return c == null || c.isEmpty ? '' : categoryKey(c);
   }
 
@@ -711,7 +725,10 @@ class _PlaceSheetState extends State<PlaceSheet> {
     }
   }
 
-  String _categoryLabel(String cls) => pt(categoryKey(cls));
+  String _categoryLabel(String cls) {
+    final own = pt('is_$cls');
+    return own == 'is_$cls' ? pt(categoryKey(cls)) : own;
+  }
 
   String? get _searchCat {
     final c = widget.place.category;
@@ -804,7 +821,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
     final IconData headIcon = isBuilding
         ? buildingTypeIcon(_bld?.type)
         : (place.kind == 'poi'
-            ? placeCategoryIcon(place.subtitle)
+            ? placeCategoryIcon(place.cls!)
             : (_searchCat != null
                 ? placeCategoryIcon(_searchCat!)
                 : Symbols.location_on_rounded));
@@ -812,7 +829,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
     final artKind = isBuilding
         ? null
         : place.kind == 'poi'
-            ? place.subtitle
+            ? place.cls
             : _searchCat;
 
     final hours = _hours;
@@ -827,7 +844,7 @@ class _PlaceSheetState extends State<PlaceSheet> {
     final dist = _distanceText(state);
 
     final category = place.kind == 'poi'
-        ? _categoryLabel(place.subtitle)
+        ? _categoryLabel(place.cls!)
         : (isBuilding
             ? S.of('buildingPickSub')
             : (_searchCat != null && categoryKey(_searchCat!) != 'place'
@@ -957,6 +974,13 @@ class _PlaceSheetState extends State<PlaceSheet> {
         label: pt('share'),
         onTap: _share,
       ),
+      if (!isBuilding && !isCar && PlaceFacts.searchable(widget.place))
+        PillAction(
+          icon: Symbols.travel_explore_rounded,
+          label: pt('webFind'),
+          onTap: () => _launch(
+              PlaceFacts.webSearch(widget.place, address: address).toString()),
+        ),
       // These come with the details, so they join at the end.
       if (phone != null && phone.isNotEmpty)
         PillAction(

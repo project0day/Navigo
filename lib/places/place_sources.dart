@@ -26,7 +26,7 @@ class PlaceSources {
   PlaceSources(this._client);
   final http.Client _client;
 
-  static const _ua = {'User-Agent': 'Navigo/6.9 (Android; navigator app)'};
+  static const _ua = {'User-Agent': 'nav/1.0'};
   static const _wait = Duration(milliseconds: 2600);
 
   static bool inFrance(double lat, double lon) =>

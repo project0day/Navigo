@@ -4,7 +4,7 @@ library;
 
 import 'dart:async';
 
-import 'package:maplibre_gl/maplibre_gl.dart';
+import '../gl/gl.dart';
 
 import '../map_gate.dart';
 import 'carto_style.dart';
@@ -56,12 +56,10 @@ class PlaceTranslit {
     final sw = Stopwatch()..start();
     try {
       if (!await MapGate.I.ready()) return;
-      final raw = await c.querySourceFeatures('openmaptiles', 'place', [
-        'all',
-        ['in', ['get', 'class'], ['literal', kTranslitClasses]],
-        ['!', ['has', 'name:ru']],
-        ['has', 'name'],
-      ]);
+      final raw = await c.querySourceFeatures('openmaptiles', 'place', (p) =>
+          kTranslitClasses.contains(p['class']) &&
+          p['name:ru'] == null &&
+          p['name'] != null);
       final seen = <String>{};
       final features = <Map<String, dynamic>>[];
       var sig = raw.length;

@@ -125,24 +125,75 @@ const Map<String, List<String>> _kinds = {
     'food', 'manger', 'restaurante'],
   'pharmacy': ['аптека', 'аптеки', 'pharmacy', 'pharmacie', 'pharmacies',
     'pharma', 'farmacia', 'apotheke', 'drugstore', 'chemist'],
+  'bikes': [
+    'велопрокат', 'прокат велосипедов', 'прокат', 'велосипеды', 'велосипед', 'велик', 'велики',
+    'velo', 'velos', 'velib', 'velos en libre service', 'bike', 'bikes', 'bike share', 'bicycle', 'fahrrad', 'bici',
+  ],
+  'scooters': [
+    'самокат', 'самокаты', 'прокат самокатов', 'электросамокат', 'trottinette', 'trottinettes',
+    'scooter', 'scooters', 'e scooter', 'patinete',
+  ],
+  'carshare': ['каршеринг', 'прокат авто', 'прокат машин', 'autopartage', 'carsharing', 'car sharing', 'car share'],
   'charging': ['зарядка', 'электрозаправка', 'ev charging', 'borne',
     'recharge', 'ladestation', 'punto de recarga'],
   'bank': ['банк', 'банкомат', 'bank', 'atm', 'banque', 'distributeur',
     'banco', 'cajero', 'geldautomat'],
   'hotel': ['отель', 'гостиница', 'хостел', 'hotel', 'hostel'],
-  'hospital': ['больница', 'клиника', 'hospital', 'clinic', 'hopital',
-    'clinique', 'urgences', 'krankenhaus'],
+  'hospital': ['больница', 'клиника', 'госпиталь', 'скорая помощь', 'hospital',
+    'clinic', 'hopital', 'clinique', 'urgences', 'krankenhaus'],
+  'bakery': ['пекарня', 'булочная', 'хлеб', 'bakery', 'boulangerie',
+    'panaderia', 'backerei'],
+  'bar': ['бар', 'паб', 'пиво', 'bar', 'pub', 'kneipe'],
+  'cinema': ['кинотеатр', 'кино', 'cinema', 'cine', 'kino'],
+  'post': ['почта', 'отделение почты', 'post office', 'bureau de poste',
+    'correos', 'postamt'],
+  'police': ['полиция', 'police', 'gendarmerie', 'policia', 'polizei'],
+  'school': ['школа', 'school', 'ecole', 'escuela', 'schule'],
+  'library': ['библиотека', 'library', 'bibliotheque', 'mediatheque',
+    'biblioteca', 'bibliothek'],
+  'beauty': ['парикмахерская', 'салон красоты', 'барбершоп', 'маникюр',
+    'hairdresser', 'coiffeur', 'peluqueria', 'friseur'],
+  'car_repair': ['автосервис', 'шиномонтаж', 'ремонт машины', 'автомастерская',
+    'сто', 'car repair', 'garage auto', 'taller', 'werkstatt'],
+  'car_wash': ['автомойка', 'мойка', 'car wash', 'lavage auto', 'lavado',
+    'waschanlage'],
+  'dentist': ['стоматолог', 'стоматология', 'зубной', 'дантист', 'dentist',
+    'dentiste', 'dentista', 'zahnarzt'],
+  'doctors': ['врач', 'доктор', 'поликлиника', 'терапевт', 'doctor',
+    'medecin', 'medico', 'arzt'],
+  'veterinary': ['ветклиника', 'ветеринар', 'veterinary', 'veterinaire',
+    'veterinario', 'tierarzt'],
+  'mall': ['торговый центр', 'тц', 'трц', 'молл', 'mall', 'shopping centre',
+    'centre commercial', 'centro comercial', 'einkaufszentrum'],
+  'sport': ['спортзал', 'фитнес', 'тренажерный зал', 'качалка', 'gym',
+    'fitness', 'salle de sport', 'gimnasio', 'fitnessstudio'],
+  'pool': ['бассейн', 'swimming pool', 'piscine', 'piscina', 'schwimmbad'],
+  'museum': ['музей', 'музеи', 'museum', 'musee', 'museo'],
+  'theatre': ['театр', 'theatre', 'theater', 'teatro'],
+  'park': ['парк', 'сквер', 'park', 'parc', 'jardin public', 'parque'],
+  'toilets': ['туалет', 'уборная', 'wc', 'toilet', 'toilets', 'toilettes',
+    'aseos', 'toilette'],
+  'laundry': ['прачечная', 'стирка', 'laundry', 'laverie', 'lavanderia',
+    'waschsalon'],
+  'clothes': ['одежда', 'магазин одежды', 'clothes', 'vetements', 'ropa',
+    'kleidung'],
+  'station': ['вокзал', 'жд вокзал', 'train station', 'gare', 'estacion',
+    'bahnhof'],
 };
 
 /// A kind of place named at the start or the end of [q], and the rest of the
 /// text, which is then a town.
 ({String kind, String where, bool exact})? kindIn(String q) {
   final s = fold(q);
-  if (s.length < 3) return null;
+  if (s.length < 2) return null;
   String place(String w) => w
       .split(' ')
       .where((e) => !_empty.contains(e) && !_near.contains(e))
       .join(' ');
+  // A whole word first: "парк" is not the beginning of a parking.
+  for (final e in _kinds.entries) {
+    if (e.value.contains(s)) return (kind: e.key, where: '', exact: true);
+  }
   final short = s.length >= (cyrillic.hasMatch(s) ? 3 : 4);
   for (final e in _kinds.entries) {
     for (final word in e.value) {

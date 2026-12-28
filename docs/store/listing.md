@@ -16,7 +16,7 @@ DRIVE
 • Voice guidance with lanes, speed limits and signs
 • Live jams, closures and accidents, and a faster way when there is one
 • Fast, toll-free or short route side by side
-• Fuel prices in France, free plugs at charging stations
+• Fuel prices where they are published, free plugs at charging stations
 • Stops on the way without losing your route
 
 WALK, RIDE, TAKE THE TRAIN
@@ -48,7 +48,7 @@ EN VOITURE
 • Guidage vocal avec voies, limitations et panneaux
 • Bouchons, routes fermées et accidents en direct, et un chemin plus rapide s'il existe
 • Trajet rapide, sans péage ou court, côte à côte
-• Prix des carburants en France, prises libres aux bornes de recharge
+• Prix des carburants là où ils sont publiés, prises libres aux bornes de recharge
 • Des arrêts en route sans perdre son trajet
 
 À PIED, À VÉLO, EN TRANSPORTS
@@ -80,7 +80,7 @@ MIT DEM AUTO
 • Sprachführung mit Spuren, Tempolimits und Schildern
 • Staus, Sperrungen und Unfälle live, und ein schnellerer Weg, wenn es ihn gibt
 • Schnelle, mautfreie oder kurze Route im Vergleich
-• Spritpreise in Frankreich, freie Stecker an Ladestationen
+• Spritpreise, wo sie veröffentlicht werden, freie Stecker an Ladestationen
 • Zwischenstopps, ohne die Route zu verlieren
 
 ZU FUSS, MIT RAD UND BAHN
@@ -112,7 +112,7 @@ EN COCHE
 • Guía por voz con carriles, límites y señales
 • Atascos, cortes y accidentes en directo, y un camino más rápido si lo hay
 • Ruta rápida, sin peajes o corta, lado a lado
-• Precio del combustible en Francia, enchufes libres en las estaciones de carga
+• Precio del combustible donde se publica, enchufes libres en las estaciones de carga
 • Paradas en el camino sin perder la ruta
 
 A PIE, EN BICI, EN TRANSPORTE
@@ -144,7 +144,7 @@ Navigo — навигатор со спокойной и понятной кар
 • Голосовые подсказки, полосы, ограничения скорости и указатели
 • Пробки, перекрытия и аварии в реальном времени и более быстрый путь, если он есть
 • Быстрый, бесплатный и короткий маршрут рядом
-• Цены на топливо во Франции, свободные разъёмы на зарядках
+• Цены на топливо там, где они открыты, свободные разъёмы на зарядках
 • Остановки по пути без потери маршрута
 
 ПЕШКОМ, НА ВЕЛОСИПЕДЕ, НА ТРАНСПОРТЕ

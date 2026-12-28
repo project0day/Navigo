@@ -55,6 +55,7 @@ List<String> parkingFacts(Map<String, String> tags) => [
 
 List<String> stationFacts(String key, Map<String, String> tags) =>
     switch (key) {
+      _ when tags['facts'] != null => tags['facts']!.split(' · '),
       'charging' => chargerFacts(tags),
       'parking' => parkingFacts(tags),
       _ => const [],

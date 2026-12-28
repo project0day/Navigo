@@ -1,0 +1,665 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import '../style/format.dart';
+import '../text/glyphs/arabic_forms.dart';
+import '../text/glyphs/font_fields.dart';
+import '../text/glyphs/glyph_layout.dart';
+import '../text/glyphs/glyph_pages.dart';
+import '../text/glyphs/glyph_pbf.dart';
+import '../text/glyphs/glyph_ranges.dart';
+import '../text/glyphs/maplibre_shaping.dart';
+import '../platform.dart';
+import '../stats.dart';
+import 'label_glyphs.dart';
+import 'label_style.dart';
+
+/// A label's text drawn once, to be placed every frame.
+sealed class LabelSprite {
+  LabelSprite(
+    this.width,
+    this.height,
+    this.textWidth,
+    this.textHeight,
+    this.fontSize,
+  );
+
+  /// The size of what is drawn in its own units: the image's pixels, or the
+  /// logical pixels of the recording.
+  double get pixelW;
+  double get pixelH;
+
+  void dispose() => dropped = true;
+
+  /// The size the text was drawn at. The image is scaled while the label's
+  /// size stays close to it.
+  final double fontSize;
+  final double width;
+  final double height;
+  final double textWidth;
+  final double textHeight;
+  int usedPass = 0;
+
+  /// Evicted from the cache; its image is gone.
+  bool dropped = false;
+}
+
+/// Text turned into an image, which can be cut into strips along a road.
+final class ImageSprite extends LabelSprite {
+  ImageSprite(
+    this.image,
+    super.width,
+    super.height,
+    super.textWidth,
+    super.textHeight,
+    super.fontSize,
+  );
+
+  final ui.Image image;
+
+  @override
+  double get pixelW => image.width.toDouble();
+
+  @override
+  double get pixelH => image.height.toDouble();
+
+  @override
+  void dispose() {
+    super.dispose();
+    image.dispose();
+  }
+}
+
+/// Text kept as a recording, played back sharp at any size.
+final class PictureSprite extends LabelSprite {
+  PictureSprite(
+    this.picture,
+    this.paragraphs,
+    super.width,
+    super.height,
+    super.textWidth,
+    super.textHeight,
+    super.fontSize,
+  );
+
+  final ui.Picture picture;
+
+  /// The text [picture] plays, kept for as long as it is.
+  final List<ui.Paragraph> paragraphs;
+
+  @override
+  double get pixelW => width;
+
+  @override
+  double get pixelH => height;
+
+  @override
+  void dispose() {
+    super.dispose();
+    picture.dispose();
+    for (final paragraph in paragraphs) {
+      paragraph.dispose();
+    }
+  }
+}
+
+/// Text from a style's glyph ranges, drawn where MapLibre draws it.
+final class RangeSprite extends GlyphSprite {
+  RangeSprite(
+    super.shaped,
+    super.look,
+    super.width,
+    super.height,
+    super.textWidth,
+    super.textHeight,
+    super.fontSize,
+  );
+
+  @override
+  int face(int font) => font;
+
+  @override
+  FieldsState fieldsIn(FieldGlyphs? fields) => FieldsState.ready;
+}
+
+/// Text shaped by vmap itself and drawn glyph by glyph from shared pages,
+/// at any size, turned, or along a bent road.
+final class GlyphSprite extends LabelSprite {
+  GlyphSprite(
+    this.shaped,
+    this.look,
+    super.width,
+    super.height,
+    super.textWidth,
+    super.textHeight,
+    super.fontSize,
+  ) : _fieldLook = FontLook(look.weight, look.italic);
+
+  final ShapedText shaped;
+  final TextLook look;
+
+  final FontLook _fieldLook;
+  FieldsState _fields = FieldsState.coming;
+
+  /// The face the glyphs of [font], a glyph's first number, have among
+  /// distance fields.
+  int face(int font) => _fieldLook.face(font);
+
+  /// Whether its glyphs can be drawn from [fields], which is asked for
+  /// those it lacks.
+  FieldsState fieldsIn(FieldGlyphs? fields) {
+    if (fields == null) return FieldsState.never;
+    if (_fields == FieldsState.coming) {
+      _fields = fields.state(shaped.glyphs, _fieldLook);
+    }
+    return _fields;
+  }
+
+  /// The cells this label's glyphs were last drawn from, kept while its
+  /// page look and the pages stay the same, so a frame does no lookups.
+  int cellsKey = -1;
+  int cellsGeneration = -1;
+  List<GlyphCell?> cells = const [];
+  Float64List cellEms = Float64List(0);
+
+  @override
+  double get pixelW => width;
+
+  @override
+  double get pixelH => height;
+}
+
+/// How one label's text is drawn.
+class TextLook {
+  const TextLook({
+    required this.text,
+    required this.fontSize,
+    required this.color,
+    required this.halo,
+    required this.haloWidth,
+    required this.haloBlur,
+    required this.weight,
+    required this.italic,
+    required this.letterSpacing,
+    required this.lineHeight,
+    required this.align,
+    required this.rightToLeft,
+    required this.road,
+    required this.layoutWidth,
+    required this.fontFamily,
+    required this.fontFamilyFallback,
+    this.fontStack = const [],
+    this.format,
+    this.vertical = false,
+    this.lineShift,
+  });
+
+  /// For a name along a line, as MapLibre shapes one: its anchor's
+  /// alignment across and down, each -0.5, 0 or 0.5 of the text's box,
+  /// then its `text-offset` in ems. Moved so, the name runs along its line
+  /// and stands off it.
+  final (double, double, double, double)? lineShift;
+
+  /// Written down the page, as MapLibre writes a vertical point label.
+  final bool vertical;
+
+  /// The style's `text-font` for this label.
+  final List<String> fontStack;
+
+  /// A formatted label's sections, as [labelText] gives them; its [text]
+  /// then has their marks in it.
+  final List<Object?>? format;
+
+  final String text;
+  final double fontSize;
+  final int color;
+
+  /// The colour of the ring around the text, or null for none.
+  final int? halo;
+  final double haloWidth;
+  final double haloBlur;
+  final int weight;
+  final bool italic;
+
+  /// In ems.
+  final double letterSpacing;
+  final double lineHeight;
+  final ui.TextAlign align;
+  final bool rightToLeft;
+
+  /// A road's name: one line, and always an image so it can bend.
+  final bool road;
+
+  /// The width lines wrap at, in logical pixels.
+  final double layoutWidth;
+  final String? fontFamily;
+  final List<String>? fontFamilyFallback;
+}
+
+/// The drawn labels, one for each text and look, shared by every label
+/// that shows it.
+class LabelSprites {
+  LabelSprites(this.work, this._style, this._glyphs);
+
+  final VmapLabelWork work;
+  final LabelStyle _style;
+  final Map<String, LabelSprite> _byKey = {};
+
+  final LabelGlyphs _glyphs;
+
+  final Stopwatch _clock = Stopwatch()..start();
+
+  /// Kept when more are drawn than this, only those used in the last pass.
+  static const int _max = 1400;
+
+  /// Clear space drawn around the text for its halo.
+  static const double haloPad = 4;
+
+  /// The halo is the text redrawn in the background colour around itself.
+  /// A blurred shadow looks the same and stalls the raster thread for tens of
+  /// milliseconds per label image.
+  static const List<ui.Offset> _haloOffsets = [
+    ui.Offset(1.5, 0),
+    ui.Offset(-1.5, 0),
+    ui.Offset(0, 1.5),
+    ui.Offset(0, -1.5),
+    ui.Offset(1.1, 1.1),
+    ui.Offset(-1.1, 1.1),
+    ui.Offset(1.1, -1.1),
+    ui.Offset(-1.1, -1.1),
+  ];
+
+  LabelSprite? operator [](String key) => _byKey[key];
+
+  int get length => _byKey.length;
+
+  void clear() {
+    for (final sprite in _byKey.values) {
+      sprite.dispose();
+    }
+    _byKey.clear();
+  }
+
+  /// Drops every sprite not used in [pass].
+  void drop(int pass) {
+    _byKey.removeWhere((_, sprite) {
+      if (sprite.usedPass == pass) return false;
+      sprite.dispose();
+      return true;
+    });
+  }
+
+  /// Drops sprites not used in [pass] once there are too many.
+  void trim(int pass) {
+    if (_byKey.length <= _max) return;
+    final unused = [
+      for (final e in _byKey.entries)
+        if (e.value.usedPass != pass) e.key,
+    ];
+    for (final key in unused) {
+      if (_byKey.length <= _max * 3 ~/ 4) break;
+      work.evicted++;
+      _byKey.remove(key)!.dispose();
+    }
+  }
+
+  static ShapedText _shifted(
+    ShapedText shaped,
+    (double, double, double, double)? shift,
+  ) {
+    if (shift == null) return shaped;
+    final (alignX, alignY, offsetX, offsetY) = shift;
+    final dx = alignX * shaped.width + offsetX;
+    final dy = alignY * shaped.height + offsetY;
+    if (dx == 0 && dy == 0) return shaped;
+    final glyphs = Float32List.fromList(shaped.glyphs);
+    for (var i = 0; i < glyphs.length; i += 5) {
+      glyphs[i + 2] += dx;
+      glyphs[i + 3] += dy;
+    }
+    return ShapedText(
+      glyphs,
+      shaped.width,
+      shaped.height,
+      shaped.lines,
+      shaped.scales,
+      shaped.colors,
+      shaped.turns,
+    );
+  }
+
+  /// Asks for the glyph ranges [draw] waits on to draw a label of [text]
+  /// in [fontStack], with [format]'s sections, so they are on their way
+  /// before it is drawn, as MapLibre asks for a tile's glyphs when it
+  /// lays the tile out. False when labels are not drawn from ranges yet.
+  /// Text that names no font is drawn from vmap's own and waits on none.
+  bool ask(
+    String text,
+    List<String> fontStack, {
+    List<Object?>? format,
+    ShapedText? shaped,
+  }) {
+    final store = _glyphs.ranges;
+    if (_glyphs.fonts == null || store == null) return false;
+    if (shaped != null || fontStack.isEmpty) return true;
+    final plain = plainText(text);
+    final face = store.face(fontStack);
+    if (needsFontShaping(plain)) {
+      store.ready(face, _formsText(joinedForms(plain.runes.toList())));
+      return true;
+    }
+    final ranged = _rangeText(text);
+    final sections = _sections(store, face, format);
+    if (sections == null) {
+      store.ready(face, ranged);
+      return true;
+    }
+    final drawn = plainText(ranged);
+    for (final section in {for (final s in sections) s.face}) {
+      store.ready(section, drawn);
+    }
+    return true;
+  }
+
+  /// A formatted label's sections, each in its own face, or null for a
+  /// label of one face.
+  static List<RangeSection>? _sections(
+    GlyphRanges store,
+    int face,
+    List<Object?>? format,
+  ) => format == null
+      ? null
+      : [
+          for (final f in format)
+            if (f case [
+              final num scale,
+              final fonts,
+              final color,
+              final align,
+              _,
+            ])
+              (
+                face: fonts is List && fonts.isNotEmpty
+                    ? store.face(fonts.cast<String>())
+                    : face,
+                scale: scale.toDouble(),
+                color: color as int?,
+                align: switch (align) {
+                  'top' => 0.0,
+                  'center' => 0.5,
+                  _ => 1.0,
+                },
+              ),
+        ];
+
+  /// The text a label is laid out from glyph ranges as: its letters
+  /// joined, and written down the page when [vertical]. A formatted label's
+  /// marks join with nothing, so each section is joined on its own, as
+  /// MapLibre shapes each section.
+  static String _rangeText(String text, {bool vertical = false}) {
+    final joined = hasJoiningLetters(text)
+        ? String.fromCharCodes(joinArabic(text.runes.toList()))
+        : text;
+    return vertical ? verticalPunctuation(joined) : joined;
+  }
+
+  static String _formsText(List<int> forms) => String.fromCharCodes([
+    for (final c in forms)
+      if (c >= 0) c,
+  ]);
+
+  /// Draws [look] once and keeps it under [key]. The halo is the text
+  /// redrawn in the halo colour around itself, so the text is laid out a
+  /// single time. Null while the glyph ranges it needs are on their way.
+  LabelSprite? draw(
+    String key,
+    TextLook look, {
+    required double dpr,
+    required int pass,
+    ShapedText? shaped,
+  }) {
+    final fonts = _glyphs.fonts;
+    final store = look.fontStack.isEmpty ? null : _glyphs.ranges;
+    final format = look.format;
+    final plain = plainText(look.text);
+    // Glyph ranges cannot join a letter Unicode gives no forms, such as the
+    // Kurdish ڵ, ڕ, ێ and ە; the fonts shape it properly.
+    if (fonts != null &&
+        store != null &&
+        shaped == null &&
+        !needsFontShaping(plain)) {
+      final face = store.face(look.fontStack);
+      final sections = _sections(store, face, format);
+      final text = _rangeText(look.text, vertical: look.vertical);
+      if (sections != null) {
+        final drawn = plainText(text);
+        for (final section in {for (final s in sections) s.face}) {
+          if (!store.ready(section, drawn)) return null;
+        }
+      }
+      if (format == null && !store.ready(face, text)) return null;
+      final laid = layoutRanges(
+        store.glyph,
+        face,
+        text,
+        sections: sections,
+        imageSize: (run) {
+          final spec = format?[run];
+          if (spec is! List || spec[4] is! String) return null;
+          final image = _style.sheet?.entries[spec[4]];
+          return image == null ? null : (image.width, image.height);
+        },
+        textSize: look.fontSize,
+        vertical: look.vertical,
+        letterSpacing: look.letterSpacing,
+        lineHeight: look.lineHeight,
+        maxWidth: look.road
+            ? double.infinity
+            : look.layoutWidth / look.fontSize,
+        justify: switch (look.align) {
+          ui.TextAlign.left || ui.TextAlign.start => -1,
+          ui.TextAlign.right || ui.TextAlign.end => 1,
+          _ => 0,
+        },
+      );
+      if (laid != null) return _keep(key, _glyphSprite(laid, look, pass, true));
+    }
+    // A label the fonts shape for a style with glyph ranges breaks where
+    // MapLibre breaks it, as wide as the ranges' joined letters, or as
+    // wide as the fonts set it when the ranges have none of them.
+    double Function(int)? breakAdvance;
+    if (fonts != null && store != null && shaped == null) {
+      final face = store.face(look.fontStack);
+      final forms = joinedForms(plain.runes.toList());
+      if (!store.ready(face, _formsText(forms))) return null;
+      if (forms.any((c) => c >= 0 && store.glyph(face, c) != null)) {
+        breakAdvance = (i) {
+          final c = forms[i];
+          if (c < 0) return 0;
+          final g = store.glyph(face, c);
+          return (g == null ? 0 : g.advance / GlyphPbf.em) + look.letterSpacing;
+        };
+      }
+    }
+    if (fonts != null) {
+      final started = _clock.elapsedMicroseconds;
+      shaped ??= layoutText(
+        fonts,
+        plain,
+        weight: look.weight,
+        letterSpacing: look.letterSpacing,
+        lineHeight: look.lineHeight,
+        maxWidth: look.layoutWidth / look.fontSize,
+        align: switch (look.align) {
+          ui.TextAlign.left => look.rightToLeft ? 1 : -1,
+          ui.TextAlign.right => look.rightToLeft ? -1 : 1,
+          ui.TextAlign.start => look.rightToLeft ? 1 : -1,
+          ui.TextAlign.end => look.rightToLeft ? -1 : 1,
+          _ => 0,
+        },
+        singleLine: look.road,
+        stack: look.fontStack,
+        mapLibreBreaks: store != null,
+        breakAdvance: breakAdvance,
+      );
+      work.layoutMicros += _clock.elapsedMicroseconds - started;
+      if (shaped != null) {
+        return _keep(key, _glyphSprite(shaped, look, pass, false));
+      }
+    }
+    final fontSize = look.fontSize;
+    final halo = look.halo;
+    final haloWidth = look.haloWidth;
+    final haloBlur = look.haloBlur;
+    ui.Paragraph lay([ui.Paint? foreground]) {
+      final started = _clock.elapsedMicroseconds;
+      final builder =
+          ui.ParagraphBuilder(
+              ui.ParagraphStyle(
+                textAlign: look.align,
+                textDirection: look.rightToLeft
+                    ? ui.TextDirection.rtl
+                    : ui.TextDirection.ltr,
+                maxLines: look.road ? 1 : 3,
+                fontFamily: look.fontFamily,
+                fontSize: fontSize,
+                height: look.lineHeight,
+              ),
+            )
+            ..pushStyle(
+              ui.TextStyle(
+                color: foreground == null ? ui.Color(look.color) : null,
+                foreground: foreground,
+                fontSize: fontSize,
+                fontFamily: look.fontFamily,
+                fontFamilyFallback: look.fontFamilyFallback,
+                fontWeight:
+                    ui.FontWeight.values[(look.weight ~/ 100 - 1).clamp(0, 8)],
+                fontVariations: [
+                  ui.FontVariation('wght', look.weight.toDouble()),
+                ],
+                fontStyle: look.italic
+                    ? ui.FontStyle.italic
+                    : ui.FontStyle.normal,
+                letterSpacing: look.letterSpacing * fontSize,
+                height: look.lineHeight,
+              ),
+            )
+            ..addText(plain);
+      final laid = builder.build()
+        ..layout(ui.ParagraphConstraints(width: look.layoutWidth));
+      work.layoutMicros += _clock.elapsedMicroseconds - started;
+      return laid;
+    }
+
+    final paragraph = lay();
+    final textW = math.max(1, paragraph.longestLine).ceilToDouble();
+    final textH = paragraph.height.ceilToDouble();
+    final pixelW = ((textW + haloPad * 2) * dpr).ceil();
+    final pixelH = ((textH + haloPad * 2) * dpr).ceil();
+    final recorder = ui.PictureRecorder();
+    final at = ui.Offset(switch (look.align) {
+      ui.TextAlign.left => haloPad,
+      ui.TextAlign.right => haloPad + textW - look.layoutWidth,
+      _ => haloPad + textW / 2 - look.layoutWidth / 2,
+    }, haloPad);
+    // Where text is drawn straight to the page the halo is the text again
+    // with its outline stroked, which costs far less than a layer of shifted
+    // copies does.
+    final outline = !directLabels || halo == null || haloWidth <= 0
+        ? null
+        : lay(
+            ui.Paint()
+              ..style = ui.PaintingStyle.stroke
+              ..strokeWidth = haloWidth * 2 / 1.5
+              ..strokeJoin = ui.StrokeJoin.round
+              ..color = ui.Color(halo)
+              ..maskFilter = haloBlur > 0
+                  ? ui.MaskFilter.blur(ui.BlurStyle.normal, haloBlur / 2)
+                  : null,
+          );
+    // A name along a road stays an image: turned text is drawn as outlines
+    // every frame, which a turned image is not.
+    if (directLabels && !look.road) {
+      final canvas = ui.Canvas(recorder);
+      if (outline != null) canvas.drawParagraph(outline, at);
+      canvas.drawParagraph(paragraph, at);
+      return _keep(
+        key,
+        PictureSprite(
+          recorder.endRecording(),
+          [paragraph, ?outline],
+          textW + haloPad * 2,
+          textH + haloPad * 2,
+          textW,
+          textH,
+          fontSize,
+        )..usedPass = pass,
+      );
+    }
+    final canvas = ui.Canvas(recorder)..scale(dpr);
+    if (outline != null) {
+      canvas.drawParagraph(outline, at);
+    } else if (halo != null) {
+      canvas.saveLayer(
+        null,
+        ui.Paint()
+          ..colorFilter = ui.ColorFilter.mode(
+            ui.Color(halo),
+            ui.BlendMode.srcIn,
+          )
+          ..imageFilter = haloBlur > 0
+              ? ui.ImageFilter.blur(sigmaX: haloBlur / 2, sigmaY: haloBlur / 2)
+              : null,
+      );
+      // A ring of copies a pixel apart leaves no gap between the strokes of
+      // thin letters, which one ring of a wide halo does.
+      final rings = haloWidth.ceil();
+      for (var ring = 1; ring <= rings; ring++) {
+        final reach = haloWidth * ring / rings / 1.5;
+        for (final offset in _haloOffsets) {
+          canvas.drawParagraph(paragraph, at + offset * reach);
+        }
+      }
+      canvas.restore();
+    }
+    canvas.drawParagraph(paragraph, at);
+    final picture = recorder.endRecording();
+    final imageStart = _clock.elapsedMicroseconds;
+    final image = picture.toImageSync(pixelW, pixelH);
+    work
+      ..imageMicros += _clock.elapsedMicroseconds - imageStart
+      ..images += 1;
+    picture.dispose();
+    paragraph.dispose();
+    outline?.dispose();
+    return _keep(
+      key,
+      ImageSprite(image, pixelW / dpr, pixelH / dpr, textW, textH, fontSize)
+        ..usedPass = pass,
+    );
+  }
+
+  GlyphSprite _glyphSprite(
+    ShapedText unshifted,
+    TextLook look,
+    int pass,
+    bool fromRanges,
+  ) {
+    final shaped = _shifted(unshifted, look.lineShift);
+    final textW = math.max(1.0, shaped.width * look.fontSize);
+    final textH = shaped.height * look.fontSize;
+    final w = textW + haloPad * 2, h = textH + haloPad * 2;
+    final size = look.fontSize;
+    return (fromRanges
+          ? RangeSprite(shaped, look, w, h, textW, textH, size)
+          : GlyphSprite(shaped, look, w, h, textW, textH, size))
+      ..usedPass = pass;
+  }
+
+  LabelSprite _keep(String key, LabelSprite sprite) {
+    _byKey.remove(key)?.dispose();
+    return _byKey[key] = sprite;
+  }
+}

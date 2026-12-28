@@ -15,6 +15,7 @@ const ChipTone _lodging = ChipTone('9C5FE3', 'A981E6', '8448D2', 'BB97F5');
 const ChipTone _culture = ChipTone('E2509F', 'E681C6', 'C83A8A', 'F08ED6');
 const ChipTone _nature = ChipTone('44B05A', '6ACB7B', '2D8A44', '7DE08C');
 const ChipTone _health = ChipTone('EE4F5C', 'F07580', 'D03543', 'FF8C95');
+const ChipTone _hospital = ChipTone('E5303D', 'F2545E', 'C92431', 'FF8088');
 const ChipTone _transport = ChipTone('2F86EB', '5DA8F6', '1E6FD0', '7DBBFF');
 const ChipTone _car = ChipTone('5B7BD9', '7A95E8', '4A67C2', '9AB0F5');
 const ChipTone _education = ChipTone('A9784C', 'C49A72', '8A5D35', 'D9B38D');
@@ -35,6 +36,7 @@ const Map<String, ChipTone> kChipTones = {
   'a-books': _shop,
   'a-flowers': _shop,
   'a-health': _health,
+  'a-hospital': _hospital,
   'a-pharmacy': _health,
   'a-tooth': _health,
   'a-vet': _health,
@@ -89,6 +91,7 @@ const Map<ChipTone, ChipTone> _plainTones = {
   _culture: _culture2,
   _nature: _nature2,
   _health: _health2,
+  _hospital: _hospital,
   _transport: _transport2,
   _car: _car2,
 };
@@ -145,7 +148,15 @@ class CartoPalette {
 
   static CartoPalette of({required bool dark, bool plain = false}) => plain
       ? (dark ? black : white)
-      : (dark ? night : day);
+      : dark
+          ? (warm ? ember : night)
+          : day;
+
+  /// The dark map in graphite and amber stands in for the blue one.
+  static bool warm = false;
+
+  /// The map has the streets of the new document under it.
+  static bool wide = false;
 
   final bool dark, plain;
 
@@ -167,6 +178,18 @@ class CartoPalette {
     final t = chipTone(chip, plain: plain);
     return '#${dark ? t.textNight : t.textDay}';
   }
+
+  String chipDisc(String chip) {
+    final t = chipTone(chip, plain: plain);
+    return '#${dark ? t.badgeNight : t.badgeDay}';
+  }
+
+  /// The edge of a chip and the figure cut in it.
+  String get rim => !dark
+      ? '#FFFFFF'
+      : identical(this, ember)
+          ? '#141416'
+          : '#1B2230';
 
   /// Landuse fill by class.
   List<dynamic> landuse({required bool highZoom}) {
@@ -297,6 +320,40 @@ class CartoPalette {
       'cemetery': '#133949',
       'sport': '#155361',
     },
+  );
+
+  static final CartoPalette ember = CartoPalette._(
+    dark: true,
+    land: '#1A1A1D',
+    wood: '#19241D',
+    grass: '#1C2820',
+    park: '#1C2820',
+    sand: '#2A2620',
+    water: '#0C2229',
+    aeroway: '#2C2C32',
+    building: '#26262B',
+    buildingOutline: '#323238',
+    building3d: '#2E2E34',
+    path: '#3B3A3E',
+    rail: '#3A3A40',
+    minor: '#3B3A3E',
+    secondary: '#57534F',
+    primary: '#7A7064',
+    trunk: '#D69A4C',
+    motorway: '#D69A4C',
+    casing: '#131316',
+    motorwayCasing: '#131316',
+    boundary: '#6E675E',
+    label: '#F2EADC',
+    labelMuted: '#B8AFA2',
+    halo: '#141416',
+    roadLabel: '#B8AFA2',
+    countryLabel: '#F2EADC',
+    waterLabel: '#6FA3AE',
+    shield: '#D69A4C',
+    shieldText: '#1A1206',
+    zonesLow: const {'residential': '#1F1F23'},
+    zonesHigh: const {'residential': '#1F1F23'},
   );
 
   static final CartoPalette night = CartoPalette._(

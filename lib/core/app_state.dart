@@ -17,16 +17,21 @@ import '../route/route_service.dart' show Lane, RouteKind;
 import 'trip_log.dart';
 import '../route/speed_cameras.dart';
 import '../route/transit_model.dart';
+import '../voice/piper_tts.dart';
 import '../route/transit_session.dart' show RidePhase;
 import 'lux_theme.dart';
 import 'place_icons.dart';
+import 'package:vmap/vmap.dart' show BuildingRise;
+
+import 'car_spot.dart';
+import 'geo_math.dart';
 import 'dlog.dart';
 import 'strings.dart';
 
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '6.27.3';
+const String kAppVersion = '7.1.14';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -74,7 +79,8 @@ enum MapStyle {
   dark,
   satellite,
   white,
-  black;
+  black,
+  amber;
 
   bool get isDark => this != light && this != white;
   bool get plain => this == white || this == black;
@@ -141,6 +147,9 @@ class LuxPlace {
 
   /// OSM class of a geocoded place (pharmacy, theatre, street…).
   final String? category;
+
+  /// The class of the place; one tapped on the map has it for a subtitle.
+  String? get cls => category ?? (kind == 'poi' ? subtitle : null);
 
   final String name;
   final String subtitle;
@@ -324,7 +333,7 @@ class AppState extends ChangeNotifier {
   // v6.2: English is the default first-launch language.
   Locale locale = kEn;
   bool metric = true;
-  MapStyle mapStyle = MapStyle.light;
+  MapStyle mapStyle = MapStyle.amber;
 
   BuildingsMode buildingsMode = BuildingsMode.flat;
   bool voiceOn = true;
@@ -334,6 +343,9 @@ class AppState extends ChangeNotifier {
   /// `offline` force a speaker. Offline is what makes guidance work on a
   /// device with no Google speech services (microG).
   String voiceEngine = 'auto';
+
+  /// Who speaks in the offline voice of many.
+  int speaker = 5;
   TravelMode mode = TravelMode.car;
 
   RoutePref routePref = RoutePref.fast;
@@ -484,7 +496,24 @@ class AppState extends ChangeNotifier {
         'favorites': [for (final f in favorites) f.toJson()],
         'lists': [for (final l in lists) l.toJson()],
         'recents': [for (final r in recents) r.toJson()],
+        'car': car?.toJson(),
+        'spot': spot?.copyWith(photo: '').toJson(),
+        'settings': {
+          for (final k in _prefs.getKeys())
+            if (_kept.contains(k)) k: _prefs.get(k),
+        },
       });
+
+  /// Settings that go into a copy.
+  static const _kept = {
+    'lux.theme', 'lux.lang', 'lux.metric', 'lux.mapStyle3', 'lux.preVector3',
+    'lux.buildings', 'lux.rise', 'lux.street', 'lux.voice', 'lux.voiceEngine',
+    'lux.speaker', 'lux.puck', 'lux.pref', 'lux.noToll', 'lux.noMw',
+    'lux.noFerry', 'lux.haptics', 'lux.cams', 'lux.chips', 'lux.sights',
+    'lux.lines', 'lux.bits', 'lux.air', 'lux.fire', 'lux.traffic', 'lux.sun',
+    'lux.glass', 'lux.autoNight', 'lux.onlineInfo', 'lux.mode', 'lux.fuel',
+    'lux.per100',
+  };
 
   /// Adds the places of a copy to what is here already and returns how many
   /// it held. Throws a [FormatException] when the file is something else.
@@ -520,6 +549,34 @@ class AppState extends ChangeNotifier {
     }
     await _prefs.setString('lux.recents',
         jsonEncode(recents.map((r) => r.toJson()).toList()));
+    if (car == null) {
+      if (one(j['car']) case final c?) {
+        car = c;
+        spot = CarSpot.read(j['spot']) ?? CarSpot(at: DateTime.now());
+        await _savePlace('lux.car', c);
+        await _storeSpot();
+      }
+    }
+    if (j['settings'] case final Map s) {
+      for (final MapEntry(:key, :value) in s.entries) {
+        if (!_kept.contains(key)) continue;
+        final k = '$key';
+        final now = _prefs.get(k);
+        if (now != null && now.runtimeType != value.runtimeType) continue;
+        switch (value) {
+          case final bool v:
+            await _prefs.setBool(k, v);
+          case final int v:
+            await _prefs.setInt(k, v);
+          case final double v:
+            await _prefs.setDouble(k, v);
+          case final String v:
+            await _prefs.setString(k, v);
+        }
+      }
+      tripLog.clear();
+      await _load();
+    }
     notifyListeners();
     return favs.length + (h == null ? 0 : 1) + (w == null ? 0 : 1);
   }
@@ -545,6 +602,9 @@ class AppState extends ChangeNotifier {
   /// vector theme (themes themselves live in Settings).
   bool streetLayer = false;
 
+  /// Chips of places and round photos of sights.
+  bool chipsOn = true, sightsOn = true;
+
   bool linesOn = true, streetOn = true, airOn = false, fireOn = false, trafficOn = false;
 
   /// Traffic on the chosen or driven route.
@@ -568,17 +628,23 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> setExtra(
-      {bool? lines,
+      {bool? chips,
+      bool? sights,
+      bool? lines,
       bool? air,
       bool? fire,
       bool? traffic,
       bool? street}) async {
+    chipsOn = chips ?? chipsOn;
+    sightsOn = sights ?? sightsOn;
     streetOn = street ?? streetOn;
     trafficOn = traffic ?? trafficOn;
     linesOn = lines ?? linesOn;
     airOn = air ?? airOn;
     fireOn = fire ?? fireOn;
     notifyListeners();
+    await _prefs.setBool('lux.chips', chipsOn);
+    await _prefs.setBool('lux.sights', sightsOn);
     await _prefs.setBool('lux.lines', linesOn);
     await _prefs.setBool('lux.bits', streetOn);
     await _prefs.setBool('lux.air', airOn);
@@ -740,7 +806,7 @@ class AppState extends ChangeNotifier {
     final id = _prefs.getString('lux.theme');
     // luxThemeById maps any pre-5.1 palette id (graphite/noir/…) onto the
     // matching LIGHT or DARK app look.
-    theme = luxThemeById(id ?? 'day');
+    theme = luxThemeById(id ?? 'night');
     final lang = _prefs.getString('lux.lang');
     if (lang != null) S.current = Locale(lang);
     locale = S.current;
@@ -748,7 +814,7 @@ class AppState extends ChangeNotifier {
     MapStyle? byName(String? n) =>
         MapStyle.values.where((v) => v.name == n).firstOrNull;
     MapStyle fromLegacy(int? i) => i == null
-        ? MapStyle.light
+        ? MapStyle.amber
         : i == _legacySatelliteIdx
         ? MapStyle.satellite
         : _legacyDarkIdx.contains(i)
@@ -778,6 +844,7 @@ class AppState extends ChangeNotifier {
       'offline' => 'offline',
       _ => 'auto',
     };
+    PiperTts.I.speaker = speaker = (_prefs.getInt('lux.speaker') ?? 5).clamp(0, 9);
     puckPref = switch (_prefs.getString('lux.puck')) {
       'arrow' => PuckPref.arrow,
       'car' => PuckPref.car,
@@ -792,6 +859,8 @@ class AppState extends ChangeNotifier {
     avoidFerries = _prefs.getBool('lux.noFerry') ?? false;
     hapticsOn = _prefs.getBool('lux.haptics') ?? true;
     camWarnOn = _prefs.getBool('lux.cams') ?? true;
+    chipsOn = _prefs.getBool('lux.chips') ?? true;
+    sightsOn = _prefs.getBool('lux.sights') ?? true;
     linesOn = _prefs.getBool('lux.lines') ?? true;
     streetOn = _prefs.getBool('lux.bits') ?? true;
     airOn = _prefs.getBool('lux.air') ?? false;
@@ -800,11 +869,17 @@ class AppState extends ChangeNotifier {
     sunWarnOn = _prefs.getBool('lux.sun') ?? true;
     flybyOn = _prefs.getBool('lux.flyby') ?? false;
     MapGlass.on.value = _prefs.getBool('lux.glass') ?? false;
+    BuildingRise.on = _prefs.getBool('lux.rise') ?? true;
     autoNightOn = _prefs.getBool('lux.autoNight') ?? true;
     onlineInfoOn = _prefs.getBool('lux.onlineInfo') ?? true;
+    mode = TravelMode.values.asNameMap()[_prefs.getString('lux.mode')] ?? mode;
     home = _place('lux.home');
     work = _place('lux.work');
     car = _place('lux.car');
+    try {
+      spot = CarSpot.read(jsonDecode(_prefs.getString('lux.spot') ?? 'null'));
+    } catch (_) {}
+    if (car != null) spot ??= CarSpot(at: DateTime.now());
     fuel = _prefs.getString('lux.fuel') ?? fuel;
     favorites
       ..clear()
@@ -970,6 +1045,12 @@ class AppState extends ChangeNotifier {
 
   void touchVoice() => notifyListeners();
 
+  Future<void> setSpeaker(int n) async {
+    PiperTts.I.speaker = speaker = n;
+    notifyListeners();
+    await _prefs.setInt('lux.speaker', n);
+  }
+
   // ── v5.5 route options mutators ────────────────────────────────────────
   Future<void> setRoutePref(RoutePref p) async {
     routePref = p;
@@ -1000,6 +1081,14 @@ class AppState extends ChangeNotifier {
     hapticsOn = v;
     await _prefs.setBool('lux.haptics', v);
     notifyListeners();
+  }
+
+  bool get riseOn => BuildingRise.on;
+
+  Future<void> setRise(bool v) async {
+    BuildingRise.on = v;
+    notifyListeners();
+    await _prefs.setBool('lux.rise', v);
   }
 
   Future<void> setGlass(bool v) async {
@@ -1048,6 +1137,7 @@ class AppState extends ChangeNotifier {
   Future<void> setMode(TravelMode m) async {
     mode = m;
     notifyListeners();
+    await _prefs.setString('lux.mode', m.name);
   }
 
   // ── v5.6: the moving marker ─────────────────────────────────────────────
@@ -1103,11 +1193,69 @@ class AppState extends ChangeNotifier {
   /// Where the car was left.
   LuxPlace? car;
 
-  Future<void> setCar(LuxPlace? p) async {
-    if (p == null && car == null) return;
+  /// Its floor, number and picture; there whenever [car] is.
+  CarSpot? spot;
+
+  Future<void> setCar(LuxPlace? p, {DateTime? at, bool rough = false}) async {
+    final was = car, old = spot;
+    if (p == null && was == null) return;
+    if (p == null) {
+      await _prefs.setString('lux.carWas',
+          jsonEncode({'car': was!.toJson(), 'spot': old?.toJson()}));
+      spot = null;
+    } else {
+      final now = at ?? DateTime.now();
+      // Marked twice in a row, by hand and by itself: one and the same stop.
+      final same = was != null &&
+          old != null &&
+          now.difference(old.at).inMinutes.abs() < 30 &&
+          _metres(was, p) < 200;
+      if (same && rough && !old.rough) return;
+      spot = same && !old.blank
+          ? CarSpot(
+              at: old.at,
+              floor: old.floor,
+              place: old.place,
+              note: old.note,
+              photo: old.photo,
+              rough: rough)
+          : CarSpot(at: now, rough: rough);
+    }
     car = p;
     await _savePlace('lux.car', p);
+    await _storeSpot();
+  }
+
+  static double _metres(LuxPlace a, LuxPlace b) =>
+      distanceM(a.lat, a.lon, b.lat, b.lon);
+
+  Future<void> setSpot(CarSpot s) async {
+    if (car == null) return;
+    spot = s;
+    await _storeSpot();
+  }
+
+  Future<void> _storeSpot() async {
+    final s = spot;
+    if (s == null) {
+      await _prefs.remove('lux.spot');
+    } else {
+      await _prefs.setString('lux.spot', jsonEncode(s.toJson()));
+    }
     notifyListeners();
+  }
+
+  /// The mark taken away last, for a slip of the finger.
+  bool get carBefore => _prefs.containsKey('lux.carWas');
+
+  Future<void> bringCarBack() async {
+    try {
+      final j = jsonDecode(_prefs.getString('lux.carWas') ?? '') as Map;
+      car = LuxPlace.fromJson((j['car'] as Map).cast());
+      spot = CarSpot.read(j['spot']) ?? CarSpot(at: DateTime.now());
+      await _savePlace('lux.car', car);
+      await _storeSpot();
+    } catch (_) {}
   }
 
   bool isCar(LuxPlace p) => car != null && _samePlace(car!, p);

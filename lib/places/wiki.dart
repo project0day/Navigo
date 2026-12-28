@@ -71,8 +71,7 @@ class WikiService {
     // Wikimedia policy (2025): generic UAs get 403 — a URL + contact
     // pattern is REQUIRED for the API to answer at all.
     'User-Agent':
-        'Navigo/6.1 (https://github.com/navigo-navigator/navigo; '
-        'navigo-navigator@users.noreply.github.com)',
+        'nav/1.0',
   };
 
   final http.Client _client;

@@ -14,6 +14,7 @@ import '../places/street_photos.dart';
 import '../route/maneuver_text.dart';
 import '../route/route_service.dart';
 import '../route/route_track.dart';
+import 'motion.dart';
 import 'page_parts.dart';
 import 'route_panel.dart';
 import 'street_view.dart';
@@ -31,6 +32,7 @@ class _RouteStepsPageState extends State<RouteStepsPage> {
   LuxRoute get route => widget.route;
   late final RouteTrack _track = RouteTrack(route.line);
   int _busy = -1;
+  final _wave = Wave();
 
   /// Opens the street a little before the turn, looking the way one drives.
   Future<void> _look(int i) async {
@@ -88,7 +90,7 @@ class _RouteStepsPageState extends State<RouteStepsPage> {
             }
             final s = steps[i - 1];
             final road = s.road;
-            return Padding(
+            return _wave(i - 1, Padding(
               padding: const EdgeInsets.only(bottom: 8),
               child: LuxCard(
                 padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
@@ -149,7 +151,7 @@ class _RouteStepsPageState extends State<RouteStepsPage> {
                   ],
                 ),
               ),
-            );
+            ));
           },
         ),
       ),

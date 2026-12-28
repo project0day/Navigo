@@ -1,0 +1,210 @@
+uniform FrameInfo {
+  mat4 mvp;
+  vec4 fade;
+  vec4 fog_color;
+  vec4 fog_range;
+  vec4 fog_horizon;
+  // The style's light: xyz the direction it falls from, w its intensity;
+  // light_color.rgb its colour.
+  vec4 light;
+  vec4 light_color;
+}
+frame_info;
+
+// The ground the tile stands on, laid out as terrain.vert's DemInfo; scale.w
+// is how far below the ground a building standing on it starts, as
+// MapLibre's basement, so a slope shows no gap under it.
+uniform DemInfo {
+  vec4 place;
+  vec4 scale;
+}
+dem_info;
+
+uniform sampler2D heights;
+
+// What a tile gives its buildings. shift.z is how much of their height
+// they have yet to rise.
+//
+// On the globe, which a tile width in tile.z marks: the tile's corner and
+// width as fractions of the mercator world and in tile.w how far from the
+// flat map to the globe; mvp the matrix from the unit sphere to clip space;
+// camera.xyz the camera on the unit sphere's scale; shift.xy the layer's
+// translate in tile units; light.xyz the light turned to the map's middle
+// on the sphere, MapLibre's u_lightpos_globe.
+//
+// On the flat map, eye.xyz the camera in tile units, z its height above
+// the ground, and eye.w how far from it buildings stand: they sink into
+// the ground over the last three tenths of that, where the tiles past it
+// are too coarse to carry any. Zero lets every building stand.
+uniform TileInfo {
+  vec4 tile;
+  mat4 mvp;
+  vec4 camera;
+  vec4 shift;
+  vec4 light;
+  vec4 eye;
+}
+tile_info;
+
+const float PI = 3.141592653589793;
+
+// The patterns of fill-extrusion-pattern: each one's place in the sprite
+// sheet, in its pixels, in ratio.x how many of those a tile unit is, and in
+// ratio.w how far up a wall a metre moves the pattern, in tile units.
+uniform PatternInfo {
+  vec4 rect[16];
+  vec4 ratio[16];
+}
+pattern_info;
+
+// x and how much a wall's vertical gradient keeps of the light; y and part of
+// the way the wall faces, negative for the highest bit of that; the height in
+// metres; and the colour, or below zero the pattern's index and how far round
+// the building the wall is.
+in vec4 words;
+// The middle of the vertex's polygon, as MapLibre raised ground lifts a
+// building whole by its height there, its roof flat; then two more bits of
+// the way the wall faces.
+in float more;
+out vec4 v_color;
+out vec2 v_uv;
+out vec4 v_rect;
+// On the globe, the vertex on the unit sphere's scale and, in w, 1.
+out vec4 v_sphere;
+out vec3 v_camera;
+
+// The two numbers packed in v, the second in units of [unit]. Some phone GPUs
+// round the division past a whole number: what is left over then says so.
+vec2 halves(float v, float unit) {
+  float high = floor(v / unit);
+  float low = v - high * unit;
+  float carry = step(unit - 0.5, low) - step(low, -0.5);
+  return vec2(low - carry * unit, high + carry);
+}
+
+// The colour packed in v as red plus 256 green plus 65536 blue.
+vec3 unpack_rgb(float v) {
+  vec2 blue = halves(v, 65536.0);
+  return vec3(halves(blue.x, 256.0), blue.y) / 255.0;
+}
+
+float height_at(vec2 p) {
+  float size = dem_info.place.w;
+  vec2 f = clamp(p - 0.5, vec2(0.0), vec2(size - 1.001));
+  vec2 i = floor(f);
+  vec2 t = f - i;
+  float a = texture(heights, (i + vec2(0.5, 0.5)) / size).r;
+  float b = texture(heights, (i + vec2(1.5, 0.5)) / size).r;
+  float c = texture(heights, (i + vec2(0.5, 1.5)) / size).r;
+  float d = texture(heights, (i + vec2(1.5, 1.5)) / size).r;
+  return mix(mix(a, b, t.x), mix(c, d, t.x), t.y) * dem_info.scale.x;
+}
+
+// The tile point p on the unit sphere, MapLibre's projectToSphere.
+vec3 to_sphere(vec2 p) {
+  vec2 m = tile_info.tile.xy + p / 4096.0 * tile_info.tile.z;
+  float lng = m.x * PI * 2.0 + PI;
+  float t = exp(PI - m.y * PI * 2.0);
+  float d = t * t + 1.0;
+  float c = 2.0 * t / d;
+  return vec3(sin(lng) * c, (t * t - 1.0) / d, cos(lng) * c);
+}
+
+// How square on to the light a surface facing [normal] is; on the globe its
+// normal turned to the sphere at [s], as MapLibre's globeGetRotationMatrix.
+float facing(vec3 normal, vec3 s) {
+  float d = clamp(dot(normal, frame_info.light.xyz), 0.0, 1.0);
+  if (tile_info.tile.z > 0.0) {
+    vec3 right = vec3(s.z, 0.0, -s.x);
+    vec3 down = normalize(cross(right, s));
+    vec3 turned = mat3(normalize(right), down, s) * vec3(normal.x, -normal.y, normal.z);
+    float g = clamp(dot(turned, tile_info.light.xyz), 0.0, 1.0);
+    d = mix(d, g, tile_info.tile.w);
+  }
+  return d;
+}
+
+void main() {
+  vec2 px = halves(words.x, 131072.0);
+  vec2 py = halves(abs(words.y), 131072.0);
+  vec3 position = vec3(vec2(px.x, py.x) / 8.0 - 8192.0, words.z);
+  float gradient = px.y / 127.0;
+  vec2 rest = halves(more, 4194304.0);
+  vec2 middle = (halves(rest.x, 2048.0) - 512.0) * 4.0;
+  // The way the wall faces, of 1020 round from x towards y, from 1; zero is a
+  // roof.
+  float turn = py.y + rest.y * 128.0 + (words.y < 0.0 ? 512.0 : 0.0);
+  bool roof = turn < 0.5;
+  float angle = (turn - 1.0) / 1020.0 * 2.0 * PI;
+  bool patterned = words.w < -0.5;
+  vec2 wrap = halves(-1.0 - words.w, 262144.0);
+  vec3 s = tile_info.tile.z > 0.0
+      ? to_sphere(position.xy + tile_info.shift.xy)
+      : vec3(0.0);
+  vec3 color = unpack_rgb(max(words.w, 0.0));
+  // MapLibre's fill-extrusion lighting.
+  float value = dot(color, vec3(0.2126, 0.7152, 0.0722));
+  vec3 normal = roof ? vec3(0.0, 0.0, 1.0) : vec3(cos(angle), sin(angle), 0.0);
+  float intensity = frame_info.light.w;
+  float directional = facing(normal, s);
+  directional = mix(1.0 - intensity, max(1.0 - value + intensity, 1.0), directional);
+  if (!roof) {
+    directional *= gradient;
+  }
+  vec3 tint = frame_info.light_color.rgb;
+  vec3 lit = clamp((color + 0.03) * directional * tint, 0.3 * (1.0 - tint), vec3(1.0));
+  // Flat ground has no heights to read: scale.x is zero there.
+  float ground = -dem_info.scale.z;
+  if (dem_info.scale.x != 0.0) {
+    ground += height_at(dem_info.place.xy + middle / 4096.0 * dem_info.place.z);
+  }
+  if (position.z < 0.01) {
+    ground -= dem_info.scale.w;
+  }
+  v_rect = vec4(0.0);
+  v_uv = vec2(0.0);
+  if (patterned) {
+    // MapLibre's fill_extrusion_pattern lighting, which does not weigh the
+    // colour, the pattern being the colour.
+    int i = int(wrap.y + 0.5);
+    float d = facing(normal, s);
+    d = mix(1.0 - intensity, max(0.5 + intensity, 1.0), d);
+    if (!roof) {
+      d *= gradient;
+    }
+    lit = clamp(d * tint, mix(vec3(0.0), vec3(0.3), 1.0 - tint), vec3(1.0));
+    v_rect = pattern_info.rect[i];
+    vec2 at = roof ? position.xy : vec2(wrap.x / 8.0, position.z * pattern_info.ratio[i].w);
+    v_uv = at * pattern_info.ratio[i].x + pattern_info.ratio[i].yz;
+    if (!roof) {
+      // As MapLibre, a wall's pattern is laid up from sea level: the
+      // height raised ground lifts the wall by moves it too.
+      v_uv.y += (ground + dem_info.scale.z) * pattern_info.ratio[i].w *
+          pattern_info.ratio[i].x;
+    }
+  }
+  v_color = vec4(lit, frame_info.fade.x);
+  float risen = 1.0 - tile_info.shift.z;
+  if (tile_info.eye.w > 0.0) {
+    float away = length(vec3(middle - tile_info.eye.xy, tile_info.eye.z));
+    risen *= smoothstep(0.0, 1.0,
+        (tile_info.eye.w - away) / (tile_info.eye.w * 0.3));
+  }
+  float h = position.z * risen + ground;
+  vec4 flat_pos = frame_info.mvp * vec4(position.xy, h, 1.0);
+  if (risen <= 0.0) {
+    flat_pos = vec4(2.0, 2.0, 2.0, 1.0);
+  }
+  gl_Position = flat_pos;
+  v_sphere = vec4(0.0);
+  v_camera = tile_info.camera.xyz;
+  if (tile_info.tile.z > 0.0) {
+    // MapLibre's projectTileFor3D: raised from the sphere by the height
+    // over the earth's radius.
+    vec3 raised = s * (1.0 + h / 6371008.8);
+    v_sphere = vec4(raised, 1.0);
+    vec4 globe = tile_info.mvp * vec4(raised, 1.0);
+    float amount = tile_info.tile.w;
+    gl_Position = amount >= 0.999 ? globe : mix(flat_pos, globe, amount);
+  }
+}

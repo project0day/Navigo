@@ -10,12 +10,12 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/scheduler.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_compass/flutter_compass.dart';
-import 'package:maplibre_gl/maplibre_gl.dart' as ml;
+import '../map/gl/gl.dart' as ml;
 import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 
@@ -27,16 +27,15 @@ import '../core/lux_theme.dart';
 import '../core/strings.dart';
 import '../core/suncalc.dart';
 import '../map/carto/carto_palette.dart';
-import '../map/carto/carto_style.dart' show kClosest, chipNear, chipOf, chipOnMap;
-import '../map/style_pack.dart' show chipTagFor;
+import '../map/carto/carto_style.dart' show kClosest, chipNear, chipOnMap;
+import '../core/car_link.dart';
+import 'car_sheet.dart';
 import 'found_sheet.dart';
-import '../map/direct_map.dart';
-import '../map/last_map.dart';
 import '../map/location_stream.dart';
 import '../map/map_catalog.dart';
 import '../map/map_engine.dart';
 import '../map/nav_cam.dart';
-import '../map/zoom_fling.dart';
+import '../map/over_map.dart';
 import '../route/maneuver_text.dart';
 import '../route/nav_phrases.dart';
 import '../route/route_track.dart';
@@ -142,15 +141,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _doorOf = '';
   List<RoadSign> _signs = const [];
   double _signsTo = 0;
-  DateTime _signsAt = DateTime(2000);
+  DateTime _signsAt = DateTime(2000), _foretold = DateTime(2000);
   DateTime _seekAfter = DateTime(2000), _offeredAt = DateTime(2000);
   CamWatch? _camWatch;
   bool _camsLoading = false;
   String _camsShown = '';
 
-  late final NavCam navCam = NavCam(onReleased: () {
-    if (mounted && followMe) setState(() => followMe = false);
-  });
+  late final NavCam navCam = NavCam(
+    over: engine.over,
+    view: () => engine.view,
+    onReleased: () {
+      if (mounted && followMe) setState(() => followMe = false);
+    },
+  );
 
   /// Full routes behind the variant chips, so guidance starts on the one
   /// that was picked.
@@ -167,6 +170,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _tunnelBusy = false;
   late final AlongRoute _along = AlongRoute(routes);
   bool _rerouting = false;
+  DateTime _lostSaid = DateTime(2000);
   bool _offline = false;
   NavVoice? voice;
   NavSession? nav;
@@ -194,10 +198,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   double? _lastAppliedHeading;
 
   bool gpsReady = false;
-  // v5.4: the REAL default is set in _boot from the persisted camera/GPS —
-  // Paris is only the fresh-install fallback, never the every-start one.
-  double lat = 48.8566, lon = 2.3522;
-  double zoom0 = 12.5;
+  // The whole world until a saved camera or the first fix says where.
+  static const _noLat = 20.0, _noLon = 0.0;
+  double lat = _noLat, lon = _noLon;
+  double zoom0 = 1.6;
   double heading = 0;
 
   // v5.1 CAMERA CONTRACT: the map NEVER drags itself back to the user while
@@ -211,8 +215,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _northUp = false;
 
   final ValueNotifier<double> _bearing = ValueNotifier(0);
-  late final ZoomFling _fling =
-      ZoomFling(onCam: engine.onMomentum, onTouch: engine.placeNames.cancel);
 
   double? _camT0, _camZ0, _camZ1, _camLast, _camGap;
   ml.CameraPosition? _camP0, _camP1;
@@ -249,7 +251,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _camT0 = null;
     final dur = _camLast! - t0;
     if (_camMoves < 6 || dur < 0.15) return;
-    final fs = _camFrames;
+    // Timings come in batches, those of the gesture before among them.
+    int wall(FrameTiming f) => f.timestampInMicroseconds(ui.FramePhase.rasterFinishWallTime);
+    final fs = [
+      for (final f in _camFrames)
+        if (wall(f) >= t0 * 1e6 && wall(f) <= t0 * 1e6 + dur * 1e6 + 50000) f,
+    ];
     int ms(Duration d) => d.inMicroseconds ~/ 1000;
     var bMax = 0, rMax = 0, bSum = 0, rSum = 0, jank = 0, gapMax = 0;
     int? prev;
@@ -283,23 +290,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   String _loadedSig = '';
   Timer? _watchdog;
 
+  final _mapKey = GlobalKey();
+
+  /// The map as it was before a change of its style.
+  ui.Image? _shot;
   bool _scrimUp = true; // a cover pass is active (incl. the fade)
   bool _scrimSolid = true; // fully opaque; false → fading out
   String _scrimSig = ''; // style signature the scrim was armed for
   Timer? _scrimTimer;
 
-  Timer? _scrimGuard;
-  DateTime? _scrimSince;
-  int _guardRevives = 0;
-  bool _guardBusy = false;
-
   /// v5.4: camera-persist timers.
   Timer? _camSaveDebounce;
-  Timer? _shotTimer;
-  final _mapKey = GlobalKey();
-  ui.Image? _shot;
-  Uint8List? _shotSig;
-  bool _wakeShot = false;
   Timer? _gpsSaveDebounce;
   bool _restoredCamera = false;
   LuxCam? _initCam;
@@ -311,8 +312,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     NavNotifications.listen(
         action: _onNoteButton, pip: _onPip, window: _onNewWindow);
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
-    _scrimGuard = Timer.periodic(
-        const Duration(seconds: 1), (_) => _guardTick());
     // v5.4 CRITICAL: the native map consumes initialCameraPosition on the
     // VERY FIRST frame — the restored camera must be read synchronously
     // here, before the first build (AppState.loaded is already true, that
@@ -327,24 +326,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         lon = me.lon;
         zoom0 = cam.zoom.clamp(2.0, 19.0).toDouble();
         _restoredCamera = true;
-        _shot = LastMap.take(LastMap.key(_styleSig(state), cam));
-        _wakeShot = _shot != null;
-        DLog.w('cover', 'last picture=$_wakeShot');
       }
     } catch (_) {}
     WidgetsBinding.instance.addPostFrameCallback((_) => _boot());
   }
-
-  bool _lifeWasPaused = false;
-
-  /// v6.1: bumped on every wake rebuild — changes the MapLibreMap [key],
-  /// which forces Flutter to create a brand-new native platform view.
-  int _mapRev = 0;
-
-  /// v6.1: the live camera captured at the moment of the wake rebuild —
-  /// used as the initialCameraPosition of the fresh view (with bearing +
-  /// tilt, unlike the boot camera which only restores target + zoom).
-  ml.CameraPosition? _wakeCam;
 
   bool _hasRealFix = false;
 
@@ -352,34 +337,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    DLog.w('life', '${state.name} cover=$_scrimUp shot=${_shot != null}');
-    if (state == AppLifecycleState.inactive) _grabShot(exact: true);
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.detached) {
-      _persistCameraNow();
-      if (state == AppLifecycleState.paused) {
-        _lifeWasPaused = true;
-        if (_shot != null && _shotSig != null && !_scrimUp) {
-          _scrimTimer?.cancel();
-          setState(() {
-            _scrimUp = true;
-            _scrimSolid = true;
-            _wakeShot = true;
-          });
-        }
-      }
-    }
+    DLog.w('life', state.name);
+    if (state != AppLifecycleState.resumed) _persistCameraNow();
     // v5.8: on resume — re-check the auto-night (the sun does not wait).
     if (state == AppLifecycleState.resumed && mounted) {
       _checkAutoNight(context.read<AppState>());
+      unawaited(CarLink.collect(context.read<AppState>()));
       Timer(const Duration(seconds: 2), () {
         if (mounted) unawaited(FlybyAlarm.plan(context.read<AppState>()));
       });
-      if (_lifeWasPaused) {
-        _lifeWasPaused = false;
-        _checkMapAlive();
-      }
     }
   }
 
@@ -458,7 +424,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) setState(() => _locating = true);
     // v5.4: restore the last session FIRST — the map must open where the
     // user closed it. Preference order: saved camera → last GPS fix →
-    // fresh-install default (Paris).
+    // the whole world.
     final cam = state.lastCamera ?? state.lastGps;
     if (cam != null && !_restoredCamera) {
       setState(() {
@@ -510,6 +476,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // restart — that is how a phone without Google speech services keeps
     // talking after the user picks a voice in settings.
     state.addListener(_syncVoice);
+    unawaited(CarLink.collect(state));
     _syncFavorites();
     _voiceSig = '${state.locale.languageCode}|${state.voiceEngine}';
     // v5.8: load the speed-camera cache and keep it fresh — the app gets
@@ -558,13 +525,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final state = context.read<AppState>();
       state.deviceHeading = h;
       // During guidance the GPS course drives the arrow; the compass only
-      // rules in the idle mode. And the classic dot has nothing to rotate.
+      // rules in the idle mode.
       final navActive =
           state.navPhase == NavPhase.navigating ||
           state.navPhase == NavPhase.rerouting;
-      if (navActive || state.puckKind == PuckKind.dot) return;
-      // The next reading after the map has stopped turns the arrow.
-      if (engine.moving) return;
+      if (navActive) return;
       final prev = _lastAppliedHeading;
       var delta = (h - (prev ?? h + 999)).abs();
       if (delta > 180) delta = 360 - delta;
@@ -574,27 +539,74 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  String _puckSig = '';
+  String _puckSig = '-';
 
   void _syncPuck(AppState state) {
     final kind = state.puckKind;
-    final custom =
-        kind != PuckKind.dot && gpsReady && _hasRealFix && !navCam.live;
+    final shown = gpsReady && _hasRealFix;
     final navActive =
         state.navPhase == NavPhase.navigating ||
         state.navPhase == NavPhase.rerouting;
-    final dev = state.deviceHeading;
-    final bearing = (custom && !navActive && dev != null) ? dev : heading;
-    final sig = custom ? '$kind|$lat,$lon,$bearing' : '$kind';
+    // The camera of guidance moves the marker itself.
+    if (navCam.live) {
+      _puckSig = '';
+      return;
+    }
+    final dev = navActive ? null : state.deviceHeading;
+    final dot = kind == PuckKind.dot;
+    final bearing = dev ?? (dot && !navActive ? null : heading);
+    final sig = shown ? '$kind|$lat,$lon,$bearing,$_accuracy' : '';
     if (sig == _puckSig) return;
     _puckSig = sig;
-    engine.setPuck(
-      shown: custom,
-      kind: kind,
-      lat: lat,
-      lon: lon,
+    engine.over.showMe(
+      shown ? ml.LatLng(lat, lon) : null,
+      marker: dot ? null : 'lux-puck-${kind.name}',
       bearing: bearing,
+      accuracy: _accuracy,
     );
+  }
+
+  double _accuracy = 0;
+  DateTime _gotAt = DateTime(2000);
+
+  /// The last place known to a few metres.
+  (double, double, DateTime)? _sharp;
+
+  /// Under the ground only guesses come in, so the last good place counts:
+  /// that is the way in.
+  CarHere? _carHere() {
+    final now = DateTime.now();
+    if (_accuracy <= 40 && now.difference(_gotAt).inSeconds < 25) {
+      return (lat: lat, lon: lon, rough: false);
+    }
+    if (_sharp case (final a, final o, final at)?
+        when now.difference(at).inMinutes < 20) {
+      return (lat: a, lon: o, rough: true);
+    }
+    return _hasRealFix ? (lat: lat, lon: lon, rough: true) : null;
+  }
+
+  Future<void> _openCar() => showCarSheet(context, here: _carHere, onRoute: _walkToCar);
+
+  Future<void> _walkToCar(LuxPlace car) async {
+    await context.read<AppState>().setMode(TravelMode.foot);
+    if (mounted) await routeTo(car);
+  }
+
+  /// Keeps the place of the car after a drive, with a way to add the floor.
+  void _keepCar({bool tell = false}) {
+    final at = _carHere();
+    if (at == null) return;
+    unawaited(parkHere(context.read<AppState>(), at));
+    if (!tell) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(pt('carKept')),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 7),
+        action: SnackBarAction(label: pt('carAdd'), onPressed: _openCar),
+      ));
   }
 
   bool _farFromCamera(double la, double lo) {
@@ -614,6 +626,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       lon = lo;
       _hasRealFix = true;
       _locating = false;
+      _accuracy = f.accuracy;
+      _gotAt = DateTime.now();
+      if (f.accuracy <= 30) _sharp = (la, lo, _gotAt);
       // Without a usable course the marker keeps its last bearing.
       heading = f.heading ?? heading;
     }
@@ -654,7 +669,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _didInitialCenter = true;
       setState(() => followMe = true);
       _checkAutoNight(state);
-      _moveProgrammatic(() => engine.moveTo(ml.LatLng(la, lo)));
+      _moveProgrammatic(
+          () => engine.moveTo(ml.LatLng(la, lo), zoom: zoom0 < 5 ? 15 : null));
     }
   }
 
@@ -701,8 +717,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       const Duration(milliseconds: 1500),
       _persistCameraNow,
     );
-    _shotTimer?.cancel();
-    _shotTimer = Timer(const Duration(milliseconds: 1200), _grabShot);
   }
 
   void _persistCameraNow() {
@@ -783,8 +797,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static bool _isDarkStyle(MapStyle s) => mapStyleInfo(s).dark;
 
   void _checkAutoNight(AppState state) {
-    if (!state.autoNightOn || lat == 48.8566 && lon == 2.3522) {
-      // No GPS yet (or the fresh-install Paris default) — do not fight the
+    if (!state.autoNightOn || lat == _noLat && lon == _noLon) {
+      // No GPS yet (or a fresh install) — do not fight the
       // user's theme with a made-up position.
       return;
     }
@@ -851,8 +865,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _onNewWindow() {
     DLog.w('life', 'new window, guidance=${nav != null}');
-    _lifeWasPaused = false;
-    _reviveMapAfterWake();
   }
 
   /// Back on the map closes what is open and then steps aside.
@@ -892,10 +904,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     final covered = state.navPhase != NavPhase.idle;
     final extras = '${state.linesOn}|${state.airOn}|${state.fireOn}|'
-        '${state.trafficOn}|${state.streetOn}|$covered';
+        '${state.trafficOn}|${state.streetOn}|${state.chipsOn}|'
+        '${state.sightsOn}|$covered';
     if (_appliedExtras != extras) {
       _appliedExtras = extras;
       unawaited(engine.extras.set(
+        chips: state.chipsOn,
+        sights: state.sightsOn,
         lines: state.linesOn,
         air: state.airOn,
         fire: state.fireOn,
@@ -920,9 +935,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (_scrimSig != styleSig) {
       _scrimSig = styleSig;
       if (_everLoaded) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) _coverMap();
-        });
+        _coverMap();
       }
     }
     final bottomInset = MediaQuery.of(context).padding.bottom;
@@ -951,71 +964,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           Listener(
             onPointerDown: (_) {
               _didInitialCenter = true;
-              _touchCover();
-              _fling.down();
+              engine.placeNames.cancel();
+              engine.over.skipGrow();
             },
-            onPointerUp: (_) => _fling.up(),
-            onPointerCancel: (_) => _fling.up(),
             child: RepaintBoundary(
-            key: _mapKey,
-            child: ml.MapLibreMap(
-            // Looking for something to drag stalls every push.
-            dragEnabled: false,
-            // v6.1 WAKE FIX v2: the key bumps after every lock-screen wake —
-            // Flutter then builds a FRESH native map view. The native
-            // SurfaceView (the fast, hardware-composited path) is back for
-            // good — no more TextureView scroll lag.
-            key: ValueKey('lux-map-$_mapRev'),
+              key: _mapKey,
+              child: ml.MapLibreMap(
             styleString: engine.styleJson(state),
             initialCameraPosition:
-                _wakeCam ??
                 ml.CameraPosition(
                   target: ml.LatLng(_initCam?.lat ?? lat, _initCam?.lon ?? lon),
                   zoom: zoom0,
                 ),
             onMapCreated: (c) {
-              DLog.w('map', 'created rev=$_mapRev');
               engine.attach(c);
+              setState(() {});
             },
             onStyleLoadedCallback: () async {
               // The document is in; what follows is only decoration.
               _watchdog?.cancel();
               try {
-                await _fling.attach();
                 await engine.onStyleLoaded(state);
                 await _restoreOverlays(state);
                 _syncFavorites();
+                _puckSig = '-';
+                _syncPuck(state);
                 await navCam.style();
-                if (navCam.live) {
-                  _puckSig = '';
-                  _syncPuck(state);
-                  if (followMe && !navCam.following) await navCam.follow(true);
+                if (navCam.live && followMe && !navCam.following) {
+                  await navCam.follow(true);
                 }
               } catch (_) {}
               _markLoaded(styleSig);
             },
-            myLocationEnabled:
-                gpsReady &&
-                _hasRealFix &&
-                state.puckKind == PuckKind.dot &&
-                !navCam.live,
-            // v5.1: the native MapLibre location puck (blue dot with halo) —
-            // shown when the user keeps the classic dot; v5.6 replaces it
-            // with the chosen arrow / car / bike / person marker otherwise.
-            myLocationRenderMode: ml.MyLocationRenderMode.normal,
-            // v5: the native compass sits at the TOP-RIGHT corner (too high,
-            // per user feedback) — replaced by an in-theme button in the
-            // bottom-right control cluster.
-            compassEnabled: false,
-            attributionButtonMargins: const math.Point(-200, -200),
             minMaxZoomPreference:
                 const ml.MinMaxZoomPreference(null, kClosest),
-            trackCameraPosition: true,
-            rotateGesturesEnabled: true,
             onMapClick: _onMapTap,
             onMapLongClick: _onMapLongPress,
             // v5.4: remember the camera the moment the map settles — the
-            // next launch opens exactly here, not in Paris.
+            // next launch opens exactly here.
             onCameraIdle: _onCameraIdlePersist,
             onCameraMove: (pos) {
               if (navCam.following) {
@@ -1024,8 +1010,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 }
                 return;
               }
-              // Copying the picture of the map takes a frame or two.
-              _shotTimer?.cancel();
               _camTrack(pos);
               engine.onCameraMove();
               // v5.1: ANY camera movement that we did not start ourselves
@@ -1044,6 +1028,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
           ),
           ),
+          if (engine.view case final view?)
+            Positioned.fill(child: OverMapLayer(map: view, over: engine.over)),
 
           if (_scrimUp)
             Positioned.fill(
@@ -1052,22 +1038,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   opacity: _scrimSolid ? 1 : 0,
                   duration: const Duration(milliseconds: 340),
                   curve: Curves.easeOut,
-                  child: _wakeShot && _shot != null
-                      ? RawImage(image: _shot, fit: BoxFit.fill)
-                      : DecoratedBox(
-                          decoration:
-                              BoxDecoration(color: _scrimColor(state)),
-                        ),
+                  child: _shot == null
+                      ? ColoredBox(color: _scrimColor(state))
+                      : RawImage(image: _shot, fit: BoxFit.fill),
                 ),
               ),
             ),
 
           // First-launch boot screen while the hosted style loads.
-          if (!_everLoaded && waiting && !_wakeShot)
+          if (!_everLoaded && waiting)
             Positioned.fill(child: _MapBoot(theme: t)),
 
           // Subsequent style switches.
-          if (waiting && _everLoaded)
+          if (waiting && _everLoaded && _shot == null)
             Positioned(
               top: 0,
               left: 0,
@@ -1135,7 +1118,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       children: [
                         Row(
                           children: [
-                            Expanded(child: _SearchPill(onTap: _openSearch)),
+                            Expanded(child: _SearchPill(
+                              onTap: _openSearch,
+                              text: _found?.heading,
+                              onClear: _closeFound,
+                            )),
                             const SizedBox(width: 8),
                             RoundFab(
                               icon: Symbols.tune_rounded,
@@ -1254,8 +1241,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               state.destination == null)
             Positioned(
               left: 12,
-              bottom: 240 + bottomInset,
-              child: _ScaleBar(engine: engine),
+              bottom: clusterBottom,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CarButton(spot: state.spot, onTap: _openCar),
+                  const SizedBox(height: 10),
+                  _ScaleBar(engine: engine),
+                ],
+              ),
             ),
 
           if (measuring)
@@ -1288,22 +1282,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     onTap: () => openLuxPage(context, const DataPage()),
                   ),
                 ],
-              ),
-            ),
-
-          // Travel mode capsule (bottom-left, above the panel).
-          if (state.navPhase == NavPhase.idle &&
-              state.destination == null &&
-              !measuring)
-            Positioned(
-              left: 12,
-              bottom: 18 + bottomInset,
-              child: _ModeCapsule(
-                mode: state.mode,
-                onPick: (m) async {
-                  state.setMode(m);
-                  await _rebuildForMode();
-                },
               ),
             ),
 
@@ -1346,6 +1324,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 onEdit: _editRoute,
                 onSteps: _openSteps,
                 onParking: _parkingAtEnd,
+                onCar: _openCar,
                 onWhenGo: !LiveTraffic.on || state.mode != TravelMode.car
                     ? null
                     : () => showWhenSheet(context, state.routeLine),
@@ -1408,9 +1387,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: Offstage(
                 offstage: _foundAside,
                 child: FoundSheet(
+                key: ObjectKey(f),
                 list: f,
                 color: _foundColor,
                 onClose: _closeFound,
+                onShown: (l) => unawaited(engine.setFound(l, chip: _foundChip)),
                 onOpen: _openFound,
                 onRoute: (p) {
                   _closeFound();
@@ -1441,7 +1422,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _showFound(FoundList f) async {
     final state = context.read<AppState>();
     final style = state.renderedStyle;
-    final chip = chipOf(_foundClass[f.kind] ?? f.kind);
+    final chip = chipNear(_foundClass[f.kind] ?? f.kind) ?? 'a-poi';
     final pal = CartoPalette.of(dark: style.isDark, plain: style.plain);
     final color = pal.chipText(chip);
     setState(() {
@@ -1451,17 +1432,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _foundColor = Color(int.parse('FF${color.substring(1)}', radix: 16));
     });
     _didInitialCenter = true;
-    await engine.setFound(f.places,
-        icon: '$chip${chipTagFor(style)}',
-        color: color,
-        halo: pal.halo);
+    await engine.setFound(f.places, chip: chip);
     if (!mounted) return;
     final me = state.lastGps;
     final h = MediaQuery.sizeOf(context).height;
     await _moveProgrammatic(() => engine.fitPoints([
-          for (final p in f.places.take(6)) [p.lat, p.lon],
+          for (final p in f.places.take(f.title == null ? 6 : 4)) [p.lat, p.lon],
           if (me != null) [me.lat, me.lon],
-        ], bottom: h * 0.46 + 24));
+        ], bottom: h * 0.5 + 24));
   }
 
   void _closeFound() {
@@ -1532,6 +1510,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _openLink(String raw) async {
     if (raw == FlybyAlarm.link) {
       await openLuxPage<void>(context, OverheadPage(spots: _skySpots));
+      return;
+    }
+    if (raw == CarLink.link) {
+      Navigator.of(context).popUntil((r) => r.isFirst);
+      await CarLink.collect(context.read<AppState>());
+      if (mounted) await _openCar();
       return;
     }
     if (Desk.read(raw) case (final to, final mode)?) {
@@ -1611,21 +1595,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     SchedulerBinding.instance.removeTimingsCallback(_onTimings);
     _bearing.dispose();
-    _scrimGuard?.cancel();
     _compassSub?.cancel();
     _boundState?.removeListener(_syncFavorites);
     _boundState?.removeListener(_syncVoice);
     _followDebounce?.cancel();
     _camSaveDebounce?.cancel();
-    _shotTimer?.cancel();
-    _shot?.dispose();
     _gpsSaveDebounce?.cancel();
     _watchdog?.cancel();
     _scrimTimer?.cancel();
+    _shot?.dispose();
     _notifThrottle?.cancel();
     _autoNightTimer?.cancel();
     _blind?.cancel();
     transitRide?.dispose();
+    navCam.dispose();
     engine.disposeEngine();
     location.dispose();
     super.dispose();

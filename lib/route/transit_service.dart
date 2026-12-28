@@ -26,7 +26,7 @@ class TransitService {
   final http.Client _client;
 
   static const _base = 'https://api.transitous.org';
-  static const _ua = {'User-Agent': 'Navigo/5.7 (Android; navigator app)'};
+  static const _ua = {'User-Agent': 'nav/1.0'};
 
   /// Fallback palette for feeds that ship no routeColor (line name drives
   /// the pick — stable per line, premium-looking on every theme).

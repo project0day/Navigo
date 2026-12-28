@@ -24,8 +24,7 @@ class PlaceIndex {
                 subtitle: '${r['town'] ?? ''}',
                 lat: lat,
                 lon: lon,
-                kind: r['kind'] == 'poi' ? 'poi' : 'place',
-                category: type,
+                                category: type,
                 distanceKm: near == null
                     ? null
                     : distanceM(near.lat, near.lon, lat, lon) / 1000,

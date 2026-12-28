@@ -3,7 +3,6 @@ import java.io.FileInputStream
 
 plugins {
     id("com.android.application")
-    id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
@@ -17,31 +16,17 @@ if (keystorePropertiesFile.exists()) {
 android {
     namespace = "com.navigo.navigo"
     compileSdk = flutter.compileSdkVersion
-    // The version maplibre_gl asks for.
-    ndkVersion = "28.2.13676358"
+    ndkVersion = flutter.ndkVersion
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_11
-        targetCompatibility = JavaVersion.VERSION_11
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
         // Required by flutter_local_notifications (java.time on minSdk 24).
         isCoreLibraryDesugaringEnabled = true
     }
 
-    kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_11.toString()
-    }
-
-    // play-services-location 21.4.0 ships Kotlin 2.3 metadata which the
-    // project's Kotlin 2.1 compiler cannot read; 21.3.0 is metadata-compatible.
-    configurations.all {
-        resolutionStrategy {
-            force("com.google.android.gms:play-services-location:21.3.0")
-        }
-    }
-
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.navigo.navigo"
+        applicationId = "com.navigo.fresh"
         // v9: single-ABI is enforced by the build command
         // (`flutter build apk --target-platform android-arm64 --split-per-abi`);
         // a hard ndk abiFilters here CONFLICTS with the splits config
@@ -93,6 +78,12 @@ android {
     }
 }
 
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
 flutter {
     source = "../.."
 }
@@ -106,10 +97,6 @@ flutter {
 
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
-    // Same artifact maplibre_gl ships; needed to compile ZoomFling.
-    implementation("org.maplibre.gl:android-sdk-opengl:13.5.0")
-    // Same version maplibre_gl uses; needed to compile SatTiles.
-    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     testImplementation("junit:junit:4.13.2")
     // Offline routing engine, MIT: github.com/abrensch/brouter
     implementation(files("libs/brouter-1.7.11-ro.jar"))

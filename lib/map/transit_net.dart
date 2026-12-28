@@ -5,6 +5,7 @@ import 'dart:math' as math;
 
 import 'package:path_provider/path_provider.dart';
 
+import '../offline/pack.dart';
 import '../route/overpass.dart';
 
 enum NetKind { rail, bus }
@@ -53,6 +54,13 @@ class TransitNet {
     final key = _key(k, x, y);
     final hit = _mem[key];
     if (hit != null && !hit.old) return hit;
+    if (await RegionPacks.I.text(k.name, '${x}_$y') case final own?) {
+      return _keep(
+          key,
+          own.isEmpty
+              ? const NetTile({}, {}, [])
+              : await Isolate.run(() => NetTile.decode(own)));
+    }
     final file = await _file(key);
     var old = hit;
     if (old == null && file != null && await file.exists()) {
@@ -261,11 +269,13 @@ class NetTile {
     }, stops);
   }
 
-  String encode() => jsonEncode({
+  /// [short] writes each point as the way from the one before.
+  String encode({bool short = false}) => jsonEncode({
+        if (short) 'd': 1,
         'v': 2,
         'w': {
           for (final w in ways.entries)
-            '${w.key}': [for (final v in w.value) (v * 1e6).round()],
+            '${w.key}': _steps([for (final v in w.value) (v * 1e6).round()], short),
         },
         'l': [
           for (final l in lines.entries)
@@ -274,14 +284,26 @@ class NetTile {
         's': [for (final s in stops) [s.name, s.mode, s.lat, s.lon, s.mark]],
       });
 
+  static List<int> _steps(List<int> v, bool short) => !short
+      ? v
+      : [for (var i = 0; i < v.length; i++) i < 2 ? v[i] : v[i] - v[i - 2]];
+
+  static List<double> _points(List<dynamic> v, bool short) {
+    if (!short) return [for (final p in v) (p as num) / 1e6];
+    final at = [0, 0];
+    return [
+      for (var i = 0; i < v.length; i++)
+        (at[i & 1] += (v[i] as num).toInt()) / 1e6,
+    ];
+  }
+
   static NetTile decode(String text, {bool late = false}) {
     final j = jsonDecode(text) as Map<String, dynamic>;
+    final short = j['d'] == 1;
     return NetTile(
       {
         for (final w in (j['w'] as Map).entries)
-          int.parse(w.key as String): [
-            for (final v in w.value as List) (v as num) / 1e6,
-          ],
+          int.parse(w.key as String): _points(w.value as List, short),
       },
       {
         for (final l in j['l'] as List)

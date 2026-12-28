@@ -46,25 +46,8 @@ extension _HomeGuide on _HomeScreenState {
     if (under == state.inTunnel || _tunnelBusy) return;
     _tunnelBusy = true;
     DLog.w('nav', 'tunnel=$under at ${n.s.round()}m');
-    final before = state.renderedStyle;
-    final old = _shot;
-    if (!state.mapStyle.isDark && !state.nightShade) {
-      await _grabShot();
-    }
     _tunnelBusy = false;
-    if (!mounted || nav == null) return;
     state.setTunnel(under);
-    if (state.renderedStyle != before &&
-        _shot != null &&
-        !identical(_shot, old) &&
-        !_scrimUp) {
-      // The last picture melts into the new one.
-      _update(() {
-        _scrimUp = true;
-        _scrimSolid = true;
-        _wakeShot = true;
-      });
-    }
   }
 
   void _showGuide(NavSession n, NavFix f, AppState state) {
@@ -73,6 +56,7 @@ extension _HomeGuide on _HomeScreenState {
     state.speedKmh = n.speed * 3.6;
     state.speedLimitKmh = off ? null : limits.at(n.s);
     _watchCams(n, state, off);
+    if (!off) _foretell(n);
     if (transitRide == null) {
       _watchSun(n, state, off);
       _watchTraffic(n, state, off);
@@ -265,7 +249,11 @@ extension _HomeGuide on _HomeScreenState {
     final state = context.read<AppState>();
     if (state.routeLine.length < 2 || state.destination == null) return;
     if (!_originIsDevice(state)) return;
-    if (state.mode == TravelMode.car) unawaited(state.setCar(null));
+    // Driving off from where it stood; a drive from elsewhere leaves it.
+    if (state.car case final c? when state.mode == TravelMode.car &&
+        distanceM(lat, lon, c.lat, c.lon) < (state.spot?.rough ?? false ? 500 : 250)) {
+      unawaited(state.setCar(null));
+    }
     LuxRoute? r = state.selectedAlt < _variants.length
         ? _variants[state.selectedAlt]
         : null;
@@ -323,6 +311,7 @@ extension _HomeGuide on _HomeScreenState {
     NavNotifications.requestPermissions();
     location.guide(true);
     unawaited(PlaceIndex.hold(true));
+    voice?.prepare([S.of('arrived'), S.of('slowDown'), if (state.routeStops.isNotEmpty) S.of('stopReached')]);
     _take(NavFix(lat: lat, lon: lon, time: DateTime.now()));
     NavNotifications.allowPip(true);
     if (navCam.live) await navCam.follow(true);
@@ -377,6 +366,15 @@ extension _HomeGuide on _HomeScreenState {
     }
   }
 
+  /// The voice needs a while for a line, so it is told in good time.
+  void _foretell(NavSession n) {
+    final now = DateTime.now();
+    if (now.difference(_foretold).inSeconds < 5) return;
+    _foretold = now;
+    final metric = context.read<AppState>().metric;
+    voice?.prepare([for (final p in n.coming()) promptText(p, metric: metric)]);
+  }
+
   void _prompt(NavPrompt p) {
     final state = context.read<AppState>();
     final text = promptText(p, metric: state.metric);
@@ -392,6 +390,14 @@ extension _HomeGuide on _HomeScreenState {
     if (state.hapticsOn && p.kind == PromptKind.now) {
       HapticFeedback.mediumImpact();
     }
+  }
+
+  /// Heard once a while, however often the route changes.
+  void _sayLost(String text) {
+    final now = DateTime.now();
+    if (now.difference(_lostSaid).inSeconds < 40) return;
+    _lostSaid = now;
+    voice?.speak(text, level: VoiceLevel.info);
   }
 
   Future<void> _reroute() async {
@@ -419,8 +425,10 @@ extension _HomeGuide on _HomeScreenState {
       unawaited(navCam.route(r.line));
       final now = _lastFix!;
       _guide(now, st);
+      _sayLost(pt('rerouted'));
     } catch (e) {
       DLog.w('nav', 'reroute failed $e');
+      if (mounted && nav == n && n.offRoute) _sayLost(S.of('offRouteNow'));
       if ('$e'.contains('Failed host lookup')) n.rerouteUnreachable(f.time);
       _offline = true;
     } finally {
@@ -495,16 +503,10 @@ extension _HomeGuide on _HomeScreenState {
     st.camAlert = null;
     st.sunAlert = null;
     if (st.mode == TravelMode.car && _hasRealFix) {
-      unawaited(st.setCar(LuxPlace(
-        name: pt('myCar'),
-        subtitle: st.destination?.name ?? '',
-        lat: lat,
-        lon: lon,
-        icon: 'car',
-        category: 'parking',
-      )));
+      _keepCar();
     }
     st.arrive();
+    if (st.destination case final to?) engine.over.pulse(ml.LatLng(to.lat, to.lon));
     voice?.speak(S.of('arrived'), level: VoiceLevel.now);
     if (st.hapticsOn) HapticFeedback.heavyImpact();
     unawaited(_endGuidance().then((_) => engine.zoomTo(16.4)));
@@ -620,6 +622,12 @@ extension _HomeGuide on _HomeScreenState {
         state.drivenMeters,
         DateTime.now().difference(state.navStartedAt!).inSeconds.toDouble(),
       );
+      // Parked before the very end: guidance is closed near the goal.
+      if (state.mode == TravelMode.car &&
+          state.drivenMeters > 300 &&
+          state.remainingMeters < 1000) {
+        _keepCar(tell: true);
+      }
     }
     await _endGuidance();
     if (!mounted) return;

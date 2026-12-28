@@ -274,6 +274,8 @@ class Space {
               lat.toDouble(),
               lon.toDouble(),
               place.split(',').first,
+              id: '${r['id'] ?? ''}',
+              orbit: '${((r['mission'] as Map?)?['orbit'] as Map?)?['abbrev'] ?? ''}',
             ),
       ];
 
@@ -288,7 +290,7 @@ class Space {
     try {
       final now = DateTime.now().toUtc();
       return readLaunches(utf8.decode(b))
-          .where((l) => now.difference(l.at).inMinutes < 20)
+          .where((l) => now.difference(l.at).inMinutes < 130)
           .toList();
     } catch (e) {
       DLog.w('sky', 'launches $e');
@@ -299,8 +301,11 @@ class Space {
 
 class Launch {
   const Launch(this.rocket, this.payload, this.at, this.exact, this.lat,
-      this.lon, this.place);
+      this.lon, this.place, {this.id = '', this.orbit = ''});
   final String rocket, payload, place;
+
+  /// Its number in the calendar and the kind of orbit it goes to.
+  final String id, orbit;
   final DateTime at;
 
   /// The hour is known, not only the day or month.

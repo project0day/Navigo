@@ -8,7 +8,6 @@ import android.os.Process
 import android.util.Log
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
-import org.maplibre.android.storage.FileSource
 import java.io.File
 import java.text.Normalizer
 import java.util.concurrent.Executors
@@ -81,48 +80,50 @@ class PlaceIndex(private val context: Context, messenger: BinaryMessenger) {
         }
     }
 
-    private fun scan() {
-        val file = File(FileSource.getResourcesCachePath(context), "mbgl-offline.db")
-        if (!file.exists()) return
-        val t0 = System.currentTimeMillis()
-        val todo = ArrayList<IntArray>()
-        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { src ->
-            src.rawQuery("SELECT id, x, y FROM tiles WHERE z = $ZOOM", null).use { c ->
-                while (c.moveToNext()) todo.add(intArrayOf(c.getInt(0), c.getInt(1), c.getInt(2)))
-            }
-            val seen = HashSet<Long>()
-            db.rawQuery("SELECT x, y FROM done WHERE z = $ZOOM", null).use { c ->
-                while (c.moveToNext()) seen.add(c.getLong(0) shl 32 or c.getLong(1))
-            }
-            todo.removeAll { (it[1].toLong() shl 32 or it[2].toLong()) in seen }
-            var names = 0
-            for (part in todo.chunked(12)) {
-                if (hold) return
-                // Short reads: the map writes to the same file.
-                val raw = ArrayList<Triple<ByteArray, Int, Int>>()
-                src.rawQuery(
-                    "SELECT data, x, y FROM tiles WHERE id IN (${part.joinToString { "${it[0]}" }})", null
-                ).use { c ->
-                    while (c.moveToNext()) {
-                        c.getBlob(0)?.let { raw.add(Triple(it, c.getInt(1), c.getInt(2))) }
-                    }
-                }
-                val items = raw.flatMap { (b, x, y) ->
-                    if (picture(b)) emptyList()
-                    else runCatching { TileNames.read(b, ZOOM, x, y) }.getOrDefault(emptyList())
-                }
-                store(items, raw.filterNot { picture(it.first) })
-                names += items.size
-                Thread.sleep(25)
-            }
-            if (todo.isNotEmpty()) {
-                Log.i(TAG, "tiles=${todo.size} names=$names ${System.currentTimeMillis() - t0}ms")
-            }
+    /** The folder of the basemap among those of other tiles. */
+    private fun isGround(dir: File): Boolean {
+        val some = File(dir, "$ZOOM").walk().maxDepth(3).filter { it.extension == "pbf" }.take(6)
+        return some.any {
+            String(TileNames.unpack(it.readBytes()), Charsets.ISO_8859_1).contains("transportation")
         }
     }
 
-    private fun picture(b: ByteArray) =
-        b.size < 4 || b[0] == 0x89.toByte() || b[0] == 0xFF.toByte() || b[0] == 'R'.code.toByte()
+    private fun scan() {
+        val t0 = System.currentTimeMillis()
+        val seen = HashSet<Long>()
+        db.rawQuery("SELECT x, y FROM done WHERE z = $ZOOM", null).use { c ->
+            while (c.moveToNext()) seen.add(c.getLong(0) shl 32 or c.getLong(1))
+        }
+        val todo = ArrayList<Triple<File, Int, Int>>()
+        val folders = File(context.noBackupFilesDir, "tiles").listFiles().orEmpty()
+        for (dir in folders) {
+            if (!dir.name.startsWith("tiles-") || !runCatching { isGround(dir) }.getOrDefault(false)) continue
+            for (col in File(dir, "$ZOOM").listFiles().orEmpty()) {
+                val x = col.name.toIntOrNull() ?: continue
+                for (f in col.listFiles().orEmpty()) {
+                    if (f.extension != "pbf") continue
+                    val y = f.nameWithoutExtension.toIntOrNull() ?: continue
+                    if (seen.add(x.toLong() shl 32 or y.toLong())) todo.add(Triple(f, x, y))
+                }
+            }
+        }
+        var names = 0
+        for (part in todo.chunked(12)) {
+            if (hold) return
+            val raw = part.mapNotNull { (f, x, y) ->
+                runCatching { Triple(f.readBytes(), x, y) }.getOrNull()
+            }
+            val items = raw.flatMap { (b, x, y) ->
+                runCatching { TileNames.read(b, ZOOM, x, y) }.getOrDefault(emptyList())
+            }
+            store(items, raw)
+            names += items.size
+            Thread.sleep(25)
+        }
+        if (todo.isNotEmpty()) {
+            Log.i(TAG, "tiles=${todo.size} names=$names ${System.currentTimeMillis() - t0}ms")
+        }
+    }
 
     private fun store(items: List<TileNames.Item>, tiles: List<Triple<ByteArray, Int, Int>>) {
         db.beginTransactionNonExclusive()

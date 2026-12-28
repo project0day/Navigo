@@ -8,8 +8,8 @@
 ///     cached on the device exactly the way OsmAnd does it.
 ///
 /// Mirrors are tried in order until one answers; a global gap between
-/// requests keeps us a good citizen of the free endpoints, and a backoff
-/// after a full failure prevents hammering during tunnels / outages.
+/// requests keeps us a good citizen of the free endpoints, and one that
+/// failed is left alone for a while.
 library;
 
 import 'dart:async';
@@ -17,24 +17,30 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
+import '../core/dlog.dart';
+
 class Overpass {
   Overpass();
 
   static const List<String> _mirrors = [
-    'https://overpass-api.de/api/interpreter',
     'https://overpass.kumi.systems/api/interpreter',
     'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
     'https://overpass.private.coffee/api/interpreter',
   ];
 
   static const _headers = {
-    'User-Agent': 'Navigo/5.8 (navigator; personal use)',
+    'User-Agent': 'nav/1.0',
     'Content-Type': 'application/x-www-form-urlencoded',
   };
 
   DateTime _lastCall = DateTime.fromMillisecondsSinceEpoch(0);
-  DateTime _blackoutUntil = DateTime.fromMillisecondsSinceEpoch(0);
-  int _next = 0;
+
+  /// The server that answered last goes first; shared by every client.
+  static int _next = 0;
+  static final Map<String, DateTime> _resting = {};
+
+  static bool _rests(String url) =>
+      _resting[url]?.isAfter(DateTime.now()) ?? false;
 
   /// v6.7: collapsed per QUERY STRING, not globally. One shared slot used
   /// to hand the running request's payload to EVERY concurrent caller — the
@@ -57,14 +63,17 @@ class Overpass {
   }
 
   Future<dynamic> _query(String ql, Duration minGap) async {
-    if (DateTime.now().isBefore(_blackoutUntil)) return null;
+    if (_mirrors.every(_rests)) return null;
     final wait = _lastCall.add(minGap).difference(DateTime.now());
     if (wait > Duration.zero) {
       await Future<void>.delayed(wait);
     }
-    var lastErr = '';
+    final why = <String>[];
+    final first = _next;
     for (var i = 0; i < _mirrors.length; i++) {
-      final url = _mirrors[(_next + i) % _mirrors.length];
+      final at = (first + i) % _mirrors.length, url = _mirrors[at];
+      if (_rests(url)) continue;
+      var pause = const Duration(seconds: 60);
       _lastCall = DateTime.now();
       try {
         final client = HttpClient()..connectionTimeout = const Duration(seconds: 12);
@@ -77,23 +86,20 @@ class Overpass {
         final body = await res.transform(utf8.decoder).join();
         client.close(force: true);
         if (res.statusCode == 200 && body.isNotEmpty && body[0] == '{') {
-          _next = (_next + i + 1) % _mirrors.length; // round-robin the winner
+          _next = at;
           return body.length > 200000
               ? await Isolate.run(() => jsonDecode(body))
               : jsonDecode(body);
         }
-        lastErr = 'HTTP ${res.statusCode}';
+        why.add('${Uri.parse(url).host} ${res.statusCode}');
+        final asked = int.tryParse(res.headers.value('retry-after') ?? '');
+        if (asked != null) pause = Duration(seconds: asked.clamp(60, 900));
       } catch (e) {
-        lastErr = e.toString();
+        why.add('${Uri.parse(url).host} ${e.runtimeType}');
       }
+      _resting[url] = DateTime.now().add(pause);
     }
-    // Every mirror failed — cool down before the next attempt.
-    _blackoutUntil = DateTime.now().add(const Duration(seconds: 60));
-    assert(() {
-      // ignore: avoid_print
-      print('[Navigo] Overpass failed: $lastErr');
-      return true;
-    }());
+    DLog.w('osm', 'no answer: ${why.join(', ')}');
     return null;
   }
 }

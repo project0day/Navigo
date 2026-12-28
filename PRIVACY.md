@@ -34,8 +34,8 @@ name, account or advertising identifier is sent.
 
 | Purpose | What is sent | Services |
 |---|---|---|
-| Map and aerial images | The area on the screen | OpenFreeMap, Esri, IGN and other national mapping agencies |
-| Search and addresses | The search text, a point on the map | Photon, Nominatim, Base Adresse Nationale and other public French registers, Overpass |
+| Map and aerial images | The area on the screen | OpenFreeMap, Esri and national mapping agencies |
+| Search and addresses | The search text, a point on the map | Photon, Nominatim, Overpass, public address and place registers of the country |
 | Routes | Start, stops and destination | OSRM and Valhalla servers of FOSSGIS e.V. and the OSRM project |
 | Public transport | Start, destination and time | Transitous |
 | Live traffic, detours, charging stations, web sites of places | The area on the screen, the line of your route, the place you opened | TomTom, through our relay; public road offices |

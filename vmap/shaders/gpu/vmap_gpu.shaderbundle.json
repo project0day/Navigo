@@ -1,0 +1,66 @@
+{
+  "MapVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/map.vert"
+  },
+  "MapWideVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/map_wide.vert"
+  },
+  "MapFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/map.frag"
+  },
+  "BuildingVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/building.vert"
+  },
+  "BuildingFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/building.frag"
+  },
+  "StencilVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/stencil.vert"
+  },
+  "StencilFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/stencil.frag"
+  },
+  "TerrainVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/terrain.vert"
+  },
+  "GlobeVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/globe.vert"
+  },
+  "GlobeFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/globe.frag"
+  },
+  "TerrainFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/terrain.frag"
+  },
+  "HeatVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/heat.vert"
+  },
+  "HeatFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/heat.frag"
+  },
+  "SdfVertex": {
+    "type": "vertex",
+    "file": "shaders/gpu/sdf.vert"
+  },
+  "SdfFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/sdf.frag"
+  },
+  "CompositeFragment": {
+    "type": "fragment",
+    "file": "shaders/gpu/composite.frag"
+  }
+}

@@ -1,0 +1,525 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import '../style/expr.dart';
+
+import '../platform.dart';
+import '../style/style_model.dart';
+import '../camera/subdivide.dart';
+import 'tessellate.dart';
+import 'built_tile.dart' show tileExtent;
+import 'gpu_geometry.dart';
+import 'tile_shapes.dart';
+import 'typed_buffer.dart';
+
+/// One tile's fill and line layers as a single stream the GPU draws in one
+/// call per [segments] entry: every layer's geometry in the style's order,
+/// each vertex naming its style slot, so the tile comes out in order and a
+/// frame changes only the slots' paint.
+///
+/// A vertex is four floats, every one exact, so the shader can unpack them
+/// with arithmetic alone: OpenGL ES 2 shaders have no integers or bit
+/// operations.
+/// - x, as [GpuGeometry.packPosition] codes it, plus the slot within its
+///   segment above it;
+/// - y the same way, [northPole] or [southPole] for a fill's vertex at one,
+///   plus above it the kind, plus [_kinds] times where a line vertex sits
+///   across it, a [LineMesher] edge, or which way a circle faces, plus
+///   [_moved] when the last float is an offset;
+/// - a line vertex's extrusion from its centre line, x and y in 1/128ths
+///   plus 2048, the second times 4096, or a circle's corner;
+/// - the distance along the line in tile units, for a gradient line its
+///   share of the whole line times [progressSpan], for an offset line drawn
+///   without either its sideways vector, packed as the extrusion is, and
+///   for a circle its blur.
+///
+/// A [wide] stream has a fifth, for lines that need two of the last: an
+/// offset line's sideways vector, or a dashed gradient line's share.
+class GpuStream extends GpuGeometry {
+  GpuStream(
+    super.vertices,
+    super.indices,
+    this.slots,
+    this.segments,
+    this.layerFirst, {
+    Int32List? outlines,
+    this.wide = false,
+  }) : outlines = outlines ?? Int32List(0);
+
+  /// Whether each vertex has a fifth float.
+  final bool wide;
+
+  int get stride => (wide ? wideFloats : floatsPerVertex) * 4;
+
+  /// The outlines of fills, drawn as one pixel lines through the fills'
+  /// own vertices, after the triangles in [indices]: per run of them, its
+  /// style layer, the segment whose slots it reads, its first index and
+  /// its index count, two indices a line.
+  final Int32List outlines;
+
+  /// For each of the style's paint layers, the first index of its geometry,
+  /// and one more entry for the end: a run of the style's layers is the
+  /// indices from its first layer's entry to the entry after its last.
+  final Int32List layerFirst;
+
+  static const floatsPerVertex = 4, wideFloats = 5;
+
+  /// The codes of a y at a pole, below and above every other.
+  static const northPole = 0, southPole = GpuGeometry.positionCodes - 1;
+
+  static const _kinds = 7, _moved = 49;
+
+  /// Per slot: the style layer it paints and the feature values its paint
+  /// reads, null when it reads none.
+  final List<(int, Map<String, Object?>?)> slots;
+
+  /// Per draw, [segmentLength] numbers: first index, index count and the
+  /// first slot it uses.
+  final Int32List segments;
+
+  static const segmentLength = 3;
+
+  /// Slots one draw can name, the size of the shader's slot table.
+  static const slotsPerDraw = 80;
+
+  /// The packed form of a 2D vector for the shader.
+  static double packPair(double x, double y) {
+    int q(double v) => ((v * 128).round().clamp(-2048, 2047)) + 2048;
+    return (q(x) + q(y) * 4096).toDouble();
+  }
+
+  static const fill = 0,
+      line = 1,
+      patterned = 2,
+      circle = 3,
+      patternedLine = 4,
+      gradientLine = 5,
+      heat = 6;
+
+  static bool isLine(int kind) =>
+      kind == line || kind == patternedLine || kind == gradientLine;
+
+  /// The kind [layer] is drawn as, or -1 for one the stream leaves out.
+  static int kindOf(PaintLayer layer) => switch (layer) {
+    FillLayer(pattern: null, extruded: false) => fill,
+    FillLayer(extruded: false) => patterned,
+    CircleLayer() => circle,
+    HeatmapLayer() => heat,
+    LineLayer(pattern: null, gradient: null) => line,
+    LineLayer(gradient: null) => patternedLine,
+    LineLayer() => gradientLine,
+    _ => -1,
+  };
+
+  /// What a gradient line's distance along it is at its end.
+  static const progressSpan = LineMesher.shareSpan;
+
+  List<Object?> toMessage() => [
+    pack(vertices),
+    pack(indices),
+    [
+      for (final (layer, props) in slots) [layer, props],
+    ],
+    segments,
+    layerFirst,
+    outlines,
+    wide,
+    indexSize,
+  ];
+
+  static GpuStream fromMessage(List<Object?> m) => GpuStream(
+    unpackFloats(m[0]!),
+    unpackIndices(m[1]!, m[7]! as int),
+    [
+      for (final s in m[2]! as List)
+        ((s as List)[0]! as int, (s[1] as Map?)?.cast<String, Object?>()),
+    ],
+    ownInts(m[3]! as Int32List),
+    ownInts(m[4]! as Int32List),
+    outlines: ownInts(m[5]! as Int32List),
+    wide: m[6]! as bool,
+  );
+
+  /// Builds the stream for [shapes] in [sheet]'s layer order, leaving out
+  /// the layers the GPU does not draw: extrusions and symbols. Every shape
+  /// is made into triangles right where the stream keeps them.
+  ///
+  /// With [fillCells], fills are cut along a grid of that many cells across
+  /// the tile, for the globe to bend them. With [north] or [south] the tile
+  /// is at that end of the world.
+  static GpuStream? build(
+    StyleSheet sheet,
+    List<TileShapes> shapes, {
+    double zoom = 0,
+    int fillCells = 0,
+    bool north = false,
+    bool south = false,
+  }) {
+    final byBucket = <int, List<TileShapes>>{};
+    for (final s in shapes) {
+      if (!s.isEmpty) (byBucket[s.bucket] ??= []).add(s);
+    }
+    var vertices = 0, indices = 0;
+    var wide = false;
+    for (final layer in sheet.layers) {
+      final kind = kindOf(layer);
+      final drawn = byBucket[layer.bucket];
+      if (kind < 0 || drawn == null) continue;
+      var points = 0;
+      for (final s in drawn) {
+        points += s.pointCount;
+      }
+      final (v, i) = isLine(kind)
+          ? (_lineVertices, _lineIndices)
+          : kind == circle || kind == heat
+          ? (4, 6)
+          : (1, _outlined(layer) ? 5 : 3);
+      vertices += points * v;
+      indices += points * i;
+      final bucket = sheet.buckets[layer.bucket];
+      wide |=
+          isLine(kind) &&
+          bucket.dashed &&
+          (bucket.offset || _dashedRamp(layer));
+    }
+    if (vertices == 0) return null;
+    final writer = _StreamWriter(
+      wide,
+      vertices,
+      indices,
+      north: north,
+      south: south,
+    );
+    final context = EvalContext()..zoom = zoom;
+    final layerFirst = Int32List(sheet.layers.length + 1);
+    for (var p = 0; p < sheet.layers.length; p++) {
+      layerFirst[p] = writer.out.indexCount;
+      final layer = sheet.layers[p];
+      final kind = kindOf(layer);
+      if (kind < 0) continue;
+      final bucket = sheet.buckets[layer.bucket];
+      for (final s in byBucket[layer.bucket] ?? const <TileShapes>[]) {
+        if (kind == circle || kind == heat) {
+          writer.points(p, kind, layer, s, context);
+        } else if (fillCells > 0 && !isLine(kind)) {
+          writer.cutFills(p, kind, bucket, s, tileExtent / fillCells);
+        } else {
+          writer.shapes(p, kind, layer, bucket, s);
+        }
+      }
+    }
+    layerFirst[sheet.layers.length] = writer.out.indexCount;
+    return writer.finish(layerFirst);
+  }
+
+  /// About what a point of a line takes, to make room once.
+  static const _lineVertices = 4, _lineIndices = 9;
+
+  static bool _outlined(PaintLayer layer) =>
+      layer is FillLayer && layer.outline != null;
+
+  /// Whether [layer] draws dashes over a gradient, by a line's distance and
+  /// its share both.
+  static bool _dashedRamp(PaintLayer layer) =>
+      layer is LineLayer &&
+      layer.gradient != null &&
+      (layer.dash != null || layer.dashChoices.isNotEmpty);
+}
+
+/// Writes a [GpuStream] layer by layer, starting a segment where the slots
+/// one draw can name run out.
+class _StreamWriter implements MeshSink {
+  _StreamWriter(
+    this.wide,
+    int vertices,
+    int indices, {
+    required this.north,
+    required this.south,
+  }) : out = GeometryWriter(
+         wide ? GpuStream.wideFloats : GpuStream.floatsPerVertex,
+         vertices,
+         indices,
+       );
+
+  final bool wide, north, south;
+  final GeometryWriter out;
+  final List<(int, Map<String, Object?>?)> _slots = [];
+  final List<int> _segments = [];
+  final List<(int, int, IndexBuffer)> _edged = [];
+
+  /// What each group was written as, for the next layer that draws it.
+  final Map<TileShapes, _Written> _written = Map.identity();
+  int _start = 0, _firstSlot = 0;
+
+  /// What the vertices being added have in common: their slot, moved above
+  /// a coordinate, their kind, how a line vertex's last floats are used,
+  /// and where a fill's edges go, or null for none.
+  double _slotWord = 0;
+  int _kind = 0;
+  bool _dashed = false, _offset = false, _ramp = false;
+  IndexBuffer? _edges;
+
+  /// Gives layer [p] the next slot.
+  void _slot(int p, Map<String, Object?>? props) {
+    if (_slots.length - _firstSlot >= GpuStream.slotsPerDraw) _endSegment();
+    final slot = _slots.length - _firstSlot;
+    _slotWord = (slot * GpuGeometry.positionCodes).toDouble();
+    _slots.add((p, props));
+  }
+
+  void _endSegment() {
+    if (out.indexCount == _start) return;
+    _segments.addAll([_start, out.indexCount - _start, _firstSlot]);
+    _start = out.indexCount;
+    _firstSlot = _slots.length;
+  }
+
+  void _vertex(
+    double x,
+    double y,
+    int code,
+    double third,
+    double fourth, [
+    double fifth = 0,
+  ]) {
+    final row = y == FillMesher.northPole
+        ? GpuStream.northPole
+        : y == FillMesher.southPole
+        ? GpuStream.southPole
+        : GpuGeometry.packPosition(y);
+    out.add4(
+      GpuGeometry.packPosition(x) + _slotWord,
+      (row + code * GpuGeometry.positionCodes).toDouble(),
+      third,
+      fourth,
+    );
+    if (wide) out.add(fifth);
+  }
+
+  @override
+  int get vertexCount => out.vertexCount;
+
+  @override
+  void room(int vertices) {}
+
+  @override
+  int point(double x, double y) {
+    _vertex(x, y, _kind, 0, 0);
+    return out.vertexCount - 1;
+  }
+
+  @override
+  int stroke(
+    double x,
+    double y,
+    double ex,
+    double ey,
+    int edge,
+    double along,
+    double across,
+    double ox,
+    double oy,
+  ) {
+    final offset = _offset ? GpuStream.packPair(ox, oy) : 0.0;
+    final moved = !wide && _offset && !_dashed;
+    _vertex(
+      x,
+      y,
+      _kind + edge * GpuStream._kinds + (moved ? GpuStream._moved : 0),
+      GpuStream.packPair(ex, ey),
+      !_dashed
+          ? offset
+          : _ramp
+          ? across
+          : along,
+      _ramp ? along : offset,
+    );
+    return out.vertexCount - 1;
+  }
+
+  @override
+  void triangle(int a, int b, int c) => out.triangle(a, b, c);
+
+  @override
+  void edge(int a, int b) => _edges
+    ?..add(a)
+    ..add(b);
+
+  /// Writes the lines or the fills of [group] for layer [p]: made into
+  /// triangles for the first layer that draws them, repeated from there for
+  /// the next.
+  void shapes(
+    int p,
+    int kind,
+    PaintLayer layer,
+    Bucket bucket,
+    TileShapes group,
+  ) {
+    _slot(p, group.props);
+    final ramp = !bucket.offset && GpuStream._dashedRamp(layer);
+    final segment = _segments.length ~/ GpuStream.segmentLength;
+    IndexBuffer? edges;
+    if (GpuStream._outlined(layer)) {
+      if (_edged.isEmpty || _edged.last.$1 != p || _edged.last.$2 != segment) {
+        _edged.add((p, segment, IndexBuffer()));
+      }
+      edges = _edged.last.$3;
+    }
+    final vertex = out.vertexCount, index = out.indexCount;
+    final edge = edges?.length ?? 0;
+    final before = _written[group];
+    if (before != null &&
+        before.ramp == ramp &&
+        (edges == null || before.edges != null)) {
+      final shift = vertex - before.vertex;
+      out
+        ..repeatVertices(
+          before.vertex,
+          before.vertexEnd,
+          _slotWord - before.slotWord,
+          ((kind - before.kind) * GpuGeometry.positionCodes).toDouble(),
+        )
+        ..repeatIndices(before.index, before.indexEnd, shift);
+      if (edges != null) {
+        for (var i = before.edge; i < before.edgeEnd; i++) {
+          edges.add(before.edges![i] + shift);
+        }
+      }
+      return;
+    }
+    _kind = kind;
+    _dashed = bucket.dashed;
+    _offset = bucket.offset;
+    _ramp = ramp;
+    _edges = edges;
+    group.mesh(this, bucket, north: north, south: south);
+    _edges = null;
+    if (out.indexCount == index) {
+      out.dropVertices(vertex);
+      _slots.removeLast();
+      return;
+    }
+    _written[group] = _Written(
+      kind: kind,
+      ramp: ramp,
+      slotWord: _slotWord,
+      vertex: vertex,
+      vertexEnd: out.vertexCount,
+      index: index,
+      indexEnd: out.indexCount,
+      edges: edges,
+      edge: edge,
+      edgeEnd: edges?.length ?? 0,
+    );
+  }
+
+  /// A circle is a square around its centre, each corner carrying where it
+  /// lies in the square, which the shader scales by the radius and cuts
+  /// round. It faces 1 for the screen, plus 2 when it keeps its size however
+  /// far it is. A heatmap's point is a square on the map the shader scales
+  /// to where its kernel fades to nothing.
+  void points(
+    int p,
+    int kind,
+    PaintLayer layer,
+    TileShapes group,
+    EvalContext context,
+  ) {
+    var facing = 0, blur = 0.0;
+    if (layer is CircleLayer) {
+      facing = (layer.pitchWithMap ? 0 : 1) + (layer.scaleWithMap ? 0 : 2);
+      context.props = group.props ?? const {};
+      blur = math.max(
+        0.0,
+        (asNumber(layer.blur?.call(context)) ?? 0).toDouble(),
+      );
+    }
+    final code = kind + facing * GpuStream._kinds;
+    _slot(p, group.props);
+    for (var i = 0; i < group.pointCount; i++) {
+      final at = out.vertexCount;
+      for (final corner in _corners) {
+        _vertex(group.x(i), group.y(i), code, corner, blur);
+      }
+      out
+        ..triangle(at, at + 1, at + 2)
+        ..triangle(at, at + 2, at + 3);
+    }
+  }
+
+  static final List<double> _corners = [
+    GpuStream.packPair(-1, -1),
+    GpuStream.packPair(1, -1),
+    GpuStream.packPair(1, 1),
+    GpuStream.packPair(-1, 1),
+  ];
+
+  /// Writes the fills of [group] cut along a grid of [cell] tile units.
+  void cutFills(int p, int kind, Bucket bucket, TileShapes group, double cell) {
+    final cut = Subdivider(2, cell);
+    for (final MeshChunk(:positions, :indices) in group.chunks(
+      bucket,
+      north: north,
+      south: south,
+    )) {
+      for (var i = 0; i + 2 < indices.length; i += 3) {
+        cut.add(positions, indices[i], indices[i + 1], indices[i + 2]);
+      }
+    }
+    if (cut.indices.isEmpty) return;
+    _slot(p, group.props);
+    final base = out.vertexCount;
+    for (var o = 0; o < cut.vertices.length; o += 2) {
+      _vertex(cut.vertices[o], cut.vertices[o + 1], kind, 0, 0);
+    }
+    for (final i in cut.indices) {
+      out.index(base + i);
+    }
+  }
+
+  GpuStream? finish(Int32List layerFirst) {
+    if (out.indexCount == 0) return null;
+    _endSegment();
+    final outlines = <int>[];
+    for (final (layer, segment, edges) in _edged) {
+      if (edges.isEmpty) continue;
+      outlines.addAll([layer, segment, out.indexCount, edges.length]);
+      for (var i = 0; i < edges.length; i++) {
+        out.index(edges[i]);
+      }
+    }
+    return GpuStream(
+      out.takeVertices(),
+      out.takeIndices(),
+      _slots,
+      Int32List.fromList(_segments),
+      layerFirst,
+      outlines: Int32List.fromList(outlines),
+      wide: wide,
+    );
+  }
+}
+
+/// Where the shapes of one group stand in a stream, and what their vertices
+/// were written with.
+class _Written {
+  const _Written({
+    required this.kind,
+    required this.ramp,
+    required this.slotWord,
+    required this.vertex,
+    required this.vertexEnd,
+    required this.index,
+    required this.indexEnd,
+    required this.edges,
+    required this.edge,
+    required this.edgeEnd,
+  });
+
+  final int kind;
+  final bool ramp;
+  final double slotWord;
+  final int vertex, vertexEnd, index, indexEnd;
+  final IndexBuffer? edges;
+  final int edge, edgeEnd;
+}

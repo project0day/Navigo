@@ -133,7 +133,7 @@ class _ScaleBar extends StatefulWidget {
 class _ScaleBarState extends State<_ScaleBar> {
   Timer? _t;
   double _zoom = 12;
-  double _lat = 48.8566;
+  double _lat = 0;
 
   @override
   void initState() {
@@ -395,8 +395,12 @@ class _MapLongPressMenu extends StatelessWidget {
 }
 
 class _SearchPill extends StatelessWidget {
-  const _SearchPill({required this.onTap});
+  const _SearchPill({required this.onTap, this.text, this.onClear});
   final VoidCallback onTap;
+
+  /// What is being shown on the map, with a cross to put it away.
+  final String? text;
+  final VoidCallback? onClear;
 
   @override
   Widget build(BuildContext context) {
@@ -417,81 +421,29 @@ class _SearchPill extends StatelessWidget {
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
-                    S.of('searchHint'),
+                    text ?? S.of('searchHint'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color: t.onBackground.withValues(alpha: 0.62),
+                      color: t.onBackground.withValues(alpha: text == null ? 0.62 : 1),
                       fontSize: 15.5,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                 ),
-                const SizedBox(width: 16),
+                if (text == null)
+                  const SizedBox(width: 16)
+                else
+                  IconButton(
+                    tooltip: MaterialLocalizations.of(context).closeButtonTooltip,
+                    onPressed: onClear,
+                    icon: Icon(Symbols.close_rounded, size: 22, color: t.onBackground),
+                  ),
               ],
             ),
           ),
         ),
       ),
-    );
-  }
-}
-
-class _ModeCapsule extends StatelessWidget {
-  const _ModeCapsule({required this.mode, required this.onPick});
-  final TravelMode mode;
-  final ValueChanged<TravelMode> onPick;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = luxThemeOf(context);
-    Widget chip(TravelMode m, IconData icon, String tip) {
-      final active = m == mode;
-      return Tooltip(
-        message: tip,
-        child: GestureDetector(
-          onTap: () => onPick(m),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeOutCubic,
-            width: 46,
-            height: 46,
-            decoration: BoxDecoration(
-              color: active ? t.primary : Colors.transparent,
-              borderRadius: BorderRadius.circular(23),
-            ),
-            child: Icon(
-              icon,
-              size: 22,
-              fill: active ? 1 : 0,
-              color: active ? t.onPrimary : t.onBackground,
-            ),
-          ),
-        ),
-      );
-    }
-
-    return LiquidGlass(
-      radius: 28,
-      child: Padding(
-      padding: const EdgeInsets.all(5),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          chip(TravelMode.car, Symbols.directions_car_rounded, S.of('car')),
-          const SizedBox(height: 4),
-          chip(TravelMode.bike, Symbols.directions_bike_rounded, S.of('bike')),
-          const SizedBox(height: 4),
-          chip(TravelMode.foot, Symbols.directions_walk_rounded, S.of('foot')),
-          const SizedBox(height: 4),
-          chip(
-            TravelMode.transit,
-            Symbols.directions_transit_rounded,
-            S.of('transit'),
-          ),
-        ],
-      ),
-    ),
     );
   }
 }
@@ -518,12 +470,13 @@ class _BottomPanel extends StatelessWidget {
     required this.onEdit,
     required this.onSteps,
     required this.onParking,
+    required this.onCar,
     this.onWhenGo,
     required this.onWhen,
     required this.onSort,
   });
 
-  final VoidCallback onEdit, onSteps, onParking;
+  final VoidCallback onEdit, onSteps, onParking, onCar;
   final VoidCallback? onWhenGo;
   final ValueChanged<TransitWhen> onWhen;
   final ValueChanged<TransitSort> onSort;
@@ -618,6 +571,7 @@ class _BottomPanel extends StatelessWidget {
         // speed + Save / Share / Done.
         return ArrivalSummaryCard(
           state: state,
+          onCar: onCar,
           onClose: onClose,
           onSave: state.destination == null
               ? null

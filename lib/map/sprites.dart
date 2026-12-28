@@ -15,6 +15,9 @@ const int kPuckSpriteSize = 88;
 const int kPinSpriteW = 72;
 const int kPinSpriteH = 92;
 
+/// How much of the picture lies below the tip.
+const double kPinTip = 10 / kPinSpriteH;
+
 /// Draws one sprite and returns RGBA bytes for MapLibre.
 Future<ui.Image> _render(int w, int h, void Function(Canvas, Size) draw) async {
   final recorder = ui.PictureRecorder();
@@ -36,20 +39,6 @@ Future<Uint8List> _renderPng(
 ) async {
   final img = await _render(w, h, draw);
   return _png(img);
-}
-
-void _path(Canvas c, Size s, Color tint, Path p, {bool stroke = false}) {
-  final paint = Paint()
-    ..color = tint
-    ..style = stroke ? PaintingStyle.stroke : PaintingStyle.fill
-    ..strokeWidth = 2.2
-    ..strokeCap = StrokeCap.round
-    ..strokeJoin = StrokeJoin.round;
-  // Center the 24x24 design box.
-  c.save();
-  c.translate((s.width - 24) / 2, (s.height - 24) / 2);
-  c.drawPath(p, paint);
-  c.restore();
 }
 
 // ── 24×24 glyph paths (Material-style, hand-tuned) ────────────────────────
@@ -165,16 +154,6 @@ Path _gFuel() => Path()
   ..cubicTo(18.6, 15.6, 18.8, 15.4, 18.8, 15.2)
   ..lineTo(18.8, 9.2)
   ..lineTo(16, 11.2)
-  ..close();
-
-Path _gEv() => Path()
-  ..moveTo(7, 2)
-  ..lineTo(15, 2)
-  ..lineTo(13.4, 8)
-  ..lineTo(17, 8)
-  ..lineTo(9.6, 22)
-  ..lineTo(10.6, 12.6)
-  ..lineTo(7, 12.6)
   ..close();
 
 Path _gParking() => Path()
@@ -352,7 +331,7 @@ void _pinBody(Canvas c, double w, double h, Color base) {
   final cx = w / 2;
   const cy = 34.0;
   const r = 24.0;
-  final tipY = h - 10;
+  final tipY = h * (1 - kPinTip);
   final head = Path()..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: r));
   final tail = Path()
     ..moveTo(cx - 11, cy + r - 6)
@@ -384,7 +363,20 @@ void _pinBody(Canvas c, double w, double h, Color base) {
       ..shader = ui.Gradient.linear(
         Offset(cx, cy - r),
         Offset(cx, cy + r),
-        [Color.lerp(base, Colors.white, 0.12)!, Color.lerp(base, Colors.black, 0.12)!],
+        [Color.lerp(base, Colors.white, 0.12)!, Color.lerp(base, Colors.black, 0.2)!],
+      ),
+  );
+  c.drawPath(
+    Path.combine(
+      PathOperation.intersect,
+      inner,
+      Path()..addOval(Rect.fromCenter(center: Offset(cx, cy - r * 0.62), width: r * 1.7, height: r * 1.1)),
+    ),
+    Paint()
+      ..shader = ui.Gradient.linear(
+        Offset(cx, cy - r),
+        Offset(cx, cy),
+        [Colors.white.withValues(alpha: 0.18), Colors.white.withValues(alpha: 0)],
       ),
   );
 }
@@ -467,29 +459,22 @@ Future<Uint8List> _startPng(Color base) => _renderPng(56, 56, (c, s) {
           ..color = Colors.black.withValues(alpha: 0.32)
           ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 4),
       );
-      c.drawCircle(o, 18, Paint()..color = Colors.white);
-      c.drawCircle(o, 12.5, Paint()..color = base);
-      c.drawCircle(o, 5, Paint()..color = Colors.white);
-    });
-
-Future<Uint8List> _poiPng(Path glyph, Color ring, {int size = 34}) =>
-    _renderPng(size, size, (c, s) {
-      final center = Offset(s.width / 2, s.height / 2);
-      final r = s.width / 2 - 1;
       c.drawCircle(
-        center,
-        r,
-        Paint()..color = Colors.white.withValues(alpha: 0.92),
-      );
-      c.drawCircle(
-        center,
-        r,
+        o,
+        28,
         Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.4
-          ..color = ring.withValues(alpha: 0.95),
+          ..shader = ui.Gradient.radial(o, 28,
+              [base.withValues(alpha: 0.55), base.withValues(alpha: 0)], const [0.6, 1]),
       );
-      _path(c, s, Colors.black87, glyph);
+      c.drawCircle(o, 18, Paint()..color = Colors.white);
+      c.drawCircle(
+        o,
+        13.5,
+        Paint()
+          ..shader = ui.Gradient.linear(o.translate(0, -13.5), o.translate(0, 13.5),
+              [Color.lerp(base, Colors.white, 0.24)!, Color.lerp(base, Colors.black, 0.2)!]),
+      );
+      c.drawCircle(o, 5.5, Paint()..color = Colors.white);
     });
 
 /// v5.8: fixed speed camera marker — a red disc with a white camera
@@ -552,21 +537,6 @@ Future<List<String>> registerSprites(
   }
 
   void add(String name, Future<Uint8List> png) => jobs.add(put(name, png));
-
-  void poi(String name, Path glyph) => add(name, _poiPng(glyph, accent));
-
-  poi('lux-food', _gFood());
-  poi('lux-cafe', _gCafe());
-  poi('lux-shop', _gShop());
-  poi('lux-market', _gMarket());
-  poi('lux-fuel', _gFuel());
-  poi('lux-ev', _gEv());
-  poi('lux-parking', _gParking());
-  poi('lux-bus', _gBus());
-  poi('lux-health', _gHealth());
-  poi('lux-hotel', _gHotel());
-  poi('lux-money', _gMoney());
-  poi('lux-attraction', _gStar());
 
   // v5.7: BIG premium teardrop pins for the route endpoints.
   add('lux-pin-start', _startPng(accent));
@@ -658,13 +628,23 @@ Future<Uint8List> puckPng(PuckKind kind, Color accent, {double scale = 1}) =>
           paintGlyph(
             bodyRect: arrow.getBounds(),
             draw: (p) {
-              if (p.style == PaintingStyle.stroke) {
-                c.drawPath(arrow, p);
-              } else {
-                c.drawPath(arrow, p);
-              }
+              c.drawPath(arrow, p);
             },
           );
+          // Folded along the middle: one wing in the light, one in the shade.
+          for (final (side, tone) in [
+            (-1.0, Colors.white.withValues(alpha: 0.06)),
+            (1.0, Colors.black.withValues(alpha: 0.2)),
+          ]) {
+            c.drawPath(
+              Path.combine(
+                PathOperation.intersect,
+                arrow,
+                Path()..addRect(Rect.fromLTRB(side < 0 ? -40 : 0, -40, side < 0 ? 0 : 40, 40)),
+              ),
+              Paint()..color = tone,
+            );
+          }
         case PuckKind.car:
           _paintCar(c, accent);
         case PuckKind.bike:

@@ -816,18 +816,17 @@ class ArrivalSummaryCard extends StatelessWidget {
     required this.onClose,
     this.onSave,
     this.onShare,
+    this.onCar,
   });
 
   final AppState state;
   final VoidCallback onClose;
+  final VoidCallback? onCar;
   final VoidCallback? onSave;
   final VoidCallback? onShare;
 
-  String _avg(AppState st) {
-    if (st.tripSeconds < 5) return '—';
-    final kmh = st.tripMeters / st.tripSeconds * 3.6;
-    return '${kmh.round()} ${S.of('kmh')}';
-  }
+  static double _avg(AppState st) =>
+      st.tripSeconds < 5 ? 0 : st.tripMeters / st.tripSeconds * 3.6;
 
   @override
   Widget build(BuildContext context) {
@@ -893,7 +892,8 @@ class ArrivalSummaryCard extends StatelessWidget {
                 child: _ArrivalStat(
                   icon: Symbols.schedule_rounded,
                   label: S.of('tripDuration'),
-                  value: state.formatDuration(state.tripSeconds),
+                  value: state.tripSeconds,
+                  format: state.formatDuration,
                 ),
               ),
               const SizedBox(width: 8),
@@ -901,7 +901,8 @@ class ArrivalSummaryCard extends StatelessWidget {
                 child: _ArrivalStat(
                   icon: Symbols.straighten_rounded,
                   label: S.of('tripDistance'),
-                  value: state.formatDistance(state.tripMeters),
+                  value: state.tripMeters,
+                  format: state.formatDistance,
                 ),
               ),
               const SizedBox(width: 8),
@@ -910,6 +911,7 @@ class ArrivalSummaryCard extends StatelessWidget {
                   icon: Symbols.speed_rounded,
                   label: S.of('avgSpeed'),
                   value: _avg(state),
+                  format: (v) => v <= 0 ? '—' : '${v.round()} ${S.of('kmh')}',
                 ),
               ),
             ],
@@ -927,9 +929,11 @@ class ArrivalSummaryCard extends StatelessWidget {
                     style: TextStyle(fontSize: 13.5, color: t.onBackground),
                   ),
                 ),
-                TextButton(
-                  onPressed: () => state.setCar(null),
-                  child: Text(S.of('cancel')),
+                FilledButton.tonal(
+                  onPressed: onCar,
+                  child: Text(state.spot?.short.isNotEmpty ?? false
+                      ? state.spot!.short
+                      : pt('carAdd')),
                 ),
               ],
             ),
@@ -988,10 +992,12 @@ class _ArrivalStat extends StatelessWidget {
     required this.icon,
     required this.label,
     required this.value,
+    required this.format,
   });
   final IconData icon;
   final String label;
-  final String value;
+  final double value;
+  final String Function(double) format;
 
   @override
   Widget build(BuildContext context) {
@@ -1021,13 +1027,19 @@ class _ArrivalStat extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 3),
-          Text(
-            value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w800,
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: value),
+            duration: const Duration(milliseconds: 900),
+            curve: Curves.easeOutCubic,
+            builder: (_, v, _) => Text(
+              format(v),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w800,
+                fontFeatures: [FontFeature.tabularFigures()],
+              ),
             ),
           ),
         ],

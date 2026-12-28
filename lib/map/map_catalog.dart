@@ -25,18 +25,27 @@ class MapStyleInfo {
   /// Preview palette (the real basemap values).
   final Color land, park, water, road;
 
-  String title() => style.plain ? pt(titleKey) : S.of(titleKey);
+  String title() => titleKey.startsWith('map') ? pt(titleKey) : S.of(titleKey);
 }
 
 const List<MapStyleInfo> kMapStyleCatalog = [
   MapStyleInfo(
+    style: MapStyle.amber,
+    titleKey: 'mapAmber',
+    dark: true,
+    land: Color(0xFF1A1A1D),
+    park: Color(0xFF1C2820),
+    water: Color(0xFF0C2229),
+    road: Color(0xFFD69A4C),
+  ),
+  MapStyleInfo(
     style: MapStyle.light,
     titleKey: 'appLight',
     dark: false,
-    land: Color(0xFFF3F2EE),
-    park: Color(0xFFBFE5AE),
-    water: Color(0xFF92CDF6),
-    road: Color(0xFFFFD064),
+    land: Color(0xFFF6F4EF),
+    park: Color(0xFFCBE5B8),
+    water: Color(0xFF97CBEE),
+    road: Color(0xFFF6B84A),
   ),
   MapStyleInfo(
     style: MapStyle.dark,
@@ -51,19 +60,19 @@ const List<MapStyleInfo> kMapStyleCatalog = [
     style: MapStyle.white,
     titleKey: 'mapWhite',
     dark: false,
-    land: Color(0xFFF7F6F6),
-    park: Color(0xFFC3F1D5),
-    water: Color(0xFF90DAEE),
-    road: Color(0xFFABBCD6),
+    land: Color(0xFFF9FAFB),
+    park: Color(0xFFCFF1DC),
+    water: Color(0xFF97DCF0),
+    road: Color(0xFF7F9FC8),
   ),
   MapStyleInfo(
     style: MapStyle.black,
     titleKey: 'mapBlack',
     dark: true,
-    land: Color(0xFF1C2A40),
-    park: Color(0xFF144A57),
-    water: Color(0xFF00102E),
-    road: Color(0xFF47688A),
+    land: Color(0xFF121B2C),
+    park: Color(0xFF113A40),
+    water: Color(0xFF040B1E),
+    road: Color(0xFF78A9E0),
   ),
   MapStyleInfo(
     style: MapStyle.satellite,

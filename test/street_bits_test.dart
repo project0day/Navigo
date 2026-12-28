@@ -1,7 +1,17 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:navigo/map/street_bits.dart';
+import 'package:navigo/map/transit_net.dart';
 
 void main() {
+  test('one answer is shared out among its tiles', () {
+    const a = StreetBit(BitKind.zebra, 48.8600, 2.3350, 0, 'minor');
+    const b = StreetBit(BitKind.light, 48.8600, 2.3600, 0, 'minor');
+    final parts = StreetBits.split([a, b, a]);
+    expect(parts, hasLength(2));
+    expect(parts[TransitNet.tileOf(a.lat, a.lon, StreetBits.zoom)], [a, a]);
+    expect(parts[TransitNet.tileOf(b.lat, b.lon, StreetBits.zoom)], [b]);
+  });
+
   Map<String, Object> node(int id, double lon, Map<String, String> tags) =>
       {'type': 'node', 'id': id, 'lat': 0.0, 'lon': lon, 'tags': tags};
 

@@ -1,0 +1,84 @@
+uniform SdfFrame {
+  vec4 screen;
+  vec4 atlas;
+  vec4 distance_in;
+}
+sdf_frame;
+
+uniform sampler2D glyphs;
+uniform sampler2D sprites;
+
+in vec2 v_uv;
+in vec4 v_ink;
+in vec4 v_halo;
+// x: halo width and y: halo blur in logical pixels; z: logical pixels a
+// glyph or icon pixel; w: how much the edge softens: MapLibre's clip w over
+// its u_gamma_scale, 1 for text upright on the screen.
+in vec4 v_params;
+// An icon's place in the sprite sheet, left, top, right and bottom in
+// texels: clear past it, as MapLibre pads its icons.
+in vec4 v_clip;
+// x: 0 a glyph, 1 a distance field icon, 2 any other icon; y: 1 sampled
+// between texels.
+in vec4 v_kind;
+
+out vec4 frag_color;
+
+const float SDF_PX = 8.0;
+
+vec4 sheet_texel(vec2 t) {
+  if (t.x < v_clip.x || t.y < v_clip.y || t.x >= v_clip.z || t.y >= v_clip.w) {
+    return vec4(0.0);
+  }
+  return texture(sprites, (t + 0.5) / sdf_frame.atlas.zw);
+}
+
+vec4 sheet(vec2 p) {
+  if (v_kind.y > 0.5) {
+    vec2 q = p - 0.5;
+    vec2 i = floor(q);
+    vec2 f = q - i;
+    return mix(
+      mix(sheet_texel(i), sheet_texel(i + vec2(1.0, 0.0)), f.x),
+      mix(sheet_texel(i + vec2(0.0, 1.0)), sheet_texel(i + vec2(1.0, 1.0)), f.x),
+      f.y);
+  }
+  return sheet_texel(floor(p));
+}
+
+// MapLibre's symbol_sdf and symbol_icon fragment shaders. sdf.vert keeps
+// quads with no halo, and icons that are not distance fields, out of the
+// halo pass.
+void main() {
+  if (v_kind.x > 1.5) {
+    frag_color = sheet(v_uv) * v_ink.a;
+    return;
+  }
+  float EDGE_GAMMA = 0.105 / sdf_frame.screen.z;
+  float font_scale = v_params.z;
+  float gamma_scale = v_params.w;
+  float inner_edge = (256.0 - 64.0) / 256.0;
+  float dist = v_kind.x > 0.5
+    ? sheet(v_uv).a
+    : dot(texture(glyphs, v_uv), sdf_frame.distance_in);
+  if (sdf_frame.screen.w < 1.5) {
+    float gamma_halo = (v_params.y * 1.19 / SDF_PX + EDGE_GAMMA) / font_scale;
+    float inner_edge_halo = inner_edge + gamma_halo * gamma_scale;
+    float gamma_scaled_halo = gamma_halo * gamma_scale;
+    float alpha_halo = smoothstep(inner_edge_halo - gamma_scaled_halo, inner_edge_halo + gamma_scaled_halo, dist);
+    float halo_edge = (6.0 - v_params.x / font_scale) / SDF_PX;
+    alpha_halo = min(smoothstep(halo_edge - gamma_scaled_halo, halo_edge + gamma_scaled_halo, dist), 1.0 - alpha_halo);
+    frag_color = alpha_halo * v_halo;
+    return;
+  }
+  float gamma_scaled = EDGE_GAMMA / font_scale * gamma_scale;
+  float alpha = smoothstep(inner_edge - gamma_scaled, inner_edge + gamma_scaled, dist);
+  vec4 ink = v_ink;
+  if (v_kind.x > 0.5) {
+    // A chip catches light from above: paler at the top, deeper below.
+    float down = clamp((v_uv.y - v_clip.y) / max(v_clip.w - v_clip.y, 1.0), 0.0, 1.0);
+    ink.rgb = mix(ink.rgb, vec3(ink.a), 0.26 * (1.0 - smoothstep(0.0, 0.62, down)));
+    ink.rgb *= 1.0 - 0.32 * smoothstep(0.38, 1.0, down);
+  }
+  frag_color = alpha * ink;
+}

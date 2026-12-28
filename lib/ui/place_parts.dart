@@ -626,7 +626,7 @@ class PillAction extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = luxThemeOf(context);
     final c = color ?? t.primary;
-    return Material(
+    return Pressable(child: Material(
       color: color?.withValues(alpha: 0.14) ?? t.surface,
       shape: StadiumBorder(
         side: BorderSide(
@@ -654,6 +654,6 @@ class PillAction extends StatelessWidget {
           ),
         ),
       ),
-    );
+    ));
   }
 }

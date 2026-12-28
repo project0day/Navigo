@@ -4,7 +4,7 @@
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/project0day)
 
 Navigo is an offline-friendly navigator for Android, built with Flutter and
-MapLibre GL. It is designed around one idea: a map should stay calm — smooth
+its own copy of the [vmap](https://github.com/ArinFaraj/vmap) map engine (`vmap/`, MIT). It is designed around one idea: a map should stay calm — smooth
 pan and zoom, labels that do not jump around, and a badge only where a badge
 means something.
 
@@ -13,7 +13,7 @@ for and nothing to pay.
 
 ## Screens
 
-Paris and Berlin, by night and by day.
+Berlin and Paris, by night and by day.
 
 <table>
   <tr>
@@ -72,9 +72,8 @@ Paris and Berlin, by night and by day.
   side where they share a street; buses appear closer in.
 - **Air and fires.** The European air quality index as a map layer, and the
   last 24 hours of NASA satellite hot spots.
-- **Traffic without a key.** Live flow and closures from road authorities:
-  French state roads, Bordeaux, Rennes, Nantes, Strasbourg and German
-  motorways. Jams colour the route; accidents and closures are announced with
+- **Traffic without a key.** Live flow and closures from road authorities,
+  wherever they publish open data. Jams colour the route; accidents and closures are announced with
   the distance to them.
 - **Sky and Earth.** A live globe with day and
   night, city lights, clouds, fires, all Starlink satellites, the space station
@@ -85,7 +84,7 @@ Paris and Berlin, by night and by day.
 - **Places.** Search, opening hours, photos, open reviews, lists of places,
   street panoramas and recent aerial imagery.
 - **Offline.** Downloaded areas with search for streets and places, routing
-  inside them, French addresses and on-device voices.
+  inside them and on-device voices.
 - **Home, work and car** on the launcher icon and in a widget with travel
   times. Monthly distance, time and fuel.
 - **Five languages:** English, Spanish, German, French and Russian.
@@ -99,7 +98,7 @@ flutter pub get
 flutter build apk --release --split-per-abi
 ```
 
-Known-good toolchain: Flutter 3.44.3, JDK 21, compileSdk 36 (Flutter's
+Known-good toolchain: Flutter 3.50.4, JDK 21, compileSdk 36 (Flutter's
 default). The APKs appear in `build/app/outputs/flutter-apk/`.
 
 Release signing uses a keystore that is deliberately **not** in this
@@ -141,7 +140,7 @@ before downloading regions.
 - Aerial imagery: IGN, Esri, Vantor, Earthstar Geographics, swisstopo, PDOK,
   PNOA (CC BY 4.0), basemap.at.
 - Routing: OSRM and Valhalla (FOSSGIS e.V.), BRouter on the device (MIT).
-- Places: Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata,
+- Places: Overture Maps, Nominatim, Photon, Base Adresse Nationale, Wikipedia, Wikidata,
   Wikimedia Commons, Mangrove, Alim'confiance. Street panoramas: Panoramax,
   Mapillary. Fuel prices: data.economie.gouv.fr. Transport: Transitous; lines
   on the map from OpenStreetMap.

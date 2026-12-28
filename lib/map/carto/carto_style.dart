@@ -9,19 +9,30 @@ library;
 
 import 'dart:convert';
 
-import '../../places/place_text.dart' show categoryKey;
 import 'carto_palette.dart';
+import 'place_layers.dart';
+
+export 'place_layers.dart' show chipNear, chipOf, chipOnMap, isOneOf;
 
 const String kCartoTiles = 'https://tiles.openfreemap.org/planet';
-/// Cut from the same tiles on the phone, a sixteenth each (NearTiles.kt).
-const String kNearTiles = 'https://near.invalid/{z}/{x}/{y}.pbf';
+/// The French register of addresses, for houses the basemap does not know.
+const Map<String, Object> kRegister = {
+  'type': 'vector',
+  'tiles': ['https://plateforme.adresse.data.gouv.fr/tiles/ban/{z}/{x}/{y}.pbf'],
+  'minzoom': 14,
+  'maxzoom': 14,
+  'bounds': [-5.3, 41.2, 9.8, 51.2],
+  'attribution': 'Base Adresse Nationale',
+};
+const List<Object> kRegisterNumber = [
+  'concat', ['get', 'numero'], ['coalesce', ['get', 'suffixe'], ''], //
+];
 
-/// House numbers, also of houses the basemap does not know.
-const String kHomeTiles = 'https://homes.invalid/{z}/{x}/{y}.pbf';
+/// Lots without a number of their own are counted from 5000 on.
+const List<Object> kRegisterReal = [
+  '<', ['to-number', ['get', 'numero'], 9999], 5000, //
+];
 
-/// A prepared map file is on the phone (CityTiles.kt): it has close tiles.
-bool cityFile = false;
-const String kCityTiles = 'https://city.invalid/{z}/{x}/{y}.pbf';
 const String kCartoGlyphs =
     'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
 const String kCartoAttribution =
@@ -38,8 +49,7 @@ const List<String> kTranslitClasses = [
   'town', 'village', 'hamlet', 'suburb', 'quarter', 'neighbourhood',
 ];
 
-/// Chip bitmaps are drawn edge to edge (poi_chips.dart); this scale gives a
-/// ~21 dp disc on screen.
+/// Scale of the round pictures that are not chips: signs, badges, fires.
 const double kChipIconSize = 0.32;
 
 /// Style of the landmark names drawn over the basemap by [MapExtras].
@@ -138,9 +148,7 @@ const List<String> kCartoPoiLayers = [
   'poi-landmark',
   'poi-major',
   'poi-regular',
-  'poi-regular-far',
   'poi-minor',
-  'poi-minor-far',
   'poi-stop',
   'poi-tram',
   'place-city',
@@ -149,127 +157,23 @@ const List<String> kCartoPoiLayers = [
   'place-suburb',
 ];
 
-/// POI classes never drawn.
-const List<String> _hiddenClasses = [
-  'entrance', 'aerialway', 'gate', 'lift_gate', 'bollard', 'cycle_barrier',
-  'bicycle_parking', 'motorcycle_parking', 'recycling', 'waste_basket',
-  'drinking_water', 'swimming_pool', 'sally_port', 'shelter', 'multi',
-  'basin', 'brownfield', 'atm', 'bench', 'vending_machine',
-];
-
-/// POI subclasses never drawn (clutter).
-const List<String> _hiddenSubclasses = [
-  'atm',
-  'post_box',
-  'parking_space',
-  'parking_entrance',
-  'swimming_pool',
-  'swimming_area',
-  'vending_machine',
-  'bench',
-  'waste_basket',
-  'bicycle_parking',
-];
-
-/// Tier 1 (z13.4): large venues by class or subclass.
-const List<String> _tier1 = [
-  'stadium', 'museum', 'attraction', 'castle', 'monument', 'zoo',
-  'hospital', 'university', 'mall', 'department_store',
-  'marketplace', 'theatre', 'cinema', 'aquarium', 'theme_park', 'golf',
-  'golf_course', 'racetrack', 'college', 'sports_centre',
-];
-
-/// Tier 2 (z14.5): notable everyday places.
-const List<String> _tier2 = [
-  'lodging', 'hotel', 'library', 'town_hall', 'place_of_worship',
-  'park', 'garden', 'post', 'police', 'fire_station', 'arts_centre',
-  'art_gallery', 'fuel', 'parking', 'pharmacy', 'school', 'courthouse',
-  'embassy', 'swimming', 'camp_site', 'supermarket',
-];
-
-/// Tier 3 (z16): food, drink and money.
-const List<String> _tier3 = [
-  'restaurant', 'fast_food', 'cafe', 'bar', 'beer', 'pub', 'ice_cream',
-  'bakery', 'bank', 'doctors', 'dentist', 'clinic', 'cosmetics',
-  'electronics', 'books', 'convenience', 'grocery',
-];
-
-const List<String> _transitClasses = ['bus', 'tram', 'railway', 'ferry_terminal'];
-
-/// OpenMapTiles poi class -> chip image (registered by poi_chips.dart).
-const Map<String, List<String>> _chipClasses = {
-  'a-food': ['restaurant', 'food_court'],
-  'a-burger': ['fast_food'],
-  'a-bakery': ['bakery'],
-  'a-cafe': ['cafe'],
-  'a-ice': ['ice_cream'],
-  'a-bar': ['bar', 'pub', 'beer', 'biergarten', 'nightclub'],
-  'a-grocery': ['grocery', 'supermarket', 'convenience', 'marketplace'],
-  'a-clothes': ['clothing_store', 'shoes', 'shoe'],
-  'a-hair': ['hairdresser', 'beauty'],
-  'a-books': ['books', 'stationery'],
-  'a-flowers': ['florist'],
-  'a-shop': [
-    'mall', 'department_store', 'chemist',
-    'shop', 'jewelry', 'laundry',
-    'optician', 'outdoor', 'toys', 'mobile_phone', 'computer', 'electronics',
-    'butcher', 'alcohol_shop', 'wine', 'kiosk', 'variety_store', 'pet',
-    'gift', 'furniture', 'hardware', 'music', 'art',
-  ],
-  'a-pharmacy': ['pharmacy'],
-  'a-tooth': ['dentist'],
-  'a-vet': ['veterinary'],
-  'a-health': ['hospital', 'clinic', 'doctors'],
-  'a-bank': ['bank', 'bureau_de_change'],
-  'a-post': ['post', 'post_office'],
-  'a-police': ['police'],
-  'a-fire': ['fire_station'],
-  'a-civic': ['town_hall', 'courthouse', 'embassy'],
-  'a-office': ['office'],
-  'a-school': ['school', 'college', 'university', 'kindergarten'],
-  'a-book': ['library'],
-  'a-museum': ['museum', 'art_gallery', 'gallery'],
-  'a-theatre': ['theatre', 'arts_centre'],
-  'a-cinema': ['cinema'],
-  'a-castle': ['castle'],
-  'a-star': [
-    'monument', 'memorial', 'attraction', 'viewpoint',
-    'theme_park', 'zoo', 'aquarium',
-  ],
-  'a-hotel': ['lodging', 'hotel', 'hostel', 'motel', 'guest_house'],
-  'a-parking': ['parking'],
-  'a-charge': ['charging_station'],
-  'a-garage': ['car', 'car_repair', 'car_rental'],
-  'a-fuel': ['fuel'],
-  'a-bike': ['bicycle_rental', 'bicycle'],
-  'a-worship': ['place_of_worship'],
-  'a-sport': [
-    'stadium', 'sports', 'sports_centre', 'pitch', 'golf', 'ice_rink',
-    'fitness', 'swimming',
-  ],
-  'a-camp': ['campsite', 'picnic_site'],
-  'a-park': ['park', 'garden', 'playground', 'dog_park', 'nature_reserve'],
-  'a-toilets': ['toilets'],
-  'a-info': ['information'],
-  'a-bus': ['bus', 'tram'],
-  'a-train': ['railway'],
-  'a-ferry': ['ferry_terminal', 'harbor'],
-};
-
-/// The satellite base. The native side puts better national surveys in place
-/// of these tiles where there are any (SatTiles.kt).
-///
-/// From space up to tile zoom 12, from planes after that. Two sources, so that
-/// one can dissolve into the other.
+/// Pictures from space up to tile zoom 12, from planes after that. Two
+/// sources, so that one can dissolve into the other.
 Map<String, dynamic> _satSource(int from, int to) => {
   'type': 'raster',
   'tiles': [
-    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?best=4',
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
   ],
   'tileSize': 256,
   'minzoom': from,
   'maxzoom': to,
-  'attribution': 'Esri, Vantor, IGN, swisstopo, PDOK, PNOA, basemap.at',
+  'attribution': 'Esri, Vantor',
+};
+
+/// The pictures are a little flat and grey as they come.
+const Map<String, dynamic> _satLight = {
+  'raster-contrast': 0.08,
+  'raster-saturation': 0.14,
 };
 
 /// Road lines kept (faint) over satellite imagery.
@@ -291,6 +195,9 @@ String buildCartoStyle({
     plain = false;
   }
   final p = CartoPalette.of(dark: dark, plain: plain);
+  final halo = satellite ? '#0A0D12' : p.halo;
+  final ink = satellite ? '#FFFFFF' : p.label;
+  final inkSoft = satellite ? '#E3E9F1' : p.labelMuted;
   final layers = <Map<String, dynamic>>[
     if (satellite) ...[
       {
@@ -298,13 +205,14 @@ String buildCartoStyle({
         'type': 'background',
         'paint': {'background-color': '#0B0F14'},
       },
-      {'id': 'sat-far', 'type': 'raster', 'source': 'sat-far', 'paint': {}},
+      {'id': 'sat-far', 'type': 'raster', 'source': 'sat-far', 'paint': _satLight},
       {
         'id': 'sat-near',
         'type': 'raster',
         'source': 'sat-near',
         'minzoom': 11.6,
         'paint': {
+          ..._satLight,
           'raster-opacity': [
             'interpolate', ['linear'], ['zoom'], 11.7, 0, 12.8, 1,
           ],
@@ -330,7 +238,15 @@ String buildCartoStyle({
       }
       if (type == 'line') {
         if (!_satRoads.contains(id)) return;
-        paint = {...paint, 'line-opacity': 0.55};
+        paint = {
+          ...paint,
+          'line-color': id == 'road-motorway' ? '#FFD27A' : '#FFFFFF',
+          'line-opacity': [
+            'interpolate', ['linear'], ['zoom'],
+            5, id == 'road-motorway' ? 0.12 : 0, 7.5, id == 'road-motorway' ? 0.3 : 0.08,
+            10, 0.7, 14, 0.42, 17, 0.16,
+          ],
+        };
       }
     }
     layers.add({
@@ -358,10 +274,10 @@ String buildCartoStyle({
     ['zoom'],
     ...stops,
   ];
-  List<dynamic> cls(List<String> v) => isOneOf(['get', 'class'], v);
+  List<Object> cls(List<String> v) => isOneOf(['get', 'class'], v);
   List<dynamic> notIn(String key, List<String> v) =>
       ['!', isOneOf(['get', key], v)];
-  final name = [
+  final name = <Object>[
     'coalesce',
     ['get', 'name:$lang'],
     ['get', 'name:latin'],
@@ -655,49 +571,43 @@ String buildCartoStyle({
     },
   );
 
-  // Drawn from small tiles, or from the usual ones while there is no network.
-  void near(String id, String part, double minzoom, List<dynamic>? filter,
-      Map<String, dynamic> layout, Map<String, dynamic> paint) {
-    if (cityFile) {
-      add(id, 'symbol',
-          sourceLayer: part,
-          minzoom: minzoom,
-          filter: filter,
-          layout: layout,
-          paint: paint);
-      return;
-    }
-    add('$id-far', 'symbol',
-        sourceLayer: part,
-        minzoom: minzoom,
-        filter: filter,
-        layout: {...layout, 'visibility': 'none'},
-        paint: paint);
-    add(id, 'symbol',
-        source: part == 'housenumber' ? 'homes' : 'near',
-        sourceLayer: part,
-        minzoom: minzoom,
-        filter: filter,
-        layout: layout,
-        paint: paint);
-  }
-
   // ── Labels: streets ───────────────────────────────────────────────────
-  near(
+  add(
     'house-number',
-    'housenumber',
-    17,
-    null,
-    {
+    'symbol',
+    sourceLayer: 'housenumber',
+    minzoom: 17,
+    layout: {
       'text-field': ['get', 'housenumber'],
       'text-font': regular,
       'text-size': zoom([17, 10, 19, 12.5]),
       'text-padding': 3,
       'text-max-width': 6,
     },
-    {
-      'text-color': p.labelMuted,
-      'text-halo-color': p.halo,
+    paint: {
+      'text-color': inkSoft,
+      'text-halo-color': halo,
+      'text-halo-width': 1.0,
+      'text-opacity': zoom([17, 0, 17.4, 0.9]),
+    },
+  );
+  add(
+    'house-more',
+    'symbol',
+    source: 'register',
+    sourceLayer: 'adresses',
+    filter: kRegisterReal,
+    minzoom: 17,
+    layout: {
+      'text-field': kRegisterNumber,
+      'text-font': regular,
+      'text-size': zoom([17, 10, 19, 12.5]),
+      'text-padding': 3,
+      'text-max-width': 6,
+    },
+    paint: {
+      'text-color': inkSoft,
+      'text-halo-color': halo,
       'text-halo-width': 1.0,
       'text-opacity': zoom([17, 0, 17.4, 0.9]),
     },
@@ -714,15 +624,15 @@ String buildCartoStyle({
       'text-font': regular,
       'text-size': zoom([15, 10, 18, 12.5]),
       'text-letter-spacing': 0.06,
-      if (dark && !plain) 'text-transform': 'uppercase',
+      if (dark && !plain && !satellite) 'text-transform': 'uppercase',
       'text-max-angle': 30,
       // Copies double with every zoom and are all worked on, seen or not.
       'symbol-spacing': zoom([16, 320, 17, 400, 18, 600, 19, 900, 20, 1400]),
     },
     paint: {
-      'text-color': p.roadLabel,
-      'text-halo-color': p.halo,
-      'text-halo-width': 1.4,
+      'text-color': satellite ? ink : p.roadLabel,
+      'text-halo-color': halo,
+      'text-halo-width': 1.6,
     },
   );
   add(
@@ -753,136 +663,7 @@ String buildCartoStyle({
   );
 
   // ── POIs ──────────────────────────────────────────────────────────────
-  final chipImage = <dynamic>['match', ['get', 'class']];
-  final chipText = <dynamic>['match', ['get', 'class']];
-  final seen = <String>{};
-  _chipClasses.forEach((chip, classes) {
-    final fresh = classes.where(seen.add).toList();
-    if (fresh.isEmpty) return;
-    chipImage..add(fresh)..add(chip);
-    chipText..add(fresh)..add(p.chipText(chip));
-  });
-  chipImage.add('a-poi');
-  chipText.add(p.chipText('a-poi'));
-
-  final visible = [
-    'all',
-    ['has', 'name'],
-    notIn('class', _hiddenClasses),
-    notIn('subclass', _hiddenSubclasses),
-  ];
-
-  void poi(String id, double minzoom, List<dynamic> filter, {
-    dynamic padding = 6,
-    dynamic size = kChipIconSize,
-    dynamic label,
-    String? icon,
-    bool close = false,
-  }) {
-    final layout = {
-        'icon-image': icon ?? chipImage,
-        'icon-size': size,
-        'icon-padding': padding,
-        'text-field': label ?? name,
-        'text-font': bold,
-        'text-size': 12,
-        'text-anchor': 'left',
-        'text-justify': 'left',
-        'text-offset': ['literal', [1.2, 0]],
-        'text-max-width': 8,
-        'text-line-height': 1.05,
-        'text-padding': 2,
-        // Close up a chip may do without its name.
-        'text-optional': close ? ['step', ['zoom'], false, 18, true] : false,
-    };
-    final paint = {
-        'text-color': chipText,
-        'text-halo-color': p.halo,
-        'text-halo-width': 1.6,
-        'text-halo-blur': 0.3,
-    };
-    final which = [...visible, filter];
-    if (close) {
-      near(id, 'poi', minzoom, which, layout, paint);
-      return;
-    }
-    add(id, 'symbol',
-        sourceLayer: 'poi',
-        minzoom: minzoom,
-        filter: which,
-        layout: layout,
-        paint: paint);
-  }
-
-  final notTransit = notIn('class', _transitClasses);
-  List<dynamic> tier(List<String> v) => [
-    'any',
-    isOneOf(['get', 'class'], v),
-    isOneOf(['get', 'subclass'], v),
-  ];
-  List<dynamic> notTier(List<String> v) => ['!', tier(v)];
-  // Every place is at least a dot; those with room around grow into chips.
-  final loose = zoom([16, 8, 17, 4, 18, 2]);
-  final growing = zoom([16, kChipIconSize * 0.82, 18, kChipIconSize]);
-  if (!cityFile) {
-    add(
-      'poi-dots',
-      'circle',
-      source: 'near',
-      sourceLayer: 'poi',
-      minzoom: 16,
-      filter: [...visible, notTransit],
-      paint: {
-        'circle-radius': zoom([16, 1.7, 18, 2.5, 20, 3.2]),
-        'circle-color': chipText,
-        'circle-stroke-color': p.halo,
-        'circle-stroke-width': 0.8,
-        'circle-opacity': zoom([16, 0, 16.4, 1]),
-        'circle-stroke-opacity': zoom([16, 0, 16.4, 0.8]),
-      },
-    );
-  }
-  // Stops stay smaller than places.
-  const stopSize = kChipIconSize * 0.6;
-  poi('poi-stop', 14.5, cls(['bus']),
-      padding: 4, size: stopSize, label: ['step', ['zoom'], '', 17, name]);
-  poi('poi-tram', 14, [
-    'any',
-    cls(['tram']),
-    ['==', ['get', 'subclass'], 'tram_stop'],
-  ], padding: 8, size: stopSize, icon: 'a-tram');
-  poi('poi-minor', 17, [
-    'all',
-    notTransit,
-    notTier([..._tier1, ..._tier2, ..._tier3]),
-  ], padding: loose, size: growing, close: true);
-  poi('poi-regular', 16, [
-    'all',
-    notTransit,
-    notTier([..._tier1, ..._tier2]),
-    tier(_tier3),
-  ], padding: loose, size: growing, close: true);
-  poi('poi-major', 14.5, [
-    'all',
-    notTransit,
-    notTier(_tier1),
-    tier(_tier2),
-  ], padding: 6);
-  poi('poi-landmark', 13.4, [
-    'all',
-    notTransit,
-    tier(_tier1),
-  ], padding: 16);
-  poi('poi-subway', 14, [
-    'all',
-    ['==', ['get', 'class'], 'railway'],
-    isOneOf(['get', 'subclass'], ['subway', 'halt', 'light_rail']),
-  ]);
-  poi('poi-station', 12.5, [
-    'all',
-    ['==', ['get', 'class'], 'railway'],
-    ['==', ['get', 'subclass'], 'station'],
-  ], padding: 12);
+  layers.addAll(placeLayers(name: name, palette: p));
   add(
     'poi-airport',
     'symbol',
@@ -891,7 +672,7 @@ String buildCartoStyle({
     filter: cls(['international', 'public', 'regional']),
     layout: {
       'icon-image': 'a-plane',
-      'icon-size': kChipIconSize,
+      'icon-size': 1,
       'text-field': name,
       'text-font': bold,
       'text-size': 12,
@@ -901,6 +682,9 @@ String buildCartoStyle({
       'text-optional': true,
     },
     paint: {
+      'icon-color': p.chipDisc('a-plane'),
+      'icon-halo-color': p.rim,
+      'icon-halo-width': 1.3,
       'text-color': p.chipText('a-plane'),
       'text-halo-color': p.halo,
       'text-halo-width': 1.6,
@@ -929,8 +713,8 @@ String buildCartoStyle({
       if (upper) 'text-letter-spacing': 0.12,
     };
     final paint = {
-      'text-color': color ?? p.label,
-      'text-halo-color': p.halo,
+      'text-color': color ?? ink,
+      'text-halo-color': halo,
       'text-halo-width': 1.6,
     };
     add(
@@ -959,18 +743,18 @@ String buildCartoStyle({
 
   place('place-suburb', ['suburb', 'quarter', 'neighbourhood'],
       [12, 10, 16, 12],
-      minzoom: 12.5, isBold: false, color: p.labelMuted, upper: true);
+      minzoom: 12.5, isBold: false, color: inkSoft, upper: true);
   place('place-village', ['village'], [10, 10, 15, 13],
-      minzoom: 10, isBold: false, color: p.labelMuted);
+      minzoom: 10, isBold: false, color: inkSoft);
   place('place-hamlet', ['hamlet'], [14, 10, 16, 12],
-      minzoom: 14, isBold: false, color: p.labelMuted);
+      minzoom: 14, isBold: false, color: inkSoft);
   place('place-town', ['town'], [8, 10, 14, 15], minzoom: 8);
   place('place-city', ['city'], [4, 11, 8, 14, 12, 22], minzoom: 4);
   place('place-state', ['state'], [4, 10, 7, 12],
-      minzoom: 4.5, maxzoom: 8, isBold: false, color: p.labelMuted,
+      minzoom: 4.5, maxzoom: 8, isBold: false, color: inkSoft,
       upper: true);
   place('place-country', ['country'], [2, 10, 6, 15],
-      minzoom: 2, maxzoom: 8, color: p.countryLabel, upper: true);
+      minzoom: 2, maxzoom: 8, color: satellite ? ink : p.countryLabel, upper: true);
 
   List<dynamic> waterSize(double ocean, double sea, double other) => [
     'match',
@@ -1000,8 +784,8 @@ String buildCartoStyle({
       'text-max-width': 6,
     },
     paint: {
-      'text-color': p.waterLabel,
-      'text-halo-color': p.water,
+      'text-color': satellite ? '#CBE6FF' : p.waterLabel,
+      'text-halo-color': satellite ? '#0A1C30' : p.water,
       'text-halo-width': 1,
     },
   );
@@ -1019,8 +803,8 @@ String buildCartoStyle({
       'text-letter-spacing': 0.1,
     },
     paint: {
-      'text-color': p.waterLabel,
-      'text-halo-color': p.water,
+      'text-color': satellite ? '#CBE6FF' : p.waterLabel,
+      'text-halo-color': satellite ? '#0A1C30' : p.water,
       'text-halo-width': 1,
     },
   );
@@ -1036,26 +820,10 @@ String buildCartoStyle({
       },
       'openmaptiles': {
         'type': 'vector',
-        if (cityFile) ...{
-          'tiles': [kCityTiles],
-          'minzoom': 0,
-          'maxzoom': 16,
-        } else
-          'url': kCartoTiles,
+        'url': kCartoTiles,
         'attribution': kCartoAttribution,
       },
-      if (!cityFile) 'homes': {
-        'type': 'vector',
-        'tiles': [kHomeTiles],
-        'minzoom': 16,
-        'maxzoom': 16,
-      },
-      if (!cityFile) 'near': {
-        'type': 'vector',
-        'tiles': [kNearTiles],
-        'minzoom': 16,
-        'maxzoom': 16,
-      },
+      'register': kRegister,
       if (kTranslitLangs.contains(lang))
         kPlaceTrSource: {
           'type': 'geojson',
@@ -1068,64 +836,9 @@ String buildCartoStyle({
 
 final Map<String, String> _cache = {};
 
-/// The chip a place class wears on the map.
-String chipOf(String cls) {
-  for (final e in _chipClasses.entries) {
-    if (e.value.contains(cls)) return e.key;
-  }
-  return 'a-poi';
-}
-
-/// The chip a tapped feature wears, stops by their own kind.
-String chipOnMap(String cls, String subclass) => switch (subclass) {
-      'tram_stop' || 'tram' || 'light_rail' => 'a-tram',
-      'subway' => 'a-metro',
-      'rail' || 'rer' || 'station' || 'halt' => 'a-train',
-      _ => chipOf(cls),
-    };
-
-/// The same for a finer class of a place, or null without one of its own.
-String? chipNear(String cls) {
-  final own = chipOf(cls);
-  if (own != 'a-poi') return own;
-  final chip = chipOf(const {
-        'shop': 'shop',
-        'mall': 'mall',
-        'supermarket': 'supermarket',
-        'charging': 'charging_station',
-        'station': 'railway',
-        'tram': 'tram',
-        'subway': 'railway',
-        'post': 'post',
-        'sport': 'sports',
-        'beauty': 'beauty',
-        'worship': 'place_of_worship',
-        'attraction': 'attraction',
-        'museum': 'museum',
-        'doctors': 'doctors',
-        'park': 'park',
-        'bank': 'bank',
-        'bar': 'bar',
-        'cafe': 'cafe',
-        'restaurant': 'restaurant',
-        'school': 'school',
-        'hotel': 'hotel',
-      }[categoryKey(cls)] ??
-      '');
-  return chip == 'a-poi' ? null : chip;
-}
-
 /// Its label colour there.
 String chipColorOf(String chip, {required bool dark, bool plain = false}) =>
     CartoPalette.of(dark: dark, plain: plain).chipText(chip);
-
-/// Whether [input] is one of [values]. A lookup, where `in` compares with
-/// each value in turn, for every feature and every layer.
-List<dynamic> isOneOf(List<dynamic> input, Iterable<String> values) {
-  final v = values.toSet().toList();
-  if (v.isEmpty) return ['boolean', false];
-  return ['match', input, v, true, false];
-}
 
 /// Cached style document for [dark] / [satellite] and [lang].
 String cartoStyle({

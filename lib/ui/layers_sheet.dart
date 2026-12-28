@@ -1,6 +1,5 @@
 library;
 
-import 'package:collection/collection.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:provider/provider.dart';
@@ -17,7 +16,7 @@ import 'widgets.dart';
 enum LayerPick { sky, earth }
 
 Future<LayerPick?> showLayersSheet(BuildContext context,
-        {double lat = 48.8566, double lon = 2.3522}) =>
+        {required double lat, required double lon}) =>
     showLuxSheet<LayerPick>(
       context: context,
       scrollable: true,
@@ -26,7 +25,7 @@ Future<LayerPick?> showLayersSheet(BuildContext context,
     );
 
 class LayersSheet extends StatelessWidget {
-  const LayersSheet({super.key, this.lat = 48.8566, this.lon = 2.3522});
+  const LayersSheet({super.key, required this.lat, required this.lon});
   final double lat, lon;
 
   @override
@@ -53,7 +52,7 @@ class LayersSheet extends StatelessWidget {
           children: [
             Expanded(
               child: Text(
-                pt('mapKind'),
+                pt('mapAbove'),
                 style: TextStyle(
                   fontSize: 21,
                   fontWeight: FontWeight.w800,
@@ -70,6 +69,26 @@ class LayersSheet extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: _SkyCard(
+                title: pt('skyTitle'),
+                picture: MoonView(at: DateTime.now(), size: 62, south: lat < 0),
+                onTap: () => Navigator.of(context).pop(LayerPick.sky),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _SkyCard(
+                title: pt('earthTitle'),
+                picture: const _SmallEarth(),
+                onTap: () => Navigator.of(context).pop(LayerPick.earth),
+              ),
+            ),
+          ],
+        ),
+        head(pt('mapKind')),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -92,55 +111,71 @@ class LayersSheet extends StatelessWidget {
           ],
         ),
         head(pt('mapOn')),
-        for (final (i, row) in [
-              (
-                Symbols.traffic_rounded,
-                pt('traffic'),
-                state.trafficOn,
-                () => state.setExtra(traffic: !state.trafficOn)
-              ),
-              (
-                Symbols.tram_rounded,
-                pt('shortLines'),
-                state.linesOn,
-                () => state.setExtra(lines: !state.linesOn)
-              ),
-              (
-                Symbols.streetview_rounded,
-                pt('shortStreet'),
-                state.streetLayer,
-                state.toggleStreetLayer
-              ),
-              (
-                Symbols.airwave_rounded,
-                pt('shortAir'),
-                state.airOn,
-                () => state.setExtra(air: !state.airOn)
-              ),
-              (
-                Symbols.local_fire_department_rounded,
-                pt('earthFires'),
-                state.fireOn,
-                () => state.setExtra(fire: !state.fireOn)
-              ),
-            (
-              Symbols.signpost_rounded,
-              pt('shortBits'),
-              state.streetOn,
-              () => state.setExtra(street: !state.streetOn)
-            ),
-        ].slices(3).indexed) ...[
-          if (i > 0) const SizedBox(height: 14),
-          Row(
+        // One row that slides: eight in the width of a phone would leave the
+        // captions too small to read.
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          clipBehavior: Clip.none,
+          child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              for (final (icon, title, on, tap) in row)
-                Expanded(
-                    child:
-                        _Switch(icon: icon, title: title, on: on, onTap: tap)),
+              for (final (icon, title, on, tap) in [
+                (
+                  Symbols.storefront_rounded,
+                  pt('shortChips'),
+                  state.chipsOn,
+                  () => state.setExtra(chips: !state.chipsOn)
+                ),
+                (
+                  Symbols.account_balance_rounded,
+                  pt('shortSights'),
+                  state.sightsOn,
+                  () => state.setExtra(sights: !state.sightsOn)
+                ),
+                (
+                  Symbols.traffic_rounded,
+                  pt('traffic'),
+                  state.trafficOn,
+                  () => state.setExtra(traffic: !state.trafficOn)
+                ),
+                (
+                  Symbols.tram_rounded,
+                  pt('shortLines'),
+                  state.linesOn,
+                  () => state.setExtra(lines: !state.linesOn)
+                ),
+                (
+                  Symbols.streetview_rounded,
+                  pt('shortStreet'),
+                  state.streetLayer,
+                  state.toggleStreetLayer
+                ),
+                (
+                  Symbols.airwave_rounded,
+                  pt('shortAir'),
+                  state.airOn,
+                  () => state.setExtra(air: !state.airOn)
+                ),
+                (
+                  Symbols.local_fire_department_rounded,
+                  pt('earthFires'),
+                  state.fireOn,
+                  () => state.setExtra(fire: !state.fireOn)
+                ),
+                (
+                  Symbols.signpost_rounded,
+                  pt('shortBits'),
+                  state.streetOn,
+                  () => state.setExtra(street: !state.streetOn)
+                ),
+              ])
+                SizedBox(
+                  width: 68,
+                  child: _Switch(icon: icon, title: title, on: on, onTap: tap),
+                ),
             ],
           ),
-        ],
+        ),
         if (state.trafficOn) ...[
           const SizedBox(height: 10),
           Text(
@@ -169,26 +204,6 @@ class LayersSheet extends StatelessWidget {
           selected: {state.buildingsMode},
           showSelectedIcon: false,
           onSelectionChanged: (s) => state.setBuildingsMode(s.first),
-        ),
-        head(pt('mapAbove')),
-        Row(
-          children: [
-            Expanded(
-              child: _SkyCard(
-                title: pt('skyTitle'),
-                picture: MoonView(at: DateTime.now(), size: 62, south: lat < 0),
-                onTap: () => Navigator.of(context).pop(LayerPick.sky),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: _SkyCard(
-                title: pt('earthTitle'),
-                picture: const _SmallEarth(),
-                onTap: () => Navigator.of(context).pop(LayerPick.earth),
-              ),
-            ),
-          ],
         ),
       ],
     );

@@ -11,6 +11,7 @@ import '../route/route_service.dart';
 import '../route/route_track.dart';
 import 'fuel.dart';
 import 'nearby.dart';
+import 'pack_places.dart';
 
 const kAlong = [
   'fuel', 'charging', 'toilets', 'cafe', 'restaurant', 'supermarket',
@@ -60,7 +61,8 @@ class AlongRoute {
       found = await _pumps(track, s, end, fuel);
     }
     if (found.isEmpty) {
-      final body = await _api.query(
+      final body = await PackPlaces.near(kind, _points(track, s, end), wide) ??
+          await _api.query(
         '[out:json][timeout:20];nwr${kNearby[kind]}'
         '(around:${wide.round()},${_path(track, s, end)});'
         'out tags center 400;',
@@ -154,7 +156,9 @@ class AlongRoute {
   /// The feed has no brands, the map has.
   Future<List<RoadStop>> _names(List<RoadStop> all) async {
     if (all.isEmpty) return all;
-    final body = await _api.query(
+    final body = await PackPlaces.near('fuel',
+            [for (final f in all) (f.place.lat, f.place.lon)], 150) ??
+        await _api.query(
       '[out:json][timeout:8];('
       '${[
         for (final f in all)
@@ -179,6 +183,11 @@ class AlongRoute {
         }(),
     ];
   }
+
+  static List<(double, double)> _points(RouteTrack track, double s, double end) => [
+        for (var x = s; x < end; x += 500) (track.pointAt(x)[0], track.pointAt(x)[1]),
+        (track.pointAt(end)[0], track.pointAt(end)[1]),
+      ];
 
   static String _path(RouteTrack track, double s, double end) {
     final step = math.max(500.0, (end - s) / 90);

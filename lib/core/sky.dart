@@ -526,16 +526,16 @@ class Satellite {
     return r2 - along * along > 6378.137 * 6378.137;
   }
 
-  /// Passes that can be seen with the naked eye, brightest part above 20°.
+  /// Passes that can be seen with the naked eye, brightest part above [peak].
   List<SatPass> passes(DateTime from, double lat, double lon,
-      {int hours = 48, int max = 4}) {
+      {int hours = 48, int max = 4, double floor = 10, double peak = 20}) {
     final out = <SatPass>[];
     final steps = hours * 180;
     DateTime? start;
     SkyPoint? a, top, last;
     var topAt = from, lastAt = from;
     void close() {
-      if (start != null && top!.alt >= 20) {
+      if (start != null && top!.alt >= peak) {
         out.add(SatPass(start!, topAt, lastAt, a!, top!, last!));
       }
       start = null;
@@ -547,7 +547,7 @@ class Satellite {
       final s = at(t);
       if (s == null) return out;
       final p = look(s, t, lat, lon);
-      final seen = p.alt > 10 &&
+      final seen = p.alt > floor &&
           sunPoint(t, lat, lon).alt < -5 &&
           sunlit(s, sunAt(t));
       if (!seen) {
