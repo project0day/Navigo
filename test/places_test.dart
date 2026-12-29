@@ -83,10 +83,11 @@ void main() {
     expect(splits('ofpra'), isEmpty);
     expect(splits('gare de lyon').any((s) => s.where == 'lyon'), isFalse);
     expect(splits('кафе в Париж').first, (what: 'кафе', where: 'Париж'));
-    expect(kindIn('аптека'), (kind: 'pharmacy', where: '', exact: true));
+    final ph = kindIn('аптека')!;
+    expect((ph.kind, ph.where, ph.exact, ph.wants.isEmpty), ('pharmacy', '', true, true));
     expect(kindIn('аптека рядом')!.exact, isTrue);
-    expect(kindIn('pharmacie à Lyon'),
-        (kind: 'pharmacy', where: 'lyon', exact: false));
+    final ly = kindIn('pharmacie à Lyon')!;
+    expect((ly.kind, ly.where, ly.exact), ('pharmacy', 'lyon', false));
     expect(kindIn('louvre'), isNull);
     expect(nice('201 RUE CARNOT 94120 FONTENAY-SOUS-BOIS'),
         '201 Rue Carnot 94120 Fontenay-Sous-Bois');

@@ -1,6 +1,7 @@
 /// A road route as a list of turns.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,8 @@ import '../places/street_photos.dart';
 import '../route/maneuver_text.dart';
 import '../route/route_service.dart';
 import '../route/route_track.dart';
+import '../route/turn_photos.dart';
+import 'place_parts.dart';
 import 'motion.dart';
 import 'page_parts.dart';
 import 'route_panel.dart';
@@ -33,6 +36,14 @@ class _RouteStepsPageState extends State<RouteStepsPage> {
   late final RouteTrack _track = RouteTrack(route.line);
   int _busy = -1;
   final _wave = Wave();
+
+  @override
+  void initState() {
+    super.initState();
+    if (context.read<AppState>().onlineInfoOn) {
+      unawaited(TurnPhotos.I.prepare(route));
+    }
+  }
 
   /// Opens the street a little before the turn, looking the way one drives.
   Future<void> _look(int i) async {
@@ -74,7 +85,9 @@ class _RouteStepsPageState extends State<RouteStepsPage> {
       backgroundColor: t.background,
       body: SafeArea(
         bottom: false,
-        child: ListView.builder(
+        child: ListenableBuilder(
+          listenable: TurnPhotos.I,
+          builder: (context, _) => ListView.builder(
           padding: EdgeInsets.fromLTRB(
               16, 12, 16, 32 + MediaQuery.paddingOf(context).bottom),
           itemCount: steps.length + 1,
@@ -123,7 +136,18 @@ class _RouteStepsPageState extends State<RouteStepsPage> {
                         ],
                       ),
                     ),
-                    if (st.onlineInfoOn && !s.key.startsWith('depart'))
+                    if (TurnPhotos.I.of(s) case final u? when st.onlineInfoOn)
+                      SizedBox(
+                        width: 86,
+                        height: 62,
+                        child: PhotoTile(
+                          key: ValueKey(u),
+                          url: u,
+                          radius: 12,
+                          onTap: () => _look(i - 1),
+                        ),
+                      )
+                    else if (st.onlineInfoOn && !s.key.startsWith('depart'))
                       IconButton(
                         tooltip: pt('turnView'),
                         onPressed: () => _look(i - 1),
@@ -153,6 +177,7 @@ class _RouteStepsPageState extends State<RouteStepsPage> {
               ),
             ));
           },
+        ),
         ),
       ),
     );

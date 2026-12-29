@@ -4,6 +4,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -717,6 +718,87 @@ class StreetPhotos {
     _cache[key] = out;
     PlaceStore.put(kept, out);
     return out;
+  }
+
+  /// A picture taken on the way to a point, looking the way one drives.
+  Future<String?> toward(double lat, double lon, double heading) async {
+    final key = 't|${lat.toStringAsFixed(5)},${lon.toStringAsFixed(5)}|'
+        '${(heading / 20).round() % 18}|$useMly|$usePmx';
+    final stored = PlaceStore.get(key, age: const Duration(days: 14));
+    if (stored is String && stored.isNotEmpty) return stored;
+    if (PlaceStore.get(key, age: const Duration(days: 2)) == '') return null;
+    final r = heading * math.pi / 180;
+    final cLat = lat - math.cos(r) * 30 / 111320;
+    final cLon = lon - math.sin(r) * 30 / (111320 * math.cos(lat * math.pi / 180));
+    final now = DateTime.now();
+    String? best;
+    var bestScore = double.infinity;
+    void take(String Function(String x) url, double pLat, double pLon,
+        double? az, bool pano, DateTime? when) {
+      final d = distanceM(pLat, pLon, lat, lon);
+      if (d < 8 || d > 75) return;
+      final b = bearingDeg(pLat, pLon, lat, lon);
+      if (_gap(b, heading) > 40) return;
+      var x = -1.0;
+      if (pano) {
+        if (az == null) return;
+        x = 0.5 + (b - az) / 360;
+        x -= x.floorToDouble();
+      } else if (az == null || _gap(az, b) > 30) {
+        return;
+      }
+      final years = now.difference(when ?? DateTime(2012)).inDays / 365;
+      final score = (d - 30).abs() + years * 6 + (pano ? 4 : 0);
+      if (score >= bestScore) return;
+      bestScore = score;
+      best = url(x.toStringAsFixed(4));
+    }
+
+    final pmxF = !usePmx
+        ? Future<Map<String, dynamic>?>.value()
+        : _first([
+            for (final h in _hosts)
+              '$h/api/search?place_position=$lon,$lat'
+                  '&place_distance=8-75&place_fov_tolerance=40&limit=30',
+          ],
+            accept: (j) => ((j['features'] as List?) ?? const []).isNotEmpty,
+            timeout: const Duration(seconds: 8));
+    final mly = useMly
+        ? await _mly({'bbox': _bbox(cLat, cLon, 0.0005), 'limit': '100'},
+            timeout: const Duration(seconds: 14))
+        : const <Map<String, dynamic>>[];
+    for (final m in mly) {
+      final it = StreetItem.fromMly(m);
+      if (it == null || it.image.isEmpty) continue;
+      take((x) => '${it.image}$_kTag$x&c=${it.collection}&i=${it.id}&s=mly',
+          it.lat, it.lon, it.azimuth, it.pano, it.when);
+    }
+    final body = await pmxF.catchError((Object _) => null);
+    for (final f in (body?['features'] as List? ?? const [])) {
+      if (f is! Map) continue;
+      final coords = (f['geometry']?['coordinates'] as List?)?.cast<num>();
+      final assets = f['assets'] as Map?;
+      final props = (f['properties'] as Map?) ?? const {};
+      final sd = (assets?['sd']?['href'] ?? assets?['thumb']?['href']) as String?;
+      if (coords == null || coords.length < 2 || sd == null) continue;
+      final fov =
+          (props['pers:interior_orientation']?['field_of_view'] as num?) ?? 0;
+      String? via;
+      for (final l in (f['links'] as List? ?? const [])) {
+        if (l is Map && l['rel'] == 'via' && l['href'] is String) via = l['href'];
+      }
+      take(
+          (x) => '$sd$_kTag$x&c=${f['collection']}&i=${f['id']}'
+              '${via == null ? '' : '&h=${Uri.encodeComponent(via)}'}',
+          coords[1].toDouble(),
+          coords[0].toDouble(),
+          (props['view:azimuth'] as num?)?.toDouble(),
+          fov >= 300,
+          DateTime.tryParse('${props['datetime']}'));
+    }
+    // A silent server is not the same as no picture.
+    if (best != null || mly.isNotEmpty || body != null) PlaceStore.put(key, best ?? '');
+    return best;
   }
 
   /// The picture closest to a point, any direction.

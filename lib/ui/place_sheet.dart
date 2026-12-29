@@ -1010,6 +1010,13 @@ class _PlaceSheetState extends State<PlaceSheet> {
           onTap: () => _launch(
               PlaceFacts.webSearch(widget.place, address: address).toString()),
         ),
+      if (!isBuilding && !isCar && PlaceFacts.searchable(widget.place))
+        PillAction(
+          icon: Symbols.smart_display_rounded,
+          label: pt('videoFind'),
+          onTap: () => _launch(
+              PlaceFacts.videoSearch(widget.place, address: address).toString()),
+        ),
       // These come with the details, so they join at the end.
       if (phone != null && phone.isNotEmpty)
         PillAction(

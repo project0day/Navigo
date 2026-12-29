@@ -22,7 +22,10 @@ import 'place_thumb.dart';
 import 'widgets.dart';
 
 class FoundList {
-  const FoundList(this.kind, this.places, {this.title});
+  const FoundList(this.kind, this.places, {this.title, this.wants = const {}});
+
+  /// What was asked besides the kind: open, always, free.
+  final Set<String> wants;
 
   /// Category key.
   final String kind;
@@ -87,6 +90,21 @@ enum _Only { all, open, always }
 class _FoundSheetState extends State<FoundSheet> {
   _Only _only = _Only.all;
   final _wave = Wave();
+
+  @override
+  void initState() {
+    super.initState();
+    final w = widget.list.wants;
+    _only = w.contains('always')
+        ? _Only.always
+        : (w.contains('open') ? _Only.open : _Only.all);
+    if (_only != _Only.all && _shown.isEmpty) _only = _Only.all;
+    if (_only != _Only.all) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onShown?.call(_shown);
+      });
+    }
+  }
 
   List<LuxPlace> get _shown => switch (_only) {
         _Only.all => widget.list.places,

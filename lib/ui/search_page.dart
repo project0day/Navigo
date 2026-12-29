@@ -19,6 +19,7 @@ import '../places/geocoding.dart';
 import '../places/place_facts.dart';
 import '../places/rentals.dart';
 import '../places/fuel.dart';
+import '../places/along.dart';
 import '../places/nearby.dart';
 import '../offline/place_index.dart';
 import '../places/tiles_near.dart';
@@ -39,6 +40,7 @@ Future<LuxPlace?> openPlaceSearch(BuildContext context,
         bool withDevice = false,
         ValueChanged<PastTrip>? onTrip,
         ValueChanged<FoundList>? onList,
+        ValueChanged<String>? onAlong,
         String? kind,
         LuxPlace? around}) =>
     Navigator.of(context).push<LuxPlace>(
@@ -51,6 +53,7 @@ Future<LuxPlace?> openPlaceSearch(BuildContext context,
           withDevice: withDevice,
           onTrip: onTrip,
           onList: onList,
+          onAlong: onAlong,
           kind: kind,
           around: around,
         ),
@@ -66,12 +69,16 @@ class PlaceSearchPage extends StatefulWidget {
     this.withDevice = false,
     this.onTrip,
     this.onList,
+    this.onAlong,
     this.kind,
     this.around,
   });
 
   /// Places of one kind go to the map; the page closes.
   final ValueChanged<FoundList>? onList;
+
+  /// Places of a kind along the route, when there is one.
+  final ValueChanged<String>? onAlong;
 
   /// Opens on places of this kind near [around].
   final String? kind;
@@ -182,7 +189,14 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   String? _kind;
 
   /// Lists places of one kind nearby, or in the town called [where].
-  Future<void> _showKind(String key, {String where = ''}) async {
+  Future<void> _showKind(String key,
+      {String where = '', Set<String> wants = const {}}) async {
+    final onAlong = widget.onAlong;
+    if (wants.contains('along') && onAlong != null && kAlong.contains(key)) {
+      Navigator.of(context).pop();
+      onAlong(key);
+      return;
+    }
     var at = _anchor(context.read<AppState>());
     if (at == null && where.isEmpty) return;
     _timer?.cancel();
@@ -212,9 +226,25 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       if (more != null && more.length > (res?.length ?? 0)) res = more;
     }
     if (!mounted || token != _token) return;
+    var shown = {...wants}..remove('along');
+    if (shown.contains('free') && res != null) {
+      final free = [
+        for (final p in res)
+          if (const {'no', 'free'}.contains(Nearby.tagsOf(p)['fee'])) p,
+      ];
+      if (free.isEmpty) {
+        shown.remove('free');
+      } else {
+        res = free;
+      }
+    }
     final onList = widget.onList;
     if (onList != null && res != null && res.isNotEmpty) {
-      onList(FoundList(key, res));
+      onList(FoundList(key, res,
+          wants: shown,
+          title: !shown.contains('free')
+              ? null
+              : '${pt(key)} · ${pt('wantFree')}'));
       Navigator.of(context).pop();
       return;
     }
@@ -342,7 +372,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   Future<void> _searchRemote(String q, {bool submitted = false}) async {
     final kind = kindIn(q);
     if (submitted && kind != null && (kind.exact || kind.where.isEmpty)) {
-      return _showKind(kind.kind);
+      return _showKind(kind.kind, wants: kind.wants);
     }
     final token = ++_token;
     if (q.length < 2) {
@@ -535,7 +565,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
                                   ? pt('kindNear', {'k': pt(kind.kind)})
                                   : '${pt(kind.kind)} · ${kind.where}',
                               onTap: () =>
-                                  _showKind(kind.kind, where: kind.where),
+                                  _showKind(kind.kind, where: kind.where, wants: kind.wants),
                               trailing: Icon(Symbols.chevron_right_rounded,
                                   size: 22, color: t.textMuted),
                             ),

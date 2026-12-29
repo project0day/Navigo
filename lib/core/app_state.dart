@@ -31,7 +31,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '7.1.15';
+const String kAppVersion = '7.1.16';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -1672,8 +1672,12 @@ class NavView {
     this.then,
     this.offRoute = false,
     this.offline = false,
+    this.photo,
   });
   final String key, road, exit;
+
+  /// The way into the next turn, seen from the street.
+  final String? photo;
   final double distance;
   final List<Lane> lanes;
 

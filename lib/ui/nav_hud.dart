@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
@@ -15,6 +16,7 @@ import '../core/strings.dart';
 import '../route/maneuver_text.dart';
 import '../route/route_service.dart';
 import '../route/speed_cameras.dart';
+import '../places/photo_cache.dart';
 import '../places/place_text.dart';
 import '../route/nav_notifications.dart';
 import '../map/map_extras.dart';
@@ -37,6 +39,43 @@ const _red = Color(0xFFD93025);
   }
   final t = st.formatDistance(shown).split(' ');
   return (t.first, t.length > 1 ? t[1] : '');
+}
+
+/// A small picture of the turn ahead; takes no room until it is there.
+class _TurnShot extends StatefulWidget {
+  const _TurnShot(this.url, {super.key});
+  final String url;
+
+  @override
+  State<_TurnShot> createState() => _TurnShotState();
+}
+
+class _TurnShotState extends State<_TurnShot> {
+  late final Future<Uint8List?> _bytes = PhotoCache.I.get(widget.url);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+        future: _bytes,
+        builder: (context, snap) {
+          final b = snap.data;
+          if (b == null) return const SizedBox.shrink();
+          return Padding(
+            padding: const EdgeInsets.only(left: 10),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Image.memory(
+                b,
+                width: 104,
+                height: 74,
+                fit: BoxFit.cover,
+                cacheWidth: (104 * MediaQuery.devicePixelRatioOf(context)).round(),
+                gaplessPlayback: true,
+                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              ),
+            ),
+          );
+        },
+      );
 }
 
 class ManeuverBanner extends StatelessWidget {
@@ -98,6 +137,7 @@ class ManeuverBanner extends StatelessWidget {
                             const SizedBox(width: 14),
                             Expanded(child: _what(nav, num, unit, fg)),
                             if (nav.exit.isNotEmpty) _exit(nav.exit),
+                            if (nav.photo case final u?) _TurnShot(u, key: ValueKey(u)),
                           ],
                         ),
                 ),

@@ -112,6 +112,48 @@ const _near = {
   'proche', 'proximite', 'cerca', 'nahe',
 };
 
+/// Words that narrow a kind down; the longest are tried first.
+const Map<String, List<String>> _wants = {
+  'always': ['круглосуточно', 'круглосуточная', 'круглосуточный',
+    'круглосуточные', '24 часа', '24 7', '24h', '24 h', '24 hours', '24 24',
+    '24 horas', '24 stunden', 'rund um die uhr'],
+  'open': ['открыто сейчас', 'открыта сейчас', 'открыт сейчас',
+    'работает сейчас', 'открытая', 'открытый', 'открытые', 'открыто',
+    'открыта', 'открыт', 'open now', 'open', 'ouvert maintenant',
+    'ouverte maintenant', 'ouvert', 'ouverte', 'ouverts', 'abierto ahora',
+    'abierta ahora', 'abierto', 'abierta', 'jetzt geoffnet', 'jetzt offen',
+    'geoffnet', 'offen'],
+  'free': ['бесплатная', 'бесплатный', 'бесплатное', 'бесплатные',
+    'бесплатно', 'free', 'gratuit', 'gratuite', 'gratuits', 'gratis',
+    'gratuito', 'gratuita', 'kostenlos', 'kostenlose', 'kostenloser',
+    'kostenfrei'],
+  'along': ['по пути', 'по дороге', 'по маршруту', 'on the way', 'on my way',
+    'along the route', 'along the way', 'en route', 'sur la route',
+    'sur le trajet', 'sur le chemin', 'en el camino', 'de camino',
+    'unterwegs', 'auf dem weg'],
+};
+
+const _now = {'сейчас', 'now', 'maintenant', 'ahora', 'jetzt'};
+
+/// The narrowing words of [s] and what is left of it.
+(Set<String>, String) _narrow(String s) {
+  final got = <String>{};
+  var rest = ' $s ';
+  final all = [
+    for (final e in _wants.entries)
+      for (final w in e.value) (e.key, w),
+  ]..sort((a, b) => b.$2.length.compareTo(a.$2.length));
+  for (final (k, w) in all) {
+    if (!rest.contains(' $w ')) continue;
+    got.add(k);
+    rest = rest.replaceAll(' $w ', ' ');
+  }
+  if (got.isNotEmpty) {
+    rest = rest.split(' ').where((e) => !_now.contains(e)).join(' ');
+  }
+  return (got, rest.replaceAll(RegExp(r'\s+'), ' ').trim());
+}
+
 /// Everyday words for the kinds of places that can be listed nearby.
 const Map<String, List<String>> _kinds = {
   'fuel': ['азс', 'заправка', 'бензин', 'fuel', 'gas station', 'petrol',
@@ -183,8 +225,15 @@ const Map<String, List<String>> _kinds = {
 
 /// A kind of place named at the start or the end of [q], and the rest of the
 /// text, which is then a town.
-({String kind, String where, bool exact})? kindIn(String q) {
-  final s = fold(q);
+({String kind, String where, bool exact, Set<String> wants})? kindIn(String q) {
+  final (wants, s) = _narrow(fold(q));
+  final k = _kindIn(s);
+  return k == null
+      ? null
+      : (kind: k.kind, where: k.where, exact: k.exact, wants: wants);
+}
+
+({String kind, String where, bool exact})? _kindIn(String s) {
   if (s.length < 2) return null;
   String place(String w) => w
       .split(' ')

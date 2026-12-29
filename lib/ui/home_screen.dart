@@ -39,6 +39,7 @@ import '../map/over_map.dart';
 import '../route/maneuver_text.dart';
 import '../route/nav_phrases.dart';
 import '../route/route_track.dart';
+import '../route/turn_photos.dart';
 import 'about_page.dart';
 import 'map_mark.dart';
 import 'nav_hud.dart';
@@ -1419,6 +1420,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     'charging': 'charging_station',
   };
 
+  /// Places of a kind by the road: a stop to add while driving, a list before.
+  Future<void> _alongOf(String kind) async {
+    if (nav != null) return _stopBy(kind: kind);
+    final st = context.read<AppState>();
+    if (st.routeLine.length < 2) return;
+    final got = await _along
+        .find(kind, RouteTrack(st.routeLine), 0, st.mode, fuel: st.fuel)
+        .catchError((Object _) => null);
+    if (!mounted) return;
+    if (got == null || got.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(S.of('noResults'))));
+      return;
+    }
+    await _showFound(FoundList(kind, [for (final r in got) r.place],
+        title: '${pt(kind)} · ${pt('wantAlong')}'));
+  }
+
   Future<void> _showFound(FoundList f) async {
     final state = context.read<AppState>();
     final style = state.renderedStyle;
@@ -1492,14 +1512,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _openSearch([String query = '']) async {
     PastTrip? trip;
     FoundList? found;
+    String? along;
     final picked = await openPlaceSearch(context,
         camera: _viewCam(),
         query: query,
         onTrip: (t) => trip = t,
-        onList: (l) => found = l);
+        onList: (l) => found = l,
+        onAlong: nav != null
+            ? (k) => along = k
+            : (context.read<AppState>().routeLine.length > 1 ? (k) => along = k : null));
     if (!mounted) return;
     if (trip case final again?) return _repeatTrip(again);
     if (found case final f?) return _showFound(f);
+    if (along case final k?) return _alongOf(k);
     if (picked == null) return;
     await _showPicked(picked);
   }

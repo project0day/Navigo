@@ -78,7 +78,11 @@ extension _HomeGuide on _HomeScreenState {
           : null,
       offRoute: off,
       offline: _offline,
+      photo: off || next == null || next.arrive || n.nextM > 600 || !state.onlineInfoOn
+          ? null
+          : TurnPhotos.I.of(next.step),
     );
+    if (next != null && n.nextM < 2500) TurnPhotos.I.warm(next.step);
     if (transitRide == null) {
       final pace = state.traffic.pace;
       state.updateProgress(n.remainM,
@@ -340,6 +344,9 @@ extension _HomeGuide on _HomeScreenState {
       ),
       after: nav,
     );
+    if (state.onlineInfoOn && state.mode != TravelMode.transit) {
+      unawaited(TurnPhotos.I.prepare(r));
+    }
     _dropDetour();
     _dropSigns();
     _offline = false;
@@ -438,7 +445,7 @@ extension _HomeGuide on _HomeScreenState {
   }
 
   /// A place by the road ahead becomes the next stop.
-  Future<void> _stopBy() async {
+  Future<void> _stopBy({String? kind}) async {
     final n = nav, st = context.read<AppState>();
     if (n == null || transitRide != null) return;
     final left = st.routeStops.skip(n.viasDone).toList();
@@ -447,6 +454,7 @@ extension _HomeGuide on _HomeScreenState {
       context,
       from: at,
       stops: left,
+      kind: kind,
       onDrop: (p) => unawaited(
           _changeStops([for (final s in left) if (s != p) s], null)),
       find: (kind, fuel) =>

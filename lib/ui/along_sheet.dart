@@ -22,12 +22,13 @@ Future<RoadStop?> showAlongSheet(
   required double from,
   List<LuxPlace> stops = const [],
   ValueChanged<LuxPlace>? onDrop,
+  String? kind,
 }) =>
     showLuxSheet<RoadStop>(
       context: context,
       tag: 'along',
       builder: (_) =>
-          AlongSheet(find: find, from: from, stops: stops, onDrop: onDrop),
+          AlongSheet(find: find, from: from, stops: stops, onDrop: onDrop, kind: kind),
     );
 
 class AlongSheet extends StatefulWidget {
@@ -37,8 +38,12 @@ class AlongSheet extends StatefulWidget {
     required this.from,
     this.stops = const [],
     this.onDrop,
+    this.kind,
   });
   final FindAlong find;
+
+  /// Asked for at once, as when it was typed.
+  final String? kind;
 
   /// Metres of the route already behind.
   final double from;
@@ -54,6 +59,16 @@ class _AlongSheetState extends State<AlongSheet> {
   bool _busy = false;
   List<RoadStop>? _found;
   int _turn = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.kind case final k?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _look(k);
+      });
+    }
+  }
 
   Future<void> _look(String kind) async {
     final turn = ++_turn;

@@ -56,6 +56,16 @@ class PlaceFacts {
     });
   }
 
+  /// Videos about the place, from its name and town.
+  static Uri videoSearch(LuxPlace p, {String address = ''}) {
+    final t = Nearby.tagsOf(p);
+    final town = (t['town'] ?? t['addr:city'] ?? '').trim();
+    final where = town.isNotEmpty ? town : address.split(',').last.trim();
+    return Uri.https('www.youtube.com', '/results', {
+      'search_query': [p.name.trim(), if (where.isNotEmpty) where].join(' '),
+    });
+  }
+
   /// "Furniture shop" rather than "shop" where there is a word for it.
   static String? label(LuxPlace p) {
     final cls = p.cls;
