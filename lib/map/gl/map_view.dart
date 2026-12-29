@@ -106,6 +106,7 @@ class _MapLibreMapState extends State<MapLibreMap> {
           engine: _engine,
           minZoom: widget.minMaxZoomPreference.minZoom ?? 1,
           maxZoom: widget.minMaxZoomPreference.maxZoom ?? 22,
+          maxPitch: 72,
           attribution: false,
           onTap: (at) => widget.onMapClick?.call(_px(at), at),
           onLongPress: (at) => widget.onMapLongClick?.call(_px(at), at),

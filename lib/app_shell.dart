@@ -4,8 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'core/app_state.dart';
+import 'core/page_rate.dart';
 import 'core/lux_theme.dart';
 import 'ui/home_screen.dart';
+import 'ui/welcome_page.dart';
 
 /// Root: Material skins from the active palette + edge-to-edge status icons.
 class NavigoApp extends StatelessWidget {
@@ -29,13 +31,16 @@ class NavigoApp extends StatelessWidget {
           child: MaterialApp(
             title: 'Navigo',
             debugShowCheckedModeBanner: false,
+            navigatorObservers: [PageRate.I],
             theme: _skin(theme),
             // v5.4: the map is created ONLY after prefs are loaded, so the
             // restored camera is known before the first frame — the app
             // opens where the user closed it.
-            home: state.loaded
-                ? const HomeScreen()
-                : const _BootSplash(),
+            home: !state.loaded
+                ? const _BootSplash()
+                : state.welcomed
+                    ? const HomeScreen()
+                    : const WelcomePage(),
           ),
         );
       },

@@ -51,6 +51,7 @@ void main() {
         final state = AppState();
         await Future<void>.delayed(const Duration(milliseconds: 300));
         state.mapStyle = look;
+        if (Platform.environment['B3D'] != null) state.buildingsMode = BuildingsMode.threeD;
         final engine = MapEngine();
         MapLibreMapController? c;
         final shot = GlobalKey();
@@ -66,7 +67,9 @@ void main() {
             MapLibreMap(
               styleString: styleFor(now),
               initialCameraPosition:
-                  CameraPosition(target: LatLng(double.parse(Platform.environment['LAT'] ?? '48.8640'), double.parse(Platform.environment['LON'] ?? '2.3400')), zoom: zoom),
+                  CameraPosition(target: LatLng(double.parse(Platform.environment['LAT'] ?? '48.8640'), double.parse(Platform.environment['LON'] ?? '2.3400')), zoom: zoom,
+                      tilt: double.parse(Platform.environment['TILT'] ?? '0'),
+                      bearing: double.parse(Platform.environment['BRG'] ?? '0')),
               onMapCreated: (m) {
                 c = m;
                 engine.attach(m);

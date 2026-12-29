@@ -58,6 +58,17 @@ const List<_ChipSpec> _kChips = [
   _ChipSpec('a-theatre', Symbols.theater_comedy_rounded),
   _ChipSpec('a-cinema', Symbols.movie_rounded),
   _ChipSpec('a-castle', Symbols.castle_rounded),
+  _ChipSpec('s-play', Symbols.playground_rounded),
+  _ChipSpec('s-soccer', Symbols.sports_soccer_rounded),
+  _ChipSpec('s-tennis', Symbols.sports_tennis_rounded),
+  _ChipSpec('s-basket', Symbols.sports_basketball_rounded),
+  _ChipSpec('s-sport', Symbols.sports_and_outdoors_rounded),
+  _ChipSpec('s-water', Symbols.water_drop_rounded),
+  _ChipSpec('s-bike', Symbols.pedal_bike_rounded),
+  _ChipSpec('s-pool', Symbols.pool_rounded),
+  _ChipSpec('s-wc', Symbols.wc_rounded),
+  _ChipSpec('s-monument', Symbols.things_to_do_rounded),
+  _ChipSpec('s-grave', Symbols.deceased_rounded),
   _ChipSpec('a-hotel', Symbols.hotel_rounded),
   _ChipSpec('a-parking', Symbols.local_parking_rounded),
   _ChipSpec('a-fuel', Symbols.local_gas_station_rounded),
@@ -167,6 +178,40 @@ void _glyph(Canvas c, Offset at, IconData icon, double size, Color color) {
   p.paint(c, at - Offset(p.width / 2, p.height / 2));
 }
 
+/// A playground slide, bolder than any font glyph, [size] as for a glyph.
+/// The letters WC, known everywhere, [size] as for a glyph.
+void drawWc(Canvas c, Offset at, double size, Color color) {
+  final p = TextPainter(
+    textDirection: TextDirection.ltr,
+    text: TextSpan(
+      text: 'WC',
+      style: TextStyle(fontSize: size * 0.56, height: 1, fontWeight: FontWeight.w900, color: color, letterSpacing: -size * 0.02),
+    ),
+  )..layout();
+  p.paint(c, at - Offset(p.width / 2, p.height / 2));
+}
+
+void drawSlide(Canvas c, Offset at, double size, Color color) {
+  final k = size * 0.9;
+  Paint pen(double w) => Paint()
+    ..color = color
+    ..style = PaintingStyle.stroke
+    ..strokeWidth = w * k
+    ..strokeCap = StrokeCap.round
+    ..strokeJoin = StrokeJoin.round;
+  Offset o(double x, double y) => at + Offset(x * k, y * k);
+  final rail = pen(0.075), rung = pen(0.06);
+  c
+    ..drawLine(o(-0.36, 0.40), o(-0.36, -0.34), rail)
+    ..drawLine(o(-0.14, 0.40), o(-0.14, -0.34), rail)
+    ..drawLine(o(-0.36, 0.20), o(-0.14, 0.20), rung)
+    ..drawLine(o(-0.36, 0.0), o(-0.14, 0.0), rung)
+    ..drawLine(o(-0.36, -0.18), o(-0.14, -0.18), rung)
+    ..drawLine(o(-0.40, -0.34), o(-0.06, -0.34), rail);
+  final a = o(-0.06, -0.34), b = o(0.10, 0.40), e = o(0.44, 0.36);
+  c.drawPath(Path()..moveTo(a.dx, a.dy)..quadraticBezierTo(b.dx, b.dy, e.dx, e.dy), pen(0.094));
+}
+
 /// The H of a hospital, [size] as for a glyph.
 void _letterH(Canvas c, Offset at, double size, Color color) {
   final h = size * 0.78, w = size * 0.66, bar = size * 0.19;
@@ -214,7 +259,12 @@ Future<Map<String, VmapImage>> _drawChips() async {
     const mid = Offset(fine / 2, fine / 2), white = Color(0xFFFFFFFF);
     name == 'a-hospital'
         ? _letterH(c, mid, fine * 0.56, white)
-        : _glyph(c, mid, chipGlyph(name), fine * (name == 'a-poi' ? 0.32 : 0.56), white);
+        : name == 's-play'
+        ? drawSlide(c, mid, fine * 0.8, white)
+        : name == 's-wc'
+        ? drawWc(c, mid, fine * 0.8, white)
+        : _glyph(c, mid, chipGlyph(name),
+            fine * (name == 'a-poi' ? 0.32 : name.startsWith('s-') ? 0.8 : 0.56), white);
     final picture = rec.endRecording();
     final image = await picture.toImage(fine.toInt(), fine.toInt());
     final data = await image.toByteData();
@@ -222,7 +272,8 @@ Future<Map<String, VmapImage>> _drawChips() async {
     picture.dispose();
     image.dispose();
   }
-  final fields = await Isolate.run(() => [for (final m in masks) chipField(m)]);
+  final bare = [for (final n in names) n.startsWith('s-')];
+  final fields = await Isolate.run(() => [for (final (i, m) in masks.indexed) chipField(m, bare: bare[i])]);
   final side = kChipSide.toInt() * _dots;
   final out = <String, VmapImage>{};
   for (final (n, name) in names.indexed) {
@@ -235,7 +286,8 @@ Future<Map<String, VmapImage>> _drawChips() async {
 
 /// The distance field of a chip whose glyph is the white of [mask]: three
 /// quarters at the edge, an eighth more for each logical pixel inside.
-Uint8List chipField(Uint8List mask) {
+/// With [bare] the glyph itself is the ink, without a disc.
+Uint8List chipField(Uint8List mask, {bool bare = false}) {
   final side = kChipSide.toInt() * _dots, big = side * _fine;
   const per = _dots * _fine;
   final to = _distances(mask, big, inside: false), out = _distances(mask, big, inside: true);
@@ -247,6 +299,10 @@ Uint8List chipField(Uint8List mask) {
       final dx = (x + 0.5) / _dots - mid, dy = (y + 0.5) / _dots - mid;
       final disc = r - math.sqrt(dx * dx + dy * dy);
       final glyph = (math.sqrt(out[at]) - math.sqrt(to[at])) / per;
+      if (bare) {
+        px.fillRange((y * side + x) * 4, (y * side + x) * 4 + 4, ((0.75 + glyph / 8) * 255).round().clamp(0, 255));
+        continue;
+      }
       var d = math.min(disc, -glyph);
       // Deep inside a glyph the rim colour still has to reach.
       if (disc > 0) d = math.max(d, -0.9);

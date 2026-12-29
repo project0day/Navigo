@@ -196,6 +196,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// v5.5: the buildings MODE is applied to the LIVE map on every state
   /// change (v5.4 only applied it on the next style reload).
   BuildingsMode? _appliedBld;
+  bool? _appliedSmall;
   String _appliedStreet = '';
   String _appliedExtras = '';
 
@@ -345,6 +346,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     DLog.w('life', state.name);
     if (state != AppLifecycleState.resumed) _persistCameraNow();
+    final awake = state == AppLifecycleState.resumed || state == AppLifecycleState.inactive;
+    if (awake != _awake && mounted) {
+      _awake = awake;
+      _compassFor(context.read<AppState>());
+    }
     // v5.8: on resume — re-check the auto-night (the sun does not wait).
     if (state == AppLifecycleState.resumed && mounted) {
       _checkAutoNight(context.read<AppState>());
@@ -521,10 +527,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  bool _awake = true;
+
+  /// The compass runs only while it is shown: not in the background and
+  /// not under guidance, where the course of the GPS turns the arrow.
+  void _compassFor(AppState st) {
+    final guided = st.navPhase == NavPhase.navigating || st.navPhase == NavPhase.rerouting;
+    final want = _awake && !guided;
+    if (want == (_compassSub != null)) return;
+    DLog.w('compass', want ? 'on' : 'off');
+    if (want) {
+      _listenCompass();
+    } else {
+      unawaited(_compassSub?.cancel());
+      _compassSub = null;
+      _lastAppliedHeading = null;
+    }
+  }
+
   // ── v5.9: the compass feed ─────────────────────────────────────────────
   void _listenCompass() {
     final events = FlutterCompass.events;
-    if (events == null) return;
+    if (events == null || _compassSub != null) return;
     _compassSub = events.listen((event) {
       final h = event.heading;
       if (h == null || h.isNaN || !mounted) return;
@@ -578,6 +602,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// The last place known to a few metres.
   (double, double, DateTime)? _sharp;
 
+  /// After the car was kept: until when its place follows the car to a stop.
+  DateTime? _settleTill;
+  bool _rolling = false;
+
+  /// The arrival comes before the car stands; its place moves to the stop.
+  void _settleCar(NavFix f) {
+    final till = _settleTill;
+    if (till == null) return;
+    if (DateTime.now().isAfter(till)) {
+      _settleTill = null;
+      return;
+    }
+    if (f.accuracy > 25) return;
+    if (f.speed >= 2.5) {
+      _rolling = true;
+    } else if (f.speed < 0.8 && _rolling) {
+      _rolling = false;
+      final st = context.read<AppState>();
+      if (st.car == null) return;
+      DLog.w('car', 'stopped, place moved');
+      unawaited(parkHere(st, (lat: f.lat, lon: f.lon, rough: false)));
+    }
+  }
+
   /// Under the ground only guesses come in, so the last good place counts:
   /// that is the way in.
   CarHere? _carHere() {
@@ -604,6 +652,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final at = _carHere();
     if (at == null) return;
     unawaited(parkHere(context.read<AppState>(), at));
+    _settleTill = DateTime.now().add(const Duration(minutes: 5));
+    _rolling = true;
     if (!tell) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -648,6 +698,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final la = f.lat, lo = f.lon;
     final firstFix = !_didInitialCenter;
+    _settleCar(f);
     void put() {
       lat = la;
       lon = lo;
@@ -946,10 +997,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         hidden: covered,
       ));
     }
-    if (_appliedBld != state.buildingsMode) {
-      _appliedBld = state.buildingsMode;
+    _compassFor(state);
+    if (_appliedSmall != state.smallIcons) {
+      _appliedSmall = state.smallIcons;
+      unawaited(engine.applySmall(state.smallIcons));
+    }
+    if (_appliedBld != state.shownBuildings) {
+      _appliedBld = state.shownBuildings;
       // ignore: unawaited_futures
-      engine.applyBuildingsMode(state.buildingsMode);
+      engine.applyBuildingsMode(state.shownBuildings);
     }
     final styleSig = _styleSig(state);
     _ensureWatchdog(styleSig);
@@ -1608,6 +1664,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _openSaved() async {
     final pick = await showSavedSheet(context);
     if (pick == null || !mounted) return;
+    await _useSaved(pick);
+  }
+
+  Future<void> _useSaved(SavedPick pick) async {
     _didInitialCenter = true;
     if (pick.action == SavedAction.route) {
       await routeFromTo(null, pick.place);
@@ -1638,7 +1698,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openSettings() async {
-    await openSettings(context);
+    await openSettings(
+      context,
+      SettingsLinks(
+        place: (p) => unawaited(_useSaved(p)),
+        car: () => unawaited(_openCar()),
+        sky: () => unawaited(_openSky()),
+        earth: () => unawaited(_openEarth()),
+        overhead: () => unawaited(openLuxPage<void>(context, OverheadPage(spots: _skySpots))),
+      ),
+    );
   }
 
   @override

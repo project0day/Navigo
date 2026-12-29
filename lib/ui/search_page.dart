@@ -15,6 +15,7 @@ import '../core/strings.dart';
 import '../places/brand_names.dart';
 import '../places/chargers.dart';
 import '../places/french_places.dart';
+import '../places/address.dart';
 import '../places/geocoding.dart';
 import '../places/place_facts.dart';
 import '../places/rentals.dart';
@@ -370,6 +371,17 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
   }
 
   Future<void> _searchRemote(String q, {bool submitted = false}) async {
+    if (coordsIn(q) case (final a, final b)) {
+      ++_token;
+      final p = LuxPlace(
+          name: Address.point(a, b), subtitle: pt('coordPoint'), lat: a, lon: b);
+      if (submitted) return _pick(p);
+      setState(() {
+        _remote = [p];
+        _busy = false;
+      });
+      return;
+    }
     final kind = kindIn(q);
     if (submitted && kind != null && (kind.exact || kind.where.isEmpty)) {
       return _showKind(kind.kind, wants: kind.wants);

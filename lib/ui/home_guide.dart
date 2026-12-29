@@ -117,9 +117,10 @@ extension _HomeGuide on _HomeScreenState {
   }
 
   (double, double) _wideView(NavSession n) {
+    final city = context.read<AppState>().city3d;
     final mode = n.mode;
     if (mode != TravelMode.car) {
-      return (mode == TravelMode.bike ? 17.3 : 17.8, 45);
+      return (mode == TravelMode.bike ? 17.3 : 17.8, city ? 56 : 45);
     }
     final v = n.speed * 3.6;
     const table = [(0.0, 17.3), (40.0, 17.0), (60.0, 16.5), (90.0, 15.8), (130.0, 15.0)];
@@ -132,8 +133,9 @@ extension _HomeGuide on _HomeScreenState {
       }
     }
     final near = n.nextM < math.max(120, n.speed * 11);
-    if (near && !n.offRoute) return (math.max(z, 17.2), 42);
-    return (z, 52);
+    if (near && !n.offRoute) return (math.max(z, 17.2), city ? 54 : 42);
+    // Low over the town the horizon shows; a little closer keeps the street large.
+    return city ? (z + 0.35, 64) : (z, 52);
   }
 
   void _watchCams(NavSession n, AppState state, bool off) {

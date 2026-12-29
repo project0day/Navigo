@@ -39,6 +39,24 @@ object SteadyRate : SurfaceHolder.Callback {
         }
     }
 
+    /** Pages over the map: the phone picks the rate itself. */
+    fun free(a: Activity) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val w = a.window
+        w.attributes = w.attributes.apply { preferredDisplayModeId = 0 }
+        if (Build.VERSION.SDK_INT >= 35) {
+            w.setFrameRateBoostOnTouchEnabled(true)
+            w.setFrameRatePowerSavingsBalanced(true)
+        }
+        on?.let { h ->
+            if (h.surface.isValid) {
+                runCatching { h.surface.setFrameRate(0f, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT) }
+            }
+        }
+        on?.removeCallback(this)
+        on = null
+    }
+
     fun drop() {
         on?.removeCallback(this)
         on = null

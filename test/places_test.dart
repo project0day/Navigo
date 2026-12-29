@@ -164,7 +164,7 @@ void main() {
     const p = LuxPlace(name: 'A', lat: 1, lon: 2, kind: 'home');
     a.home = p;
     a.favorites.add(const LuxPlace(name: 'F', lat: 3, lon: 4, icon: 'heart'));
-    final copy = a.exportPlaces();
+    final copy = await a.exportPlaces();
     expect(await b.importPlaces(copy), 2);
     expect(await b.importPlaces(copy), 2);
     expect(b.home!.name, 'A');

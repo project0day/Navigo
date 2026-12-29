@@ -23,7 +23,7 @@ void main() {
   test('places keep their lists, a dropped list keeps its places', () async {
     await st.saveFavorite(_cafe.copyWith(kind: 'favorite', lists: ['food', 'x']));
     st.saveList(const PlaceList(id: 'x', name: 'Mine', icon: 'heart'));
-    final copy = st.exportPlaces();
+    final copy = await st.exportPlaces();
     final again = AppState();
     await pumpEventQueue();
     expect([for (final l in again.lists) l.id], ['want', 'food', 'x']);

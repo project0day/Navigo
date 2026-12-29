@@ -51,7 +51,7 @@ void main() {
     await parkHere(st, (lat: 48.8566, lon: 2.3522, rough: false));
     await st.setSpot(st.spot!.copyWith(floor: -2));
     await st.setRise(false);
-    final text = st.exportPlaces();
+    final text = await st.exportPlaces();
     final other = await _state();
     await other.importPlaces(text);
     expect(other.spot!.floor, -2);

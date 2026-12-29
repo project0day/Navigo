@@ -104,7 +104,12 @@ class AppChannels(private val context: Context, val engine: FlutterEngine) {
                     window?.applyPip(pip)
                 }
                 "leave" -> window?.leave()
+                "rate" -> window?.let { if (call.arguments == true) SteadyRate.free(it) else SteadyRate.apply(it) }
                 "share" -> share(call)
+                "face" -> {
+                    val w = window ?: return result.success(null)
+                    return w.face(result)
+                }
                 "saveFile", "openFile" -> {
                     val w = window ?: return result.success(null)
                     return w.file(call.argument("name"), call.argument("text"), result)

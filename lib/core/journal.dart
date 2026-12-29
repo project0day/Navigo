@@ -398,6 +398,50 @@ class Journal extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Every trip with its way, for a copy in a file.
+  Future<Map<String, Object?>> dump() async {
+    await (_loading ?? Future<void>.value());
+    return {
+      'trips': [for (final t in trips) t.toJson()],
+      'names': names,
+      'lines': {
+        for (final t in trips)
+          if (t.track) t.id: pack(await line(t)),
+      },
+    };
+  }
+
+  /// Adds the trips of a copy that are not here yet; returns how many.
+  Future<int> take(Map<dynamic, dynamic> j) async {
+    await (_loading ?? Future<void>.value());
+    final have = {for (final t in trips) t.id};
+    final lines = j['lines'] is Map ? j['lines'] as Map : const {};
+    (j['names'] as Map?)?.forEach((k, v) => names.putIfAbsent('$k', () => '$v'));
+    var n = 0;
+    final d = await _folder();
+    for (final r in (j['trips'] as List? ?? const [])) {
+      if (r is! Map<String, dynamic>) continue;
+      final Trip t;
+      try {
+        t = Trip.fromJson(r);
+      } catch (_) {
+        continue;
+      }
+      if (!have.add(t.id)) continue;
+      if (t.track && lines[t.id] is List) {
+        await File('${d.path}/t_${t.id}.json').writeAsString(jsonEncode(lines[t.id]));
+      }
+      trips.add(t);
+      n++;
+    }
+    if (n > 0) {
+      trips.sort((a, b) => a.start.compareTo(b.start));
+      await _save();
+      notifyListeners();
+    }
+    return n;
+  }
+
   // ── Countries and towns ───────────────────────────────────────────────
 
   Future<void> _placeAll() async {

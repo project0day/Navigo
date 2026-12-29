@@ -10,6 +10,7 @@ import '../core/strings.dart';
 import '../places/place_text.dart';
 import 'place_editor.dart';
 import 'place_lists.dart';
+import 'page_parts.dart' show openLuxPage;
 import 'widgets.dart';
 
 /// What the caller should do with the returned place.
@@ -27,8 +28,30 @@ Future<SavedPick?> showSavedSheet(BuildContext context) => showLuxSheet(
       builder: (_) => const SavedSheet(),
     );
 
+/// The same list as a page of its own, opened from the settings.
+Future<SavedPick?> openSavedPage(BuildContext context) => openLuxPage<SavedPick>(context, const _SavedPage());
+
+class _SavedPage extends StatelessWidget {
+  const _SavedPage();
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        backgroundColor: luxThemeOf(context).background,
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 8, 0),
+            child: DefaultTextStyle.merge(
+              style: TextStyle(color: luxThemeOf(context).onBackground),
+              child: const SavedSheet(page: true),
+            ),
+          ),
+        ),
+      );
+}
+
 class SavedSheet extends StatefulWidget {
-  const SavedSheet({super.key});
+  const SavedSheet({super.key, this.page = false});
+  final bool page;
 
   @override
   State<SavedSheet> createState() => _SavedSheetState();
@@ -58,7 +81,7 @@ class _SavedSheetState extends State<SavedSheet> {
     ];
 
     return Column(
-      mainAxisSize: MainAxisSize.min,
+      mainAxisSize: widget.page ? MainAxisSize.max : MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
@@ -146,7 +169,7 @@ class _SavedSheetState extends State<SavedSheet> {
             ),
           )
         else
-          Flexible(
+          (widget.page ? Expanded.new : Flexible.new)(
             child: ListView.builder(
               shrinkWrap: true,
               itemCount: entries.length,

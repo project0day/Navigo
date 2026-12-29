@@ -288,3 +288,42 @@ int typos(String a, String b) {
   }
   return prev[b.length];
 }
+
+/// A point typed or pasted as coordinates, in any of the usual ways:
+/// "48.8584, 2.2945", "48,8584 2,2945", "N 48.8584 E 2.2945",
+/// "48°51'30.2"N 2°17'40.2"E", "geo:48.85,2.29" or a link with "@48.85,2.29".
+(double, double)? coordsIn(String text) {
+  var s = text.trim().replaceAll('−', '-').replaceAll('’', "'").replaceAll('”', '"');
+  if (s.isEmpty || s.length > 120) return null;
+  (double, double)? ok(double a, double b) =>
+      a.abs() <= 90 && b.abs() <= 180 && !(a == 0 && b == 0) ? (a, b) : null;
+  final link = RegExp(r'(?:@|[?&](?:q|ll|query)=|geo:)(-?\d{1,2}\.\d+),\s*(-?\d{1,3}\.\d+)').firstMatch(s);
+  if (link != null) return ok(double.parse(link[1]!), double.parse(link[2]!));
+  // Degrees, minutes and seconds, each with its side of the world.
+  final dms = RegExp(
+          r'''(\d{1,3}(?:[.,]\d+)?)\s*[°º]\s*(?:(\d{1,2}(?:[.,]\d+)?)\s*['′]\s*)?(?:(\d{1,2}(?:[.,]\d+)?)\s*(?:"|″|'')\s*)?([NSEWnsew])''')
+      .allMatches(s)
+      .toList();
+  if (dms.length == 2) {
+    double v(RegExpMatch m) {
+      double n(String? x) => x == null ? 0 : double.parse(x.replaceAll(',', '.'));
+      final d = n(m[1]) + n(m[2]) / 60 + n(m[3]) / 3600;
+      return 'SWsw'.contains(m[4]!) ? -d : d;
+    }
+    final a = dms[0], b = dms[1];
+    final latFirst = 'NSns'.contains(a[4]!);
+    return latFirst ? ok(v(a), v(b)) : ok(v(b), v(a));
+  }
+  // European commas: "48,8584 2,2945" or "48,8584; 2,2945".
+  if (RegExp(r'^-?\d{1,3},\d+\s*[;\s]\s*-?\d{1,3},\d+$').hasMatch(s)) {
+    s = s.replaceAll(';', ' ').replaceAll(',', '.');
+  }
+  final m = RegExp(
+          r'^([NSns])?\s*(-?\d{1,2}\.\d{2,})\s*°?\s*([NSns])?\s*[,;\s]\s*([EWew])?\s*(-?\d{1,3}\.\d{2,})\s*°?\s*([EWew])?$')
+      .firstMatch(s);
+  if (m == null) return null;
+  var a = double.parse(m[2]!), b = double.parse(m[5]!);
+  if ('Ss'.contains(m[1] ?? m[3] ?? 'N')) a = -a.abs();
+  if ('Ww'.contains(m[4] ?? m[6] ?? 'E')) b = -b.abs();
+  return ok(a, b);
+}

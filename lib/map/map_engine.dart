@@ -333,7 +333,8 @@ class MapEngine {
     await _pushFound();
     await _markImage();
     await _pushMark();
-    await applyBuildingsMode(state.buildingsMode);
+    await applyBuildingsMode(state.shownBuildings);
+    await applySmall(state.smallIcons);
     if (!identical(c, _c)) return;
     c.commit();
     if (_streetOn) unawaited(_fillStreet());
@@ -1102,6 +1103,15 @@ class MapEngine {
   void _stopPulse() {
     _pulse?.cancel();
     _pulse = null;
+  }
+
+  /// Small park icons and dashed footpaths on or off.
+  Future<void> applySmall(bool on) async {
+    final c = _c;
+    if (c == null) return;
+    try {
+      await c.setLayerVisibility('poi-small', on);
+    } catch (_) {}
   }
 
   /// Buildings mode (flat / 3D / off) applied to the live map.

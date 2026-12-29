@@ -178,6 +178,67 @@ String? chipNear(String cls) {
 }
 
 /// The place layers, the least important first.
+/// Small things in parks and squares, drawn as small icons without names.
+List<Map<String, Object>> smallLayers(CartoPalette palette) {
+  const kinds = {
+    'playground': 's-play',
+    'drinking_water': 's-water',
+    'bicycle_parking': 's-bike',
+    'swimming_pool': 's-pool',
+    'toilets': 's-wc',
+    'monument': 's-monument',
+    'cemetery': 's-grave',
+  };
+  final cls = ['get', 'class'], sub = ['get', 'subclass'];
+  final sport = ['match', sub, 'soccer', 's-soccer', 'tennis', 's-tennis', 'basketball', 's-basket', 's-sport'];
+  final icon = [
+    'match', cls,
+    for (final e in kinds.entries) ...[e.key, e.value],
+    'pitch', sport,
+    ['match', sub, for (final e in kinds.entries) ...[e.key, e.value], 'pitch', sport, ''],
+  ];
+  final all = [...kinds.keys, 'pitch'];
+  String tint(String chip) => palette.chipText(chip);
+  return [
+    {
+      'id': 'poi-small',
+      'type': 'symbol',
+      'source': 'openmaptiles',
+      'source-layer': 'poi',
+      'minzoom': 16,
+      'filter': [
+        'all',
+        ['any', isOneOf(cls, all), isOneOf(sub, all)],
+        // Pools without a name are mostly private ones in gardens.
+        [
+          'case',
+          ['any', isOneOf(cls, ['swimming_pool']), isOneOf(sub, ['swimming_pool'])],
+          ['has', 'name'],
+          ['any', ['!', ['has', 'name']], isOneOf(cls, _hiddenClasses), isOneOf(sub, _hiddenSubclasses)],
+        ],
+      ],
+      'layout': {
+        'icon-image': icon,
+        'icon-size': _z([16, 0.8, 18, 1.0, 20, 1.15]),
+        'icon-padding': 1,
+      },
+      'paint': {
+        'icon-color': [
+          'match', icon,
+          ['s-water', 's-pool'], tint('a-ferry'),
+          ['s-bike', 's-wc'], tint('a-toilets'),
+          ['s-monument'], tint('a-star'),
+          ['s-grave'], tint('a-info'),
+          tint('a-park'),
+        ],
+        'icon-halo-color': palette.rim,
+        'icon-halo-width': 1.8,
+        'icon-opacity': _z([16, 0, 16.3, 1]),
+      },
+    },
+  ];
+}
+
 List<Map<String, Object>> placeLayers({required Object name, required CartoPalette palette}) {
   final image = <Object>['match', ['get', 'class']];
   final ink = <Object>['match', ['get', 'class']];
@@ -242,6 +303,7 @@ List<Map<String, Object>> placeLayers({required Object name, required CartoPalet
   final loose = _z([16, 8, 17, 4, 18, 2]);
   final growing = _z([16, 0.82, 18, 1]);
   return [
+    ...smallLayers(palette),
     // Every place is at least a dot; those with room grow into chips.
     {
       'id': 'poi-dots',

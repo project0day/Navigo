@@ -12,6 +12,7 @@ import '../core/journal.dart';
 import '../core/journal_stats.dart';
 import '../core/strings.dart';
 import '../places/place_text.dart';
+import 'mini_map.dart';
 import 'page_parts.dart';
 import 'widgets.dart';
 
@@ -440,7 +441,7 @@ class TripPage extends StatelessWidget {
             LuxPageHeader(title: tripTitle(tr), subtitle: dayText(tr.start)),
             LuxCard(
               child: SizedBox(
-                height: 250,
+                height: 300,
                 child: tr.track
                     ? FutureBuilder(
                         future: Journal.I.line(tr),
@@ -448,12 +449,10 @@ class TripPage extends StatelessWidget {
                             ? Center(
                                 child: Icon(modeIcon(tr.mode),
                                     size: 40, color: t.primary))
-                            : Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: CustomPaint(
-                                  painter: WaysPainter([s.data!], t.primary,
-                                      width: 4, ends: true, dot: t.surface),
-                                ),
+                            : ClipRRect(
+                                borderRadius: BorderRadius.circular(18),
+                                child: MiniMap(
+                                    lines: [s.data!], theme: t, ends: true),
                               ),
                       )
                     : Center(

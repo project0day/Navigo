@@ -282,6 +282,17 @@ List<Object> _is(String key, List<String> any) => [
 
 const _solid = ['!=', ['get', 'brunnel'], 'tunnel'];
 
+/// Footpaths and tracks through green, drawn dashed.
+const _trail = [
+  'any',
+  ['==', ['get', 'class'], 'track'],
+  [
+    'all',
+    ['==', ['get', 'class'], 'path'],
+    ['match', ['get', 'subclass'], ['path', 'footway', 'bridleway'], true, false],
+  ],
+];
+
 /// The document for the map; [lang] picks the names.
 Map<String, Object?> amberStyle({required String lang, Look look = Look.amber}) {
   _k = look;
@@ -293,6 +304,16 @@ Map<String, Object?> _document(String lang) => {
       'name': _k.name,
       'glyphs': _glyphs,
       'transition': {'duration': 0, 'delay': 0},
+      // Seen only past 60 degrees of tilt: the sky and the haze at the horizon.
+      'sky': {
+        'sky-color': _k.chips.dark ? '#0A1322' : '#9FC9EF',
+        'horizon-color': _k.chips.dark ? '#22324A' : '#E4EEF7',
+        'sky-horizon-blend': 0.7,
+        'fog-color': _k.land,
+        'fog-ground-blend': 0.55,
+        'horizon-fog-blend': 0.75,
+        'atmosphere-blend': 0,
+      },
       'sources': {
         'openmaptiles': {'type': 'vector', 'url': _tiles},
         'register': kRegister,
@@ -372,7 +393,9 @@ Map<String, Object?> _document(String lang) => {
         _line('rail', 'transportation', _k.rail, _z([11, 0.6, 15, 1.4, 18, 3]),
             filter: ['all', _solid, _is('class', ['rail', 'transit'])], minzoom: 11),
         _line('path', 'transportation', _k.walk ?? _k.street, _z([15, 0.8, 18, 4, 20, 9]),
-            filter: ['all', _solid, _is('class', ['path', 'track'])], minzoom: 15),
+            filter: ['all', _solid, _is('class', ['path', 'track']), ['!', _trail]], minzoom: 15),
+        _line('path-trail', 'transportation', _k.walk ?? _k.street, _z([15, 0.8, 18, 2.6, 20, 5]),
+            filter: ['all', _solid, _trail], minzoom: 15, dash: const [1.6, 1.4]),
         _line('tunnel', 'transportation', _k.main, _z([11, 0.8, 14, 2.4, 18, 16]),
             filter: ['all', ['!', _solid], _is('class', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'])],
             minzoom: 11, opacity: 0.35),
@@ -481,7 +504,7 @@ Map<String, Object> _fill(String id, String of, String color,
     };
 
 Map<String, Object> _line(String id, String of, String color, Object width,
-        {Object? filter, double? minzoom, double? opacity}) =>
+        {Object? filter, double? minzoom, double? opacity, List<double>? dash}) =>
     {
       'id': id,
       'type': 'line',
@@ -489,11 +512,12 @@ Map<String, Object> _line(String id, String of, String color, Object width,
       'source-layer': of,
       'filter': ?filter,
       'minzoom': ?minzoom,
-      'layout': {'line-cap': 'round', 'line-join': 'round'},
+      'layout': {'line-cap': dash == null ? 'round' : 'butt', 'line-join': 'round'},
       'paint': {
         'line-color': color,
         'line-width': width,
         'line-opacity': ?opacity,
+        if (dash != null) 'line-dasharray': ['literal', dash],
       },
     };
 

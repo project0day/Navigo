@@ -23,7 +23,7 @@ void main() {
       await t.drag(find.byType(ListView).first, const Offset(0, -1500));
       await t.pump(const Duration(milliseconds: 600));
     }
-    final box = t.getRect(find.text('Navigo $kAppVersion'));
+    final box = t.getRect(find.textContaining('Navigo $kAppVersion'));
     expect(box.bottom, lessThan((2400 - 132) / 2.75 - 20));
   });
 }

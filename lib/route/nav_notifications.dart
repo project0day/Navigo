@@ -144,6 +144,9 @@ class NavNotifications {
 
   static Future<String?> openFile() => _files.invokeMethod<String>('openFile');
 
+  /// Path of a picked picture, made small and square.
+  static Future<String?> pickFace() => _files.invokeMethod<String>('face');
+
   static const _files = MethodChannel('navigo/nav');
 
   static Future<void> shareText(String title, String text) =>

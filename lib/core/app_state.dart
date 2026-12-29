@@ -33,7 +33,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '7.1.19';
+const String kAppVersion = '7.1.22';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -377,6 +377,18 @@ class AppState extends ChangeNotifier {
   /// A reminder before a rocket climbs past in view.
   bool rocketsOn = false;
 
+  /// Small icons in parks and dashed footpaths.
+  bool smallIcons = true;
+
+  /// Guidance seen low over a town of 3D houses, with the sky at the top.
+  bool city3d = true;
+
+  /// Profile: picture path, chosen icon, name; the first screen seen.
+  String face = '';
+  int avatar = 0;
+  String nick = '';
+  bool welcomed = true;
+
   /// The map dims itself after sunset and returns after dawn.
   bool autoNightOn = true;
 
@@ -493,7 +505,8 @@ class AppState extends ChangeNotifier {
   }
 
   // ── A copy of the places in a file ────────────────────────────────────
-  String exportPlaces() => const JsonEncoder.withIndent(' ').convert({
+  Future<String> exportPlaces() async => const JsonEncoder.withIndent(' ').convert({
+        'journal': await Journal.I.dump(),
         'app': 'navigo',
         'version': 1,
         'home': home?.toJson(),
@@ -512,12 +525,12 @@ class AppState extends ChangeNotifier {
   /// Settings that go into a copy.
   static const _kept = {
     'lux.theme', 'lux.lang', 'lux.metric', 'lux.mapStyle3', 'lux.preVector3',
-    'lux.buildings', 'lux.rise', 'lux.street', 'lux.voice', 'lux.voiceEngine',
+    'lux.buildings', 'lux.small', 'lux.city3d', 'lux.avatar', 'lux.nick', 'lux.rise', 'lux.street', 'lux.voice', 'lux.voiceEngine',
     'lux.speaker', 'lux.puck', 'lux.pref', 'lux.noToll', 'lux.noMw',
     'lux.noFerry', 'lux.haptics', 'lux.cams', 'lux.chips', 'lux.sights',
     'lux.lines', 'lux.bits', 'lux.air', 'lux.fire', 'lux.traffic', 'lux.sun',
     'lux.glass', 'lux.autoNight', 'lux.onlineInfo', 'lux.mode', 'lux.fuel',
-    'lux.per100',
+    'lux.per100', 'lux.journal',
   };
 
   /// Adds the places of a copy to what is here already and returns how many
@@ -560,6 +573,13 @@ class AppState extends ChangeNotifier {
         spot = CarSpot.read(j['spot']) ?? CarSpot(at: DateTime.now());
         await _savePlace('lux.car', c);
         await _storeSpot();
+      }
+    }
+    if (j['journal'] case final Map t) {
+      try {
+        await Journal.I.take(t);
+      } catch (e) {
+        DLog.w('trips', 'take $e');
       }
     }
     if (j['settings'] case final Map s) {
@@ -874,6 +894,12 @@ class AppState extends ChangeNotifier {
     sunWarnOn = _prefs.getBool('lux.sun') ?? true;
     flybyOn = _prefs.getBool('lux.flyby') ?? false;
     rocketsOn = _prefs.getBool('lux.rockets') ?? flybyOn;
+    smallIcons = _prefs.getBool('lux.small') ?? true;
+    city3d = _prefs.getBool('lux.city3d') ?? true;
+    face = _prefs.getString('lux.face') ?? '';
+    avatar = _prefs.getInt('lux.avatar') ?? 0;
+    nick = _prefs.getString('lux.nick') ?? '';
+    welcomed = _prefs.getBool('lux.welcomed') ?? false;
     MapGlass.on.value = _prefs.getBool('lux.glass') ?? false;
     BuildingRise.on = _prefs.getBool('lux.rise') ?? true;
     autoNightOn = _prefs.getBool('lux.autoNight') ?? true;
@@ -1114,6 +1140,41 @@ class AppState extends ChangeNotifier {
   Future<void> setJournal(bool v) async {
     await Journal.I.setOn(v);
     await _prefs.setBool('lux.journal', v);
+  }
+
+  Future<void> setProfile({String? face, int? avatar, String? nick}) async {
+    if (face != null) this.face = face;
+    if (avatar != null) this.avatar = avatar;
+    if (nick != null) this.nick = nick.trim();
+    notifyListeners();
+    await _prefs.setString('lux.face', this.face);
+    await _prefs.setInt('lux.avatar', this.avatar);
+    await _prefs.setString('lux.nick', this.nick);
+  }
+
+  Future<void> setWelcomed() async {
+    welcomed = true;
+    notifyListeners();
+    await _prefs.setBool('lux.welcomed', true);
+  }
+
+  /// Buildings as drawn now: in 3D under guidance when the town is.
+  BuildingsMode get shownBuildings => city3d &&
+          buildingsMode != BuildingsMode.off &&
+          (navPhase == NavPhase.navigating || navPhase == NavPhase.rerouting)
+      ? BuildingsMode.threeD
+      : buildingsMode;
+
+  Future<void> setCity3d(bool v) async {
+    city3d = v;
+    notifyListeners();
+    await _prefs.setBool('lux.city3d', v);
+  }
+
+  Future<void> setSmallIcons(bool v) async {
+    smallIcons = v;
+    notifyListeners();
+    await _prefs.setBool('lux.small', v);
   }
 
   Future<void> setRockets(bool v) async {

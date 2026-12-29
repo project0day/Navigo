@@ -1,5 +1,8 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -9,8 +12,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:navigo/core/app_state.dart';
 import 'package:navigo/core/journal.dart';
 import 'package:navigo/route/nav_session.dart' show NavFix;
+import 'package:http/http.dart' as http;
+import 'package:navigo/ui/mini_map.dart';
 import 'package:navigo/ui/trip_parts.dart';
 import 'package:navigo/ui/trips_page.dart';
+import 'package:navigo/ui/settings_sheet.dart';
+import 'package:navigo/ui/welcome_page.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -19,12 +26,30 @@ void main() {
   final out = Platform.environment['SHOT_OUT'];
   testWidgets('trips', (t) async {
     late AppState st;
+    final asked = <(String, Completer<Uint8List?>)>[];
+    Future<void> serve() async {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      final now = [...asked];
+      asked.clear();
+      await Future.wait([
+        for (final (u, c) in now)
+          http.get(Uri.parse(u)).then((r) => c.complete(r.statusCode == 200 ? r.bodyBytes : null), onError: (_) => c.complete(null)),
+      ]);
+    }
+    HttpOverrides.global = null;
     final dir = Directory.systemTemp.createTempSync('trips');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
             const MethodChannel('plugins.flutter.io/path_provider'),
             (_) async => dir.path);
     await t.runAsync(() async {
+      final tj = jsonDecode((await http.get(Uri.parse('https://tiles.openfreemap.org/planet'))).body) as Map;
+      final url = (tj['tiles'] as List).first as String;
+      MiniMap.reader = (z, x, y) {
+        final c = Completer<Uint8List?>();
+        asked.add((url.replaceAll('{z}', '$z').replaceAll('{x}', '$x').replaceAll('{y}', '$y'), c));
+        return c.future;
+      };
       Future<ByteData> f(String k) =>
           File(Platform.environment[k]!).readAsBytes().then((b) => ByteData.view(b.buffer));
       await (FontLoader('packages/material_symbols_icons/MaterialSymbolsRounded')..addFont(f('FONT_ICONS'))).load();
@@ -74,23 +99,29 @@ void main() {
       Journal.I.names.addAll({'DE': 'Германия', 'FR': 'Франция', 'BE': 'Бельгия'});
     });
     await t.binding.setSurfaceSize(const Size(393, 873));
-    Future<void> shot(Widget page, String name, double scroll) async {
+    Future<void> shot(Widget page, String name, double scroll, {String? tap}) async {
       final key = GlobalKey();
       await t.pumpWidget(ChangeNotifierProvider.value(
         value: st,
-        child: MaterialApp(
+        child: RepaintBoundary(key: key, child: MaterialApp(
           debugShowCheckedModeBanner: false,
           theme: ThemeData(
               fontFamily: 'Roboto', brightness: st.effectiveTheme.isDark ? Brightness.dark : Brightness.light),
-          home: RepaintBoundary(key: key, child: page),
-        ),
+          home: page,
+        )),
       ));
-      for (var i = 0; i < 8; i++) {
+      for (var i = 0; i < 16; i++) {
         await t.pump(const Duration(milliseconds: 150));
-        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+        await t.runAsync(serve);
+      }
+      if (tap != null) {
+        await t.tap(find.text(tap).first);
+        for (var i = 0; i < 6; i++) {
+          await t.pump(const Duration(milliseconds: 150));
+        }
       }
       if (scroll > 0) {
-        await t.drag(find.byType(ListView).first, Offset(0, -scroll));
+        await t.drag(tap != null ? find.byType(ListView).last : find.byType(ListView).first, Offset(0, -scroll));
         for (var i = 0; i < 6; i++) {
           await t.pump(const Duration(milliseconds: 150));
           await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
@@ -108,5 +139,9 @@ void main() {
     await shot(const TripsPage(price: 1.8), 'c', 1500);
     await shot(const TripsPage(price: 1.8), 'd', 2400);
     await shot(TripPage(trip: Journal.I.trips[2]), 'e', 0);
+    await shot(const SettingsPage(), 'f', 0);
+    await shot(const SettingsPage(), 'g', 700);
+    await shot(const SettingsPage(), 'h', 600, tap: 'Карта');
+    await shot(const WelcomePage(), 'i', 0);
   });
 }

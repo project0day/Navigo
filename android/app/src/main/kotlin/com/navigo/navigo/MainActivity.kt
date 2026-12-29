@@ -24,6 +24,7 @@ import java.io.File
 
 private const val FILE_CODE = 4710
 private const val PHOTO_CODE = 4711
+private const val FACE_CODE = 4712
 private const val RADIO_CODE = 4705
 
 class MainActivity : FlutterActivity() {
@@ -119,6 +120,41 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private var faceResult: MethodChannel.Result? = null
+
+    /** A picture from the gallery, kept small as the profile photo. */
+    fun face(result: MethodChannel.Result) {
+        faceResult?.success(null)
+        faceResult = result
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+        try {
+            startActivityForResult(i, FACE_CODE)
+        } catch (e: Exception) {
+            faceResult = null
+            result.error("face", e.toString(), null)
+        }
+    }
+
+    private fun keepFace(uri: android.net.Uri, result: MethodChannel.Result) = Thread {
+        val done = runCatching {
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            contentResolver.openInputStream(uri)!!.use { android.graphics.BitmapFactory.decodeStream(it, null, o) }
+            var step = 1
+            while (maxOf(o.outWidth, o.outHeight) / (step * 2) >= 512) step *= 2
+            val b = contentResolver.openInputStream(uri)!!.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = step })
+            }!!
+            val side = minOf(b.width, b.height)
+            val sq = android.graphics.Bitmap.createBitmap(b, (b.width - side) / 2, (b.height - side) / 2, side, side)
+            val small = android.graphics.Bitmap.createScaledBitmap(sq, minOf(side, 384), minOf(side, 384), true)
+            val f = File(filesDir, "face_${System.currentTimeMillis()}.jpg")
+            filesDir.listFiles()?.forEach { if (it.name.startsWith("face_")) it.delete() }
+            f.outputStream().use { small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 88, it) }
+            f.path
+        }
+        handler.post { done.fold({ result.success(it) }, { result.error("face", it.toString(), null) }) }
+    }.start()
+
     private var onRadio: ((Boolean) -> Unit)? = null
 
     fun askRadio(then: (Boolean) -> Unit) {
@@ -141,6 +177,13 @@ class MainActivity : FlutterActivity() {
             photoResult?.success(if (ok) f!!.path else null)
             photoResult = null
             photoFile = null
+            return
+        }
+        if (requestCode == FACE_CODE) {
+            val r = faceResult ?: return
+            faceResult = null
+            val uri = data?.data
+            if (resultCode != RESULT_OK || uri == null) r.success(null) else keepFace(uri, r)
             return
         }
         if (requestCode != FILE_CODE) return

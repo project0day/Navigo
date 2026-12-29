@@ -15,6 +15,7 @@ import '../core/strings.dart';
 import '../places/fuel.dart';
 import '../places/place_text.dart';
 import 'fuel_parts.dart';
+import 'mini_map.dart';
 import 'page_parts.dart';
 import 'widgets.dart';
 import 'trip_parts.dart';
@@ -480,19 +481,7 @@ class _TripsPageState extends State<TripsPage> {
               )
             : ClipRRect(
                 borderRadius: BorderRadius.circular(18),
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: RepaintBoundary(
-                    child: CustomPaint(
-                      size: Size.infinite,
-                      painter: WaysPainter(
-                        ways,
-                        t.primary.withValues(alpha: 0.85),
-                        width: ways.length > 40 ? 1.6 : 2.4,
-                      ),
-                    ),
-                  ),
-                ),
+                child: MiniMap(key: ValueKey(_waysKey), lines: ways, theme: t),
               ),
       ),
     );
