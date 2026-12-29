@@ -437,28 +437,6 @@ class MapEngine {
     await add('src cams', () => c.addGeoJsonSource(kCamSrc, _emptyFeatures(), keep: true));
     await add('src bldsel', () => c.addGeoJsonSource(kBldSrc, _emptyPolygon(), keep: true));
 
-    _shines = true;
-    await add(
-      'layer route-glow',
-      () => c.addLineLayer(
-        kRouteSrc,
-        'ov-route-glow',
-        LineLayerProperties(
-          lineColor: routeLineHex,
-          lineWidth: const [
-            'interpolate', ['linear'], ['zoom'],
-            12, 20, 15, 26, 17, 38,
-          ],
-          lineBlur: const [
-            'interpolate', ['linear'], ['zoom'],
-            12, 14, 15, 18, 17, 26,
-          ],
-          lineOpacity: lightMap ? 0.28 : 0.42,
-          lineJoin: 'round',
-          lineCap: 'round',
-        ),
-      ),
-    );
     await add(
       'layer route-casing',
       () => c.addLineLayer(
@@ -886,19 +864,10 @@ class MapEngine {
     _jamSig = sig;
   }
 
-  bool _shines = true;
-
   Future<void> drawTraveled(List<List<double>> line) async {
     final c = _c;
     if (c == null || !_styleReady) return;
     if (line.isEmpty) over.clearTail();
-    // What is driven does not shine.
-    if (_shines == line.length > 1) {
-      _shines = !_shines;
-      try {
-        await c.setLayerVisibility('ov-route-glow', _shines);
-      } catch (_) {}
-    }
     await c.setGeoJsonSource(
       kTraveledSrc,
       line.length < 2

@@ -402,6 +402,29 @@ void _iconGlyph(Canvas c, Offset center, IconData icon, double size,
   tp.paint(c, center - Offset(tp.width / 2, tp.height / 2));
 }
 
+const _stopIcons = {
+  'stop': Symbols.flag_rounded,
+  'fuel': Symbols.local_gas_station_rounded,
+  'charging': Symbols.ev_station_rounded,
+  'toilets': Symbols.wc_rounded,
+  'cafe': Symbols.local_cafe_rounded,
+  'restaurant': Symbols.restaurant_rounded,
+  'supermarket': Symbols.shopping_cart_rounded,
+  'pharmacy': Symbols.local_pharmacy_rounded,
+  'parking': Symbols.local_parking_rounded,
+};
+
+/// The pin of a stop on the way, with what the place is.
+String stopPin(LuxPlace p) {
+  final k = switch (p.cls ?? '') {
+    'fast_food' => 'restaurant',
+    'charging_station' => 'charging',
+    'convenience' => 'supermarket',
+    final c => c,
+  };
+  return 'lux-pin-stop-${_stopIcons.containsKey(k) ? k : 'stop'}';
+}
+
 Future<Uint8List> _pinPng(Color base, {IconData? icon}) =>
     _renderPng(kPinSpriteW, kPinSpriteH, (c, s) {
       _pinBody(c, s.width, s.height, base);
@@ -545,6 +568,9 @@ Future<List<String>> registerSprites(
     _pinPng(const Color(0xFFE5484D), icon: Symbols.sports_score_rounded),
   );
   add('lux-pin-drop', _pinPng(accent));
+  for (final e in _stopIcons.entries) {
+    add('lux-pin-stop-${e.key}', _pinPng(const Color(0xFFF08C00), icon: e.value));
+  }
   add(
     'lux-home',
     _pinPng(const Color(0xFF2E9E62), icon: Symbols.home_rounded),

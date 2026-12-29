@@ -9,6 +9,7 @@ extension _HomeGuide on _HomeScreenState {
     if (under != null && under.$2 - n.s > 60 && f.accuracy > 35) return;
     _lastFix = f;
     _seenAt = DateTime.now();
+    Journal.I.add(f);
     n.onLocation(f);
     if (nav != n) return;
     _showGuide(n, f, state);
@@ -294,7 +295,7 @@ extension _HomeGuide on _HomeScreenState {
         [state.destination!.lat, state.destination!.lon],
       ],
       icons: [
-        for (final _ in state.routeStops) 'lux-pin-start',
+        for (final p in state.routeStops) stopPin(p),
         'lux-pin-finish',
       ],
     );
@@ -306,6 +307,7 @@ extension _HomeGuide on _HomeScreenState {
     _puckSig = '';
     if (navCam.live) _syncPuck(state);
     _useRoute(r, state.routeStops);
+    Journal.I.begin(state.mode, state.destination?.name ?? '');
     DLog.w('nav', 'start ${r.meters.round()}m '
         '${r.steps.length} steps, ${nav!.maneuvers.length} maneuvers');
 
@@ -523,6 +525,7 @@ extension _HomeGuide on _HomeScreenState {
   /// Switches off everything that runs only during guidance.
   Future<void> _endGuidance() async {
     nav = null;
+    unawaited(Journal.I.finish());
     _dropDetour();
     _dropSigns();
     _blind?.cancel();
@@ -626,10 +629,6 @@ extension _HomeGuide on _HomeScreenState {
     final state = context.read<AppState>();
     unawaited(voice?.hush());
     if (nav != null && state.navStartedAt != null) {
-      state.logTrip(
-        state.drivenMeters,
-        DateTime.now().difference(state.navStartedAt!).inSeconds.toDouble(),
-      );
       // Parked before the very end: guidance is closed near the goal.
       if (state.mode == TravelMode.car &&
           state.drivenMeters > 300 &&

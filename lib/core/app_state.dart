@@ -7,6 +7,7 @@ import '../route/detour.dart';
 import '../route/sun_glare.dart';
 import '../places/opening_hours.dart';
 import '../places/street_photos.dart';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -14,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../route/route_service.dart' show Lane, RouteKind;
+import 'journal.dart';
 import 'trip_log.dart';
 import '../route/speed_cameras.dart';
 import '../route/transit_model.dart';
@@ -31,7 +33,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '7.1.16';
+const String kAppVersion = '7.1.19';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -371,6 +373,9 @@ class AppState extends ChangeNotifier {
 
   /// A reminder before a space station flies over.
   bool flybyOn = false;
+
+  /// A reminder before a rocket climbs past in view.
+  bool rocketsOn = false;
 
   /// The map dims itself after sunset and returns after dawn.
   bool autoNightOn = true;
@@ -868,6 +873,7 @@ class AppState extends ChangeNotifier {
     trafficOn = _prefs.getBool('lux.traffic') ?? false;
     sunWarnOn = _prefs.getBool('lux.sun') ?? true;
     flybyOn = _prefs.getBool('lux.flyby') ?? false;
+    rocketsOn = _prefs.getBool('lux.rockets') ?? flybyOn;
     MapGlass.on.value = _prefs.getBool('lux.glass') ?? false;
     BuildingRise.on = _prefs.getBool('lux.rise') ?? true;
     autoNightOn = _prefs.getBool('lux.autoNight') ?? true;
@@ -934,6 +940,8 @@ class AppState extends ChangeNotifier {
     lastGps = _cam(
       'lux.gps2',
     ); // v6.4: fresh key — the old one may hold the poisoned stale-cache fix
+    unawaited(Journal.I.load(
+        old: tripLog, recordOn: _prefs.getBool('lux.journal') ?? true));
     loaded = true;
     notifyListeners();
   }
@@ -1101,6 +1109,17 @@ class AppState extends ChangeNotifier {
     flybyOn = v;
     notifyListeners();
     await _prefs.setBool('lux.flyby', v);
+  }
+
+  Future<void> setJournal(bool v) async {
+    await Journal.I.setOn(v);
+    await _prefs.setBool('lux.journal', v);
+  }
+
+  Future<void> setRockets(bool v) async {
+    rocketsOn = v;
+    notifyListeners();
+    await _prefs.setBool('lux.rockets', v);
   }
 
   Future<void> setSunWarn(bool v) async {

@@ -12,6 +12,7 @@ import '../route/route_track.dart';
 import 'fuel.dart';
 import 'nearby.dart';
 import 'pack_places.dart';
+import 'tiles_near.dart';
 
 const kAlong = [
   'fuel', 'charging', 'toilets', 'cafe', 'restaurant', 'supermarket',
@@ -61,18 +62,34 @@ class AlongRoute {
       found = await _pumps(track, s, end, fuel);
     }
     if (found.isEmpty) {
-      final body = await PackPlaces.near(kind, _points(track, s, end), wide) ??
-          await _api.query(
-        '[out:json][timeout:20];nwr${kNearby[kind]}'
-        '(around:${wide.round()},${_path(track, s, end)});'
-        'out tags center 400;',
-        minGap: const Duration(seconds: 1),
-      );
-      if (body is! Map) return null;
       final here = track.pointAt(s);
-      found = pick(
-          Nearby.parse(body, kind, here[0], here[1], max: 400), track, s, end,
-          wide: wide * 1.3);
+      final pack = await PackPlaces.near(kind, _points(track, s, end), wide);
+      var places = pack == null
+          ? null
+          : Nearby.parse(pack, kind, here[0], here[1], max: 400);
+      // The map tiles first: they answer fast and are often on the phone.
+      if (places == null && TilesNear.knows(kind)) {
+        final first = math.min(end, s + 30000);
+        places = await TilesNear.along(kind, _points(track, s, first), wide);
+        if (places != null &&
+            first < end &&
+            pick(places, track, s, end, wide: wide * 1.3).length < 6) {
+          final more =
+              await TilesNear.along(kind, _points(track, first, end), wide);
+          if (more != null) places = [...places, ...more];
+        }
+      }
+      if (places == null) {
+        final body = await _api.query(
+          '[out:json][timeout:20];nwr${kNearby[kind]}'
+          '(around:${wide.round()},${_path(track, s, end)});'
+          'out tags center 400;',
+          minGap: const Duration(seconds: 1),
+        );
+        if (body is! Map) return null;
+        places = Nearby.parse(body, kind, here[0], here[1], max: 400);
+      }
+      found = pick(places, track, s, end, wide: wide * 1.3);
     }
     if (found.isEmpty) return const [];
     final extra = await _routes.detours(

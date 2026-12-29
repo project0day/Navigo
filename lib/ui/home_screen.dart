@@ -21,6 +21,8 @@ import 'package:provider/provider.dart';
 
 import '../core/app_links.dart';
 import '../core/app_state.dart';
+import '../core/journal.dart';
+import '../core/journal_stats.dart';
 import '../core/dlog.dart';
 import '../core/geo_math.dart';
 import '../core/lux_theme.dart';
@@ -34,6 +36,7 @@ import 'found_sheet.dart';
 import '../map/location_stream.dart';
 import '../map/map_catalog.dart';
 import '../map/map_engine.dart';
+import '../map/sprites.dart' show stopPin;
 import '../map/nav_cam.dart';
 import '../map/over_map.dart';
 import '../route/maneuver_text.dart';
@@ -74,6 +77,7 @@ import '../places/along.dart';
 import '../core/desk.dart';
 import '../offline/place_index.dart';
 import 'along_sheet.dart';
+import 'trips_page.dart';
 import 'earth_page.dart';
 import 'go_buttons.dart';
 import 'layers_sheet.dart';
@@ -313,6 +317,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     NavNotifications.listen(
         action: _onNoteButton, pip: _onPip, window: _onNewWindow);
     SchedulerBinding.instance.addTimingsCallback(_onTimings);
+    Journal.I.news.addListener(_tripNews);
     // v5.4 CRITICAL: the native map consumes initialCameraPosition on the
     // VERY FIRST frame — the restored camera must be read synchronously
     // here, before the first build (AppState.loaded is already true, that
@@ -607,6 +612,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         behavior: SnackBarBehavior.floating,
         duration: const Duration(seconds: 7),
         action: SnackBarAction(label: pt('carAdd'), onPressed: _openCar),
+      ));
+  }
+
+  /// A first visit, told once after the trip is placed.
+  void _tripNews() {
+    final v = Journal.I.news.value;
+    if (v == null || !mounted) return;
+    Journal.I.news.value = null;
+    final p = v.split('|');
+    if (p.length < 2) return;
+    final cc = p[1];
+    final text = p[0] == 'country'
+        ? pt('newCountry', {'f': JournalStats.flag(cc), 'n': Journal.I.names[cc] ?? cc})
+        : pt('newTown', {'n': p.last});
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text(text),
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 6),
+        action: SnackBarAction(label: pt('myTrips'), onPressed: () => openTrips(context)),
       ));
   }
 
@@ -1618,6 +1644,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    Journal.I.news.removeListener(_tripNews);
     SchedulerBinding.instance.removeTimingsCallback(_onTimings);
     _bearing.dispose();
     _compassSub?.cancel();

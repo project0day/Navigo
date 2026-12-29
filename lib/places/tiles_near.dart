@@ -98,6 +98,69 @@ class TilesNear {
     return out;
   }
 
+  /// Places of one kind near a line of points, read from the map tiles.
+  /// Null when no tile could be read.
+  static Future<List<LuxPlace>?> along(
+      String key, List<(double, double)> pts, double wide) async {
+    final engine = MapLibreMapController.live?.engine;
+    final kinds = _subclass[key];
+    if (engine == null || kinds == null || pts.isEmpty) return null;
+    const n = 1 << _zoom;
+    final want = <(int, int)>[];
+    final seen = <(int, int)>{};
+    for (final (lat, lon) in pts) {
+      final (fx, fy) = _frac(lat, lon);
+      final x = fx.floor(), y = fy.floor();
+      // Metres across one tile here.
+      final size = 40075016 * math.cos(lat * math.pi / 180) / n;
+      final e = wide / size;
+      for (final dx in [-1, 0, 1]) {
+        for (final dy in [-1, 0, 1]) {
+          if (dx == -1 && fx - x > e || dx == 1 && x + 1 - fx > e) continue;
+          if (dy == -1 && fy - y > e || dy == 1 && y + 1 - fy > e) continue;
+          final t = ((x + dx) % n, y + dy);
+          if (t.$2 < 0 || t.$2 >= n || !seen.add(t)) continue;
+          want.add(t);
+        }
+      }
+    }
+    final clock = Stopwatch()..start();
+    final got = <(int, int, Uint8List)>[];
+    var tried = 0;
+    for (var i = 0; i < want.length; i += 6) {
+      final part = await Future.wait([
+        for (final (x, y) in want.skip(i).take(6)) _tile(engine.readTile, x, y),
+      ]);
+      tried += part.length;
+      got.addAll([for (final p in part) ?p]);
+    }
+    if (got.isEmpty) return null;
+    final rows = await _parse(got, kinds);
+    final out = <LuxPlace>[];
+    for (final (name, a, b) in rows) {
+      if (out.any((o) => o.name == name && distanceM(o.lat, o.lon, a, b) < 25)) continue;
+      out.add(LuxPlace(
+        name: name.isEmpty ? pt(key) : name,
+        subtitle: '',
+        lat: a,
+        lon: b,
+        category: key,
+      ));
+    }
+    DLog.w('along', 'tiles $key ${got.length}/$tried found=${out.length} '
+        '${clock.elapsedMilliseconds}ms');
+    return out;
+  }
+
+  static (double, double) _frac(double lat, double lon) {
+    const n = 1 << _zoom;
+    final r = lat * math.pi / 180;
+    return (
+      (lon + 180) / 360 * n,
+      (1 - math.log(math.tan(r) + 1 / math.cos(r)) / math.pi) / 2 * n,
+    );
+  }
+
   static final Set<(int, int)> _gathered = {};
 
   /// Has the map some 4 km around a point on the phone, for the search by name.

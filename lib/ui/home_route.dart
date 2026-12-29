@@ -17,7 +17,7 @@ extension _HomeRoute on _HomeScreenState {
       ],
       icons: [
         if (before) 'lux-pin-start',
-        for (final _ in stops) 'lux-pin-start',
+        for (final p in stops) stopPin(p),
         'lux-pin-finish',
       ],
     );

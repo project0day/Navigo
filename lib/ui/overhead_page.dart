@@ -262,7 +262,8 @@ class _OverheadPageState extends State<OverheadPage> {
                           fontSize: 17, height: 1.4, color: Night.text),
                     ),
                   ),
-                const _Remind(),
+                const _Remind(rockets: false),
+                const _Remind(rockets: true),
                 if (next.length > 1) ...[
                   Padding(
                     padding: const EdgeInsets.fromLTRB(4, 24, 4, 4),
@@ -533,14 +534,15 @@ class _OverheadPageState extends State<OverheadPage> {
 }
 
 /// Turns the reminder on or off and lets the phone know.
-Future<void> switchFlyby(AppState st, bool on) async {
+Future<void> switchFlyby(AppState st, bool on, {bool rockets = false}) async {
   if (on) await NavNotifications.askNotify();
-  await st.setFlyby(on);
+  await (rockets ? st.setRockets(on) : st.setFlyby(on));
   await FlybyAlarm.plan(st, force: true);
 }
 
 class _Remind extends StatelessWidget {
-  const _Remind();
+  const _Remind({required this.rockets});
+  final bool rockets;
 
   @override
   Widget build(BuildContext context) {
@@ -555,7 +557,7 @@ class _Remind extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    pt('flyRemind'),
+                    pt(rockets ? 'rocketRemind' : 'flyRemind'),
                     style: const TextStyle(
                       fontSize: 15.5,
                       fontWeight: FontWeight.w700,
@@ -572,10 +574,10 @@ class _Remind extends StatelessWidget {
             ),
             const SizedBox(width: 10),
             Switch(
-              value: st.flybyOn,
+              value: rockets ? st.rocketsOn : st.flybyOn,
               activeThumbColor: Night.onWarm,
               activeTrackColor: Night.warm,
-              onChanged: (v) => switchFlyby(st, v),
+              onChanged: (v) => switchFlyby(st, v, rockets: rockets),
             ),
           ],
         ),

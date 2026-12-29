@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:navigo/core/app_state.dart';
 import 'package:navigo/core/desk.dart';
+import 'package:navigo/core/journal.dart';
 import 'package:navigo/core/strings.dart';
 import 'package:navigo/core/trip_log.dart';
 import 'package:navigo/route/elevation.dart';
@@ -107,10 +108,18 @@ void main() {
   });
 
   testWidgets('my trips', (t) async {
-    st.logTrip(350000, 14400);
+    final now = DateTime.now();
+    Journal.I.trips.add(Trip(
+      id: '1', start: now, end: now, meters: 350000, seconds: 14400,
+      moving: 13000, top: 33, mode: TravelMode.car, to: 'Lyon',
+      countries: {'FR': 350000},
+    ));
+    addTearDown(Journal.I.trips.clear);
     await put(t, const TripsPage(price: 1.7));
-    expect(find.text('≈ 23 л · 39 €'), findsOneWidget);
     expect(find.text('350 км'), findsWidgets);
+    await t.scrollUntilVisible(find.text('≈ 23 л · 39 €'), 400, scrollable: find.byType(Scrollable).first);
+    await t.scrollUntilVisible(find.text('Lyon'), 400, scrollable: find.byType(Scrollable).first);
+    expect(t.takeException(), isNull);
   });
 
   testWidgets('hills of a route', (t) async {

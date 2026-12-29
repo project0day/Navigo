@@ -161,7 +161,7 @@ class _AlongSheetState extends State<AlongSheet> {
               ),
           ],
         ),
-        if (_kind == 'fuel') ...[
+        if (_kind == 'fuel' || _kind == 'charging') ...[
           const SizedBox(height: 10),
           SizedBox(
             height: 36,
@@ -173,7 +173,7 @@ class _AlongSheetState extends State<AlongSheet> {
                     padding: const EdgeInsets.only(right: 7),
                     child: ChoiceChip(
                       label: Text(fuelName(k)),
-                      selected: k == st.fuel,
+                      selected: _kind == 'fuel' && k == st.fuel,
                       showCheckmark: false,
                       onSelected: (_) {
                         st.setFuel(k);
@@ -181,6 +181,14 @@ class _AlongSheetState extends State<AlongSheet> {
                       },
                     ),
                   ),
+                ChoiceChip(
+                  avatar: Icon(Symbols.ev_station_rounded,
+                      size: 18, color: t.primary),
+                  label: Text(pt('evFuel')),
+                  selected: _kind == 'charging',
+                  showCheckmark: false,
+                  onSelected: (_) => _look('charging'),
+                ),
               ],
             ),
           ),

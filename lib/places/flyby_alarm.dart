@@ -20,7 +20,7 @@ class FlybyAlarm {
   /// Hands the passes of the next days to the phone. They stay right for a few
   /// days, then the app has to be opened once.
   static Future<void> plan(AppState st, {bool force = false}) async {
-    if (!st.loaded || !st.flybyOn && !force) return;
+    if (!st.loaded || !st.flybyOn && !st.rocketsOn && !force) return;
     final now = DateTime.now();
     if (!force && now.difference(_done).inHours < 6) return;
     _done = now;
@@ -28,21 +28,27 @@ class FlybyAlarm {
     final lat = at?.lat ?? home?.lat, lon = at?.lon ?? home?.lon;
     var list = const <Map<String, Object>>[];
     try {
-      if (st.flybyOn) {
+      if (st.flybyOn || st.rocketsOn) {
         if (lat == null || lon == null) {
           _done = DateTime(0);
           return;
         }
-        final orbits = await Space.I.stations();
-        final s = orbits == null ? null : await Swarm.start(null, orbits);
-        if (s == null) {
-          _done = DateTime(0);
-          return;
+        var all = const <Flyby>[];
+        if (st.flybyOn) {
+          final orbits = await Space.I.stations();
+          final s = orbits == null ? null : await Swarm.start(null, orbits);
+          if (s == null) {
+            _done = DateTime(0);
+            return;
+          }
+          final got = await s.flybys(now, lat, lon);
+          s.close();
+          if (got == null) return;
+          all = got;
         }
-        final all = await s.flybys(now, lat, lon);
-        s.close();
-        if (all == null || !st.flybyOn) return;
-        final rockets = await Space.I.launches() ?? const <Launch>[];
+        final rockets = st.rocketsOn
+            ? await Space.I.launches() ?? const <Launch>[]
+            : const <Launch>[];
         list = rows([...all, ...RocketPass.over(rockets, now, lat, lon)], now);
       }
       DLog.w('sky', 'reminders ${list.length}');

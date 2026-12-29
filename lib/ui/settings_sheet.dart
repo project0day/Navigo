@@ -230,6 +230,16 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
                 _Row(
+                  icon: Symbols.rocket_launch_rounded,
+                  tint: const Color(0xFFE0703A),
+                  title: pt('rocketRemind'),
+                  subtitle: pt('flyRemindSub'),
+                  trailing: _Toggle(
+                    value: state.rocketsOn,
+                    onChanged: (v) => switchFlyby(read, v, rockets: true),
+                  ),
+                ),
+                _Row(
                   icon: Symbols.vibration_rounded,
                   tint: const Color(0xFFC2459B),
                   title: S.of('hapticsOn'),
