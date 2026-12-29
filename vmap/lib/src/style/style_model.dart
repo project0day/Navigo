@@ -122,8 +122,8 @@ sealed class PaintLayer {
   final Expr opacity;
 
   /// How far the layer is drawn from its place, as x and y in logical
-  /// pixels.
-  final Expr? translate;
+  /// pixels. The app may set another.
+  Expr? translate;
 
   /// The move is along the screen's sides and not the map's, which differ
   /// once the map is turned.
@@ -658,8 +658,8 @@ class StyleSheet {
   /// The heights the root `terrain` raises the ground by, when it has one.
   final TerrainLayer? terrain;
 
-  /// The root `light` buildings are shaded by.
-  final ExtrusionLight light;
+  /// The root `light` buildings are shaded by; the app may set another.
+  ExtrusionLight light;
 
   /// The root `sky`, drawn above the horizon of a steeply pitched map.
   /// Without one, as in MapLibre, nothing is drawn there.

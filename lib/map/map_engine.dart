@@ -12,6 +12,8 @@ import 'package:flutter/scheduler.dart';
 import 'gl/gl.dart';
 
 import '../core/app_state.dart';
+import '../core/geo_math.dart' show bearingDeg;
+import '../core/suncalc.dart' show sunPlace;
 import '../core/dlog.dart';
 import '../core/strings.dart';
 import '../places/street_cover.dart';
@@ -29,7 +31,11 @@ import 'sprites.dart';
 import 'style_pack.dart';
 
 const String kRouteSrc = 'lux-route';
+
+/// The 3D houses, over the roads; the route lies under them. Missing, it goes on top.
+const String _belowHouses = 'building-3d';
 const String kTraveledSrc = 'lux-traveled';
+const String kTurnSrc = 'lux-turn';
 const String kSelSrc = 'lux-sel';
 const String kPinSrc = 'lux-pins';
 const String kFoundSrc = 'lux-found';
@@ -335,6 +341,8 @@ class MapEngine {
     await _pushMark();
     await applyBuildingsMode(state.shownBuildings);
     await applySmall(state.smallIcons);
+    if (_sun != null) c.engine.setLight(_sun);
+    if (_shade != null) c.engine.setTranslate('building-shade', _shade);
     if (!identical(c, _c)) return;
     c.commit();
     if (_streetOn) unawaited(_fillStreet());
@@ -454,6 +462,8 @@ class MapEngine {
           lineJoin: 'round',
           lineCap: 'round',
         ),
+        // Under the 3D houses, so a house in front hides the line.
+        belowLayerId: _belowHouses,
       ),
     );
     await add(
@@ -471,6 +481,7 @@ class MapEngine {
           lineJoin: 'round',
           lineCap: 'round',
         ),
+        belowLayerId: _belowHouses,
       ),
     );
     await add(
@@ -488,8 +499,58 @@ class MapEngine {
           lineJoin: 'round',
           lineCap: 'round',
         ),
+        belowLayerId: _belowHouses,
       ),
     );
+
+    await add('layer turn', () async {
+      final edge = Color.lerp(Color(int.parse('FF${routeLineHex.substring(1)}', radix: 16)), Colors.black, 0.35)!;
+      await c.addImage('turn-head', await turnHeadPng(edge));
+      await c.addGeoJsonSource(kTurnSrc, _emptyFeatures());
+      final edgeHex = colorToHex(edge);
+      await c.addLineLayer(
+        kTurnSrc,
+        'ov-turn-casing',
+        LineLayerProperties(
+          lineColor: edgeHex,
+          lineWidth: const ['interpolate', ['linear'], ['zoom'], 15, 5.5, 17, 9],
+          lineJoin: 'round',
+          lineCap: 'butt',
+        ),
+        belowLayerId: _belowHouses,
+        filter: ['==', ['geometry-type'], 'LineString'],
+        minzoom: 15,
+      );
+      await c.addLineLayer(
+        kTurnSrc,
+        'ov-turn',
+        const LineLayerProperties(
+          lineColor: '#FFFFFF',
+          lineWidth: ['interpolate', ['linear'], ['zoom'], 15, 3, 17, 5.4],
+          lineJoin: 'round',
+          lineCap: 'butt',
+        ),
+        belowLayerId: _belowHouses,
+        filter: ['==', ['geometry-type'], 'LineString'],
+        minzoom: 15,
+      );
+      await c.addSymbolLayer(
+        kTurnSrc,
+        'ov-turn-head',
+        const SymbolLayerProperties(
+          iconImage: 'turn-head',
+          iconSize: ['interpolate', ['linear'], ['zoom'], 15, 0.6, 17, 1.05],
+          iconRotate: ['get', 'b'],
+          iconRotationAlignment: 'map',
+          iconPitchAlignment: 'map',
+          iconAllowOverlap: true,
+          iconIgnorePlacement: true,
+        ),
+        belowLayerId: _belowHouses,
+        filter: ['==', ['geometry-type'], 'Point'],
+        minzoom: 15,
+      );
+    });
 
     // v5.9: the SELECTED BUILDING fill — the house the user tapped lights
     // up in the theme accent. Lives directly under the route casing so the
@@ -1106,6 +1167,51 @@ class MapEngine {
   }
 
   /// Small park icons and dashed footpaths on or off.
+  Map<String, Object>? _sun;
+  Object? _shade;
+
+  /// Lights the houses from where the sun stands over [lat], [lon]: warm and
+  /// low in the morning and evening, white at noon, the theme's own at night.
+  /// Off gives the style's own light back.
+  bool _sunOn = false;
+
+  void applySun(bool on, double lat, double lon, [DateTime? at]) {
+    _sunOn = on;
+    final when = at ?? DateTime.now();
+    _sun = on ? sunLight(when, lat, lon) : null;
+    _shade = on ? sunShade(when, lat, lon) : null;
+    _c?.engine
+      ?..setLight(_sun)
+      ..setTranslate('building-shade', _shade);
+    unawaited(_showReal());
+  }
+
+  /// The ground shade of the houses cast away from the sun, longer when it
+  /// is low; null at night.
+  static Object? sunShade(DateTime at, double lat, double lon) {
+    final s = sunPlace(at, lat, lon);
+    if (s.altitude < 3) return null;
+    final f = (1 / math.tan(s.altitude * math.pi / 180)).clamp(0.5, 2.4);
+    final a = s.azimuth * math.pi / 180;
+    final dx = -math.sin(a) * f, dy = math.cos(a) * f;
+    List<double> at2(double k) => [dx * k, dy * k];
+    return ['interpolate', ['linear'], ['zoom'], 15.5, ['literal', at2(3)], 19, ['literal', at2(18)]];
+  }
+
+  static Map<String, Object>? sunLight(DateTime at, double lat, double lon) {
+    final s = sunPlace(at, lat, lon);
+    final up = s.altitude;
+    if (up < -2) return null;
+    final low = (1 - (up / 25).clamp(0.0, 1.0)).toDouble();
+    String mix(int a, int b) => (a + (b - a) * low).round().toRadixString(16).padLeft(2, '0');
+    return {
+      'anchor': 'map',
+      'position': [1.15, s.azimuth, (90 - up).clamp(18.0, 66.0)],
+      'color': '#ff${mix(255, 236)}${mix(255, 208)}',
+      'intensity': 0.4 - 0.12 * low,
+    };
+  }
+
   Future<void> applySmall(bool on) async {
     final c = _c;
     if (c == null) return;
@@ -1126,9 +1232,44 @@ class MapEngine {
     try {
       await c.setLayerVisibility('building', flat);
     } catch (_) {}
+    _mode = mode;
+    await _showReal();
+  }
+
+  BuildingsMode _mode = BuildingsMode.flat;
+
+  /// The turn ahead drawn on the road as a white arrow; [line] holds
+  /// [lat, lon] pairs ending at its head. Empty takes it away.
+  Future<void> showTurn(List<List<double>> line) async {
+    final c = _c;
+    if (c == null || !_styleReady) return;
+    Object data = _emptyFeatures();
+    if (line.length >= 2) {
+      final a = line[line.length - 2], b = line.last;
+      final brg = bearingDeg(a[0], a[1], b[0], b[1]);
+      data = _fc([
+        feature('LineString', [for (final p in line) _xy(p)]),
+        feature('Point', _xy(b), {'b': brg}),
+      ]);
+    }
     try {
-      await c.setLayerVisibility('building-shade', mode == BuildingsMode.flat);
+      await c.setGeoJsonSource(kTurnSrc, data as Map<String, dynamic>);
     } catch (_) {}
+  }
+
+  /// The extras of the life-like look: forest, bridge and sun shades.
+  Future<void> _showReal() async {
+    final c = _c;
+    if (c == null || !_styleReady) return;
+    final real = _mode == BuildingsMode.threeD && _sunOn;
+    for (final (id, on) in [
+      ('building-shade', _mode == BuildingsMode.flat || (real && _shade != null)),
+      ('bridge-shade', real),
+    ]) {
+      try {
+        await c.setLayerVisibility(id, on);
+      } catch (_) {}
+    }
   }
 
   /// v5.5: roadworks / closures along the active route (amber dots).

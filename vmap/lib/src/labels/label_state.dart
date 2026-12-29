@@ -334,6 +334,10 @@ class LabelState {
 
   /// The icon's size, by which an icon fitted to the text scales with it.
   double iconScale = 1;
+
+  /// The layer's icon-size at the zoom [iconScale] was last worked out for.
+  double iconSize = 0;
+  double iconZoom = -1;
   double iconDy = 0;
 
   /// Which of the layer's variable anchors the text took last.

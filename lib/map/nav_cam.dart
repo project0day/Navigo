@@ -138,6 +138,16 @@ class NavCam {
         duration: const Duration(milliseconds: 350));
   }
 
+  /// Tilts a level map into the guidance look: pitched, close and 3D.
+  Future<void> tilt(double pitch) async {
+    final m = _map;
+    if (m == null) return;
+    final cam = m.camera;
+    await m.easeTo(
+        cam.copyWith(pitch: pitch, zoom: math.max(cam.zoom, 16.6)),
+        duration: const Duration(milliseconds: 500));
+  }
+
   Future<void> north(bool on) async {
     _northUp = on;
     _wake();

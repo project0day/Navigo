@@ -135,7 +135,7 @@ extension _HomeGuide on _HomeScreenState {
     final near = n.nextM < math.max(120, n.speed * 11);
     if (near && !n.offRoute) return (math.max(z, 17.2), city ? 54 : 42);
     // Low over the town the horizon shows; a little closer keeps the street large.
-    return city ? (z + 0.35, 64) : (z, 52);
+    return city ? (z + 0.35, 60) : (z, 52);
   }
 
   void _watchCams(NavSession n, AppState state, bool off) {

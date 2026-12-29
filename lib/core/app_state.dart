@@ -33,7 +33,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '7.1.22';
+const String kAppVersion = '7.1.29';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -1159,9 +1159,20 @@ class AppState extends ChangeNotifier {
   }
 
   /// Buildings as drawn now: in 3D under guidance when the town is.
+  /// The map tilted by hand into the guidance look, off the guidance.
+  bool viewTilted = false;
+
+  void setViewTilted(bool v) {
+    if (viewTilted == v) return;
+    viewTilted = v;
+    notifyListeners();
+  }
+
   BuildingsMode get shownBuildings => city3d &&
           buildingsMode != BuildingsMode.off &&
-          (navPhase == NavPhase.navigating || navPhase == NavPhase.rerouting)
+          (viewTilted ||
+              navPhase == NavPhase.navigating ||
+              navPhase == NavPhase.rerouting)
       ? BuildingsMode.threeD
       : buildingsMode;
 

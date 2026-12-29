@@ -632,15 +632,35 @@ class LabelEngine {
   /// of its offset that grows with the text, and its icon, with the text
   /// when fitted to it and else with the distance.
   void _grow(LabelState st, double styleZoom) {
-    if (st.placedSize <= 0) return;
+    // An icon sized by the zoom follows it in every frame, as MapLibre's
+    // shader does, not only at the next placement.
+    var z = 1.0;
+    if (st.iconSize > 0 && st.iconZoom != styleZoom) {
+      st.iconZoom = styleZoom;
+      final symbol = _style.symbolOf(st.candidate);
+      if (symbol != null) {
+        final now = asNumber(symbol.iconSize(_style.bound(st.candidate, styleZoom)))?.toDouble() ?? 1;
+        if (now > 0 && now != st.iconSize) {
+          z = now / st.iconSize;
+          st.iconSize = now;
+        }
+      }
+    }
+    if (st.placedSize <= 0) {
+      if (z != 1) _growIcon(st, z);
+      return;
+    }
     _view.project(st.worldX, st.worldY);
     final perspective = _view.ratio;
     _style.bind(st.candidate);
     final size = _style.size(st.candidate, styleZoom) * perspective;
-    if (size == st.placedSize || size <= 0) return;
+    if (size == st.placedSize || size <= 0) {
+      if (z != 1) _growIcon(st, z);
+      return;
+    }
     final k = size / st.placedSize;
     final fitted = _style.symbolOf(st.candidate)?.textFit ?? false;
-    final i = fitted ? k : perspective / st.perspective;
+    final i = fitted ? k : perspective / st.perspective * z;
     st
       ..scale *= k
       ..dx = st.moveX + (st.dx - st.moveX) * k
@@ -654,6 +674,13 @@ class LabelEngine {
       ..placedSize = size
       ..perspective = perspective;
   }
+
+  void _growIcon(LabelState st, double i) => st
+    ..iconScale *= i
+    ..iconW *= i
+    ..iconH *= i
+    ..iconDx = st.iconMoveX + (st.iconDx - st.iconMoveX) * i
+    ..iconDy = st.iconMoveY + (st.iconDy - st.iconMoveY) * i;
 
   /// Decides which labels show for this camera. Labels without an image yet
   /// are placed by an estimated size and drawn once rasterized.

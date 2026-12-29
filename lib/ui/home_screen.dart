@@ -197,6 +197,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// change (v5.4 only applied it on the next style reload).
   BuildingsMode? _appliedBld;
   bool? _appliedSmall;
+  bool? _appliedSun;
+  DateTime _lightAt = DateTime(2000);
+  double _turnAt = -1;
   String _appliedStreet = '';
   String _appliedExtras = '';
 
@@ -221,6 +224,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _northUp = false;
 
   final ValueNotifier<double> _bearing = ValueNotifier(0);
+  final ValueNotifier<double> _pitch = ValueNotifier(0);
 
   double? _camT0, _camZ0, _camZ1, _camLast, _camGap;
   ml.CameraPosition? _camP0, _camP1;
@@ -998,6 +1002,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ));
     }
     _compassFor(state);
+    final sunOn = state.city3d && state.shownBuildings == BuildingsMode.threeD;
+    if (sunOn != _appliedSun ||
+        (sunOn && DateTime.now().difference(_lightAt).inMinutes >= 5)) {
+      _appliedSun = sunOn;
+      _lightAt = DateTime.now();
+      engine.applySun(sunOn, lat, lon);
+    }
+    engine.over.solid = sunOn;
+    final turn = nav?.next;
+    final turnAt = state.city3d && turn != null && !turn.arrive && turn.s > 25 ? turn.s : -1.0;
+    if (turnAt != _turnAt) {
+      _turnAt = turnAt;
+      unawaited(engine.showTurn(
+          turnAt < 0 ? const [] : nav!.track.slice(turnAt - 30, turnAt + 18)));
+    }
     if (_appliedSmall != state.smallIcons) {
       _appliedSmall = state.smallIcons;
       unawaited(engine.applySmall(state.smallIcons));
@@ -1107,6 +1126,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if ((_bearing.value - pos.bearing).abs() > 1.2) {
                 _bearing.value = pos.bearing;
               }
+              if ((_pitch.value - pos.tilt).abs() > 1) _pitch.value = pos.tilt;
+              if (pos.tilt < 5 && state.viewTilted) state.setViewTilted(false);
             },
           ),
           ),
@@ -1279,9 +1300,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   const SizedBox(height: 10),
                 ],
-                ValueListenableBuilder<double>(
-                  valueListenable: _bearing,
-                  builder: (_, b, _) => RoundFab(
+                ListenableBuilder(
+                  listenable: Listenable.merge([_bearing, _pitch]),
+                  builder: (_, _) {
+                    final b = _bearing.value;
+                    final level = b.abs() <= 2 && _pitch.value < 5;
+                    return RoundFab(
                     icon: Symbols.explore_rounded,
                     tooltip: S.of('compass'),
                     active: b.abs() > 2,
@@ -1289,21 +1313,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       DLog.w('navcam', 'compass follow=${navCam.following} '
                           'north=$_northUp brg=${b.round()}');
                       if (!navCam.following) {
-                        unawaited(navCam.level());
+                        if (level) {
+                          state.setViewTilted(true);
+                          unawaited(navCam.tilt(state.city3d ? 60 : 50));
+                        } else {
+                          state.setViewTilted(false);
+                          unawaited(navCam.level());
+                        }
                         return;
                       }
                       _northUp = !_northUp;
                       unawaited(navCam.north(_northUp));
                     },
-                    child: Transform.rotate(
-                      angle: -b * math.pi / 180,
-                      child: Icon(
-                        Symbols.explore_rounded,
-                        size: 22,
-                        color: b.abs() > 2 ? t.onPrimary : t.onBackground,
-                      ),
-                    ),
-                  ),
+                    child: level && !navCam.following
+                        ? Icon(Symbols.view_in_ar_rounded, size: 22, color: t.onBackground)
+                        : Transform.rotate(
+                            angle: -b * math.pi / 180,
+                            child: Icon(
+                              Symbols.explore_rounded,
+                              size: 22,
+                              color: b.abs() > 2 ? t.onPrimary : t.onBackground,
+                            ),
+                          ),
+                  );
+                  },
                 ),
                 const SizedBox(height: 10),
                 RoundFab(
@@ -1716,6 +1749,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     Journal.I.news.removeListener(_tripNews);
     SchedulerBinding.instance.removeTimingsCallback(_onTimings);
     _bearing.dispose();
+    _pitch.dispose();
     _compassSub?.cancel();
     _boundState?.removeListener(_syncFavorites);
     _boundState?.removeListener(_syncVoice);

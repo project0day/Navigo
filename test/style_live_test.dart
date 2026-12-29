@@ -53,6 +53,9 @@ void main() {
         state.mapStyle = look;
         if (Platform.environment['B3D'] != null) state.buildingsMode = BuildingsMode.threeD;
         final engine = MapEngine();
+        if (Platform.environment['SUN'] case final h?) {
+          engine.applySun(true, double.parse(Platform.environment['LAT'] ?? '48.8640'), double.parse(Platform.environment['LON'] ?? '2.3400'), DateTime.utc(2024, 6, 21).add(Duration(minutes: (double.parse(h) * 60).round())));
+        }
         MapLibreMapController? c;
         final shot = GlobalKey();
         final wanted = ValueNotifier(look);
@@ -108,7 +111,14 @@ void main() {
             LuxPlace(name: 'Two', lat: 48.8632, lon: 2.3380),
           ], chip: 'a-cafe');
           await engine.setFavorites(const [LuxPlace(name: 'Mine', lat: 48.8625, lon: 2.3395)]);
-          engine.over.showMe(const LatLng(48.8640, 2.3385), bearing: 40, accuracy: 30);
+          if (Platform.environment['TURN'] != null) {
+            await engine.showTurn(const [[48.86375, 2.34098], [48.8640, 2.3408], [48.86415, 2.34072]]);
+            engine.over
+              ..solid = true
+              ..showMe(const LatLng(48.8628, 2.3418), marker: 'nav-puck-arrow', bearing: 330);
+          } else {
+            engine.over.showMe(const LatLng(48.8640, 2.3385), bearing: 40, accuracy: 30);
+          }
           unawaited(engine.markPlace(
               const LuxPlace(name: 'Chosen', lat: 48.8655, lon: 2.3380), 'a-museum'));
           wanted.notifyListeners();

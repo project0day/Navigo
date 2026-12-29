@@ -145,6 +145,18 @@ class RouteTrack {
   late final List<int> _shape = _simplify(length > 100000 ? 3 : 1);
 
   /// The line from its start to [s], light enough to redraw every second.
+  /// The line from [a] to [b] along the track.
+  List<List<double>> slice(double a, double b) {
+    if (line.length < 2 || b <= a) return const [];
+    final from = a.clamp(0.0, length), to = b.clamp(0.0, length);
+    final i = segmentAt(from), j = segmentAt(to);
+    return [
+      pointAt(from),
+      for (var k = i + 1; k <= j; k++) line[k],
+      pointAt(to),
+    ];
+  }
+
   List<List<double>> traveled(double s) {
     if (s <= 0 || line.length < 2) return const [];
     final seg = segmentAt(s.clamp(0.0, length));

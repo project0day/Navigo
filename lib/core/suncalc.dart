@@ -79,3 +79,22 @@ bool isNightNow(double lat, double lon, {int marginMin = 25, DateTime? now}) {
   final dawn = st.sunriseUTC.subtract(Duration(minutes: marginMin));
   return utc.isAfter(dusk) || utc.isBefore(dawn);
 }
+
+/// Where the sun stands: its bearing from north, clockwise, and its height
+/// above the horizon, both in degrees.
+({double azimuth, double altitude}) sunPlace(DateTime when, double lat, double lon) {
+  const rad = math.pi / 180;
+  final d = when.toUtc().millisecondsSinceEpoch / 86400000.0 + 2440587.5 - 2451545.0;
+  final m = (357.5291 + 0.98560028 * d) * rad;
+  final c = (1.9148 * math.sin(m) + 0.02 * math.sin(2 * m) + 0.0003 * math.sin(3 * m)) * rad;
+  final l = m + c + 102.9372 * rad + math.pi;
+  const e = 23.4397 * rad;
+  final dec = math.asin(math.sin(e) * math.sin(l));
+  final ra = math.atan2(math.sin(l) * math.cos(e), math.cos(l));
+  final th = (280.16 + 360.9856235 * d) * rad - (-lon) * rad;
+  final h = th - ra;
+  final phi = lat * rad;
+  final alt = math.asin(math.sin(phi) * math.sin(dec) + math.cos(phi) * math.cos(dec) * math.cos(h));
+  final az = math.atan2(math.sin(h), math.cos(h) * math.sin(phi) - math.tan(dec) * math.cos(phi));
+  return (azimuth: (az / rad + 180) % 360, altitude: alt / rad);
+}

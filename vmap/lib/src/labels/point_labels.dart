@@ -408,9 +408,11 @@ class PointLabels {
     // As MapLibre's icon shader, an icon grows and shrinks with its
     // distance from a tilted camera as text does; a fitted icon takes its
     // size from its text, which already has.
-    final by =
-        (asNumber(symbol.iconSize(context)) ?? 1) *
-        (symbol.textFit ? 1 : st.perspective);
+    final sized = asNumber(symbol.iconSize(context))?.toDouble() ?? 1;
+    st
+      ..iconSize = symbol.textFit ? 0 : sized
+      ..iconZoom = -1;
+    final by = sized * (symbol.textFit ? 1 : st.perspective);
     final (offsetX, offsetY) = symbol.iconOffset(context);
     st.iconScale = by;
     if (!symbol.textFit) {

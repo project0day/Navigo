@@ -891,3 +891,21 @@ Path poiGlyphStar() => _gStar();
 Path poiGlyphMoney() => _gMoney();
 Path poiGlyphHouse() => _gHouse();
 Path poiGlyphWork() => _gWork();
+
+/// The head of the turn arrow drawn on the road, pointing north.
+Future<Uint8List> turnHeadPng(Color edge) => _renderPng(72, 72, (c, _) {
+      final head = Path()
+        ..moveTo(36, 8)
+        ..lineTo(64, 56)
+        ..lineTo(36, 46)
+        ..lineTo(8, 56)
+        ..close();
+      c.drawPath(
+          head,
+          Paint()
+            ..color = edge
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 7
+            ..strokeJoin = StrokeJoin.round);
+      c.drawPath(head, Paint()..color = Colors.white);
+    });

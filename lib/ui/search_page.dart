@@ -383,7 +383,7 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
       return;
     }
     final kind = kindIn(q);
-    if (submitted && kind != null && (kind.exact || kind.where.isEmpty)) {
+    if (submitted && kind != null && kind.exact) {
       return _showKind(kind.kind, wants: kind.wants);
     }
     final token = ++_token;
@@ -434,21 +434,38 @@ class _PlaceSearchPageState extends State<PlaceSearchPage> {
     }
   }
 
-  /// "Search" on the keyboard: all places of that name go to the map, a
-  /// single answer opens at once.
+  /// "Search" on the keyboard: the places named by what was typed in full go
+  /// to the map, a single one opens. A word only begun picks nothing: the
+  /// list stays for the user to choose from.
   Future<bool> _toMap(String q, LuxCam? at, int token) async {
     final onList = widget.onList;
     if (onList == null || _remote.isEmpty) return false;
-    final all = await _geo.alike(q, _remote, near: at);
+    final words = tokens(brandOf(q) ?? q);
+    if (!_remote.any((p) => whole(words, p.name))) {
+      _focus.unfocus();
+      return false;
+    }
+    final all = [
+      for (final p in await _geo.alike(q, _remote, near: at))
+        if (whole(words, p.name)) p,
+    ];
     if (!mounted || token != _token) return true;
     if (all.length > 1) {
       onList(FoundList(categoryKey(all.first.cls!), all, title: brandOf(q) ?? all.first.name));
       Navigator.of(context).pop();
       return true;
     }
-    if (all.isEmpty && _remote.length > 1) return false;
-    _pick(all.firstOrNull ?? _remote.first);
-    return true;
+    if (all.length == 1) {
+      _pick(all.first);
+      return true;
+    }
+    final named = [for (final p in _remote) if (whole(words, p.name)) p];
+    if (_remote.length == 1 && named.length == 1) {
+      _pick(named.first);
+      return true;
+    }
+    _focus.unfocus();
+    return false;
   }
 
   /// Saved places answer instantly, before the network does — that is half

@@ -63,6 +63,31 @@ class Look {
       street, main, primary, motorway, glow, rail, border, ink, inkSoft, inkFaint,
       waterInk, shieldInk, halo, building3d, shield;
 
+  /// [a] moved [t] of the way to [b].
+  static String blend(String a, String b, double t) {
+    final x = int.parse(a.substring(1, 7), radix: 16);
+    final y = int.parse(b.substring(1, 7), radix: 16);
+    var c = 0;
+    for (final shift in [16, 8, 0]) {
+      final from = (x >> shift) & 255, to = (y >> shift) & 255;
+      c |= (from + (to - from) * t).round() << shift;
+    }
+    return '#${c.toRadixString(16).padLeft(6, '0')}';
+  }
+
+  bool get dark {
+    final c = int.parse(land.substring(1, 7), radix: 16);
+    return ((c >> 16) & 255) * 0.3 + ((c >> 8) & 255) * 0.59 + (c & 255) * 0.11 < 110;
+  }
+
+  /// Low houses lighter, towers deeper; at night the towers warm, as if lit.
+  List<Object> get houses => [
+        'interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 8],
+        5, blend(building3d, dark ? '#000000' : '#FFFFFF', dark ? 0.1 : 0.16),
+        25, building3d,
+        80, blend(building3d, dark ? '#E8B872' : '#000000', dark ? 0.2 : 0.16),
+      ];
+
   /// The colour of the big roads with [part] of it left over the land.
   String far(double part) {
     final a = int.parse(land.substring(1), radix: 16);
@@ -376,20 +401,6 @@ Map<String, Object?> _document(String lang) => {
             'fill-opacity': _z([14, 0, 15, 1], base: 1),
           },
         },
-        {
-          'id': 'building-3d',
-          'type': 'fill-extrusion',
-          'source': 'openmaptiles',
-          'source-layer': 'building',
-          'minzoom': 15,
-          'layout': {'visibility': 'none'},
-          'paint': {
-            'fill-extrusion-color': _k.building3d,
-            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
-            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
-            'fill-extrusion-opacity': 0.9,
-          },
-        },
         _line('rail', 'transportation', _k.rail, _z([11, 0.6, 15, 1.4, 18, 3]),
             filter: ['all', _solid, _is('class', ['rail', 'transit'])], minzoom: 11),
         _line('path', 'transportation', _k.walk ?? _k.street, _z([15, 0.8, 18, 4, 20, 9]),
@@ -399,6 +410,24 @@ Map<String, Object?> _document(String lang) => {
         _line('tunnel', 'transportation', _k.main, _z([11, 0.8, 14, 2.4, 18, 16]),
             filter: ['all', ['!', _solid], _is('class', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary'])],
             minzoom: 11, opacity: 0.35),
+        {
+          'id': 'bridge-shade',
+          'type': 'line',
+          'source': 'openmaptiles',
+          'source-layer': 'transportation',
+          'minzoom': 14,
+          'filter': ['all', ['==', ['get', 'brunnel'], 'bridge'],
+            _is('class', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor'])],
+          'layout': {'visibility': 'none', 'line-cap': 'butt', 'line-join': 'round'},
+          'paint': {
+            'line-color': '#000000',
+            'line-opacity': _k.dark ? 0.45 : 0.3,
+            'line-width': _z([14, 6, 16, 14, 18, 40, 20, 110]),
+            'line-blur': _z([14, 3, 18, 12]),
+            'line-translate': [0, 8],
+            'line-translate-anchor': 'viewport',
+          },
+        },
         _road('street-edge', _k.casing, ['minor', 'service'], _z([14, 3, 16, 8, 18, 22, 20, 64]), minzoom: 14),
         _road('street', _k.street, ['minor', 'service'], _z([12, 0.5, 14, 1.8, 16, 6, 18, 18, 20, 58])),
         _road('main-edge', _k.casing, ['secondary', 'tertiary'], _z([12, 2.4, 14, 5, 16, 11, 18, 30, 20, 82]),
@@ -432,6 +461,20 @@ Map<String, Object?> _document(String lang) => {
               'line-width': _z([5, 0.6, 9, 1.3, 12, 2.8, 14, 5.4, 16, 12, 18, 33, 20, 88]),
             },
           },
+        {
+          'id': 'building-3d',
+          'type': 'fill-extrusion',
+          'source': 'openmaptiles',
+          'source-layer': 'building',
+          'minzoom': 15,
+          'layout': {'visibility': 'none'},
+          'paint': {
+            'fill-extrusion-color': _k.houses,
+            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8],
+            'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+            'fill-extrusion-opacity': 0.9,
+          },
+        },
         {
           ..._line('border', 'boundary', _k.border, _z([1, 0.6, 6, 1.2, 12, 2]),
               filter: ['all', ['==', ['get', 'admin_level'], 2], ['!=', ['get', 'maritime'], 1]]),

@@ -35,6 +35,9 @@ class OverMap extends ChangeNotifier {
   /// The marker shown; null for the plain dot.
   String? marker;
 
+  /// The marker stands up from the ground of a tilted map as a solid.
+  bool solid = false;
+
   LatLng? get me => _me;
 
   /// Shows the user at [at]; null hides them. A short way is glided.
@@ -243,6 +246,13 @@ class _Painter extends CustomPainter {
     _picture(canvas, img, Rect.fromLTWH(p.dx - w / 2, p.dy - h, w, h));
   }
 
+  static final _plain = Paint()..filterQuality = FilterQuality.medium;
+  static final _side = Paint()
+    ..filterQuality = FilterQuality.medium
+    ..colorFilter = const ColorFilter.mode(Color(0x66000000), BlendMode.srcATop);
+  static final _shadow = Paint()
+    ..colorFilter = const ColorFilter.mode(Color(0x40000000), BlendMode.srcIn);
+
   static void _picture(Canvas canvas, ui.Image img, Rect to) => canvas.drawImageRect(
       img,
       Offset.zero & Size(img.width.toDouble(), img.height.toDouble()),
@@ -365,11 +375,25 @@ class _Painter extends CustomPainter {
 
     if (img != null) {
       if (!seen) return;
-      ground(() => _picture(
-          canvas,
-          img,
-          Rect.fromCenter(
-              center: Offset.zero, width: img.width / dpr, height: img.height / dpr)));
+      // Smaller once the map is far out, as a car is no use over a country.
+      final k = ((cam.zoom - 6) / 8).clamp(0.0, 1.0) * 0.5 + 0.5;
+      final to = Rect.fromCenter(
+          center: Offset.zero, width: img.width / dpr * k, height: img.height / dpr * k);
+      final lift = over.solid ? 7 * k * math.sin(cam.pitch * math.pi / 180) : 0.0;
+      if (lift < 1.5) {
+        ground(() => _picture(canvas, img, to));
+        return;
+      }
+      final src = Offset.zero & Size(img.width.toDouble(), img.height.toDouble());
+      ground(() => canvas.drawImageRect(img, src, to.shift(const Offset(0, 2)), _shadow));
+      const steps = 5;
+      for (var i = 0; i <= steps; i++) {
+        canvas
+          ..save()
+          ..translate(0, -lift * i / steps);
+        ground(() => canvas.drawImageRect(img, src, to, i == steps ? _plain : _side));
+        canvas.restore();
+      }
       return;
     }
     final perPixel = 40075016.7 *

@@ -458,6 +458,9 @@ class VmapEngine extends ChangeNotifier {
     final keepRasters = _sheet != null && rasterKey == _rasterKey;
     _rasterKey = rasterKey;
     _sheet = sheet;
+    _styleLight = sheet.light;
+    if (_light case final l?) sheet.light = l;
+    _useMoves(sheet);
     reconcileRasters(
       _rasters,
       sheet.rasters,
@@ -547,6 +550,41 @@ class VmapEngine extends ChangeNotifier {
   /// from [data], a document or its text; null draws nothing. The style is
   /// not read again, and what the source showed stays until its tiles are
   /// built from the new data.
+  ExtrusionLight? _light, _styleLight;
+
+  /// Shades the buildings by [json], a style `light`, in place of the
+  /// style's own; null gives the style's back. Kept through a new style.
+  void setLight(Object? json) {
+    _light = json == null ? null : ExtrusionLight.of(json);
+    final sheet = _sheet;
+    if (sheet == null || _disposed) return;
+    sheet.light = _light ?? _styleLight ?? sheet.light;
+    notifyListeners();
+  }
+
+  final Map<String, Object?> _moves = {};
+  final Expando<(Expr?,)> _ownMoves = Expando();
+
+  /// Draws layer [id] moved by [translate], a `*-translate` value, without
+  /// building the style again; null gives the style's own back.
+  void setTranslate(String id, Object? translate) {
+    _moves[id] = translate;
+    final sheet = _sheet;
+    if (sheet == null || _disposed) return;
+    _useMoves(sheet);
+    notifyListeners();
+  }
+
+  void _useMoves(StyleSheet sheet) {
+    if (_moves.isEmpty) return;
+    for (final layer in sheet.layers) {
+      if (!_moves.containsKey(layer.id)) continue;
+      final own = _ownMoves[layer] ??= (layer.translate,);
+      final to = _moves[layer.id];
+      layer.translate = to == null ? own.$1 : compileExpr(to);
+    }
+  }
+
   void setData(String source, Object? data) {
     if (_disposed) return;
     if (data == null) {

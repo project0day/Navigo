@@ -43,6 +43,14 @@ double hits(List<String> words, String text) {
   return n / words.length;
 }
 
+/// Whether every one of [words] is a whole word of [text], not only the
+/// start of one: what the user typed in full.
+bool whole(List<String> words, String text) {
+  if (words.isEmpty) return false;
+  final have = fold(text).split(' ').toSet();
+  return words.every(have.contains);
+}
+
 final _settled = RegExp(
     'город|столиц|коммун|муницип|пос[её]л|село|деревн|city|capital|commune|'
     'ville|town|village|ciudad|municip|stadt|gemeinde',
