@@ -32,6 +32,9 @@ class OverMap extends ChangeNotifier {
   /// Where the phone or the marker points; null when nobody knows.
   double? bearing;
 
+  /// Where the phone looks while the marker keeps the way it went.
+  double? facing;
+
   /// The marker shown; null for the plain dot.
   String? marker;
 
@@ -41,9 +44,11 @@ class OverMap extends ChangeNotifier {
   LatLng? get me => _me;
 
   /// Shows the user at [at]; null hides them. A short way is glided.
-  void showMe(LatLng? at, {String? marker, double? bearing, double accuracy = 0}) {
+  void showMe(LatLng? at,
+      {String? marker, double? bearing, double? facing, double accuracy = 0}) {
     this.marker = marker;
     this.bearing = bearing;
+    this.facing = facing;
     this.accuracy = accuracy;
     final now = _me;
     if (at == null || now == null || _far(now, at)) {
@@ -253,6 +258,28 @@ class _Painter extends CustomPainter {
   static final _shadow = Paint()
     ..colorFilter = const ColorFilter.mode(Color(0x40000000), BlendMode.srcIn);
 
+  /// A soft light the way the phone looks, under a marker that does not turn.
+  static void _beam(Canvas canvas, Offset p, double flat, double turn, double r) {
+    const half = 0.5;
+    canvas
+      ..save()
+      ..translate(p.dx, p.dy)
+      ..scale(1, flat)
+      ..rotate(turn)
+      ..drawPath(
+          Path()
+            ..moveTo(0, 0)
+            ..arcTo(Rect.fromCircle(center: Offset.zero, radius: r), -math.pi / 2 - half,
+                half * 2, false)
+            ..close(),
+          Paint()
+            ..shader = ui.Gradient.radial(Offset.zero, r, [
+              _blue.withValues(alpha: 0.5),
+              _blue.withValues(alpha: 0),
+            ]))
+      ..restore();
+  }
+
   static void _picture(Canvas canvas, ui.Image img, Rect to) => canvas.drawImageRect(
       img,
       Offset.zero & Size(img.width.toDouble(), img.height.toDouble()),
@@ -381,10 +408,12 @@ class _Painter extends CustomPainter {
           center: Offset.zero, width: img.width / dpr * k, height: img.height / dpr * k);
       final lift = over.solid ? 7 * k * math.sin(cam.pitch * math.pi / 180) : 0.0;
       if (lift < 1.5) {
+        if (over.facing case final f?) _beam(canvas, p, flat, (f - cam.bearing) * math.pi / 180, to.longestSide * 0.95);
         ground(() => _picture(canvas, img, to));
         return;
       }
       final src = Offset.zero & Size(img.width.toDouble(), img.height.toDouble());
+      if (over.facing case final f?) _beam(canvas, p, flat, (f - cam.bearing) * math.pi / 180, to.longestSide * 0.95);
       ground(() => canvas.drawImageRect(img, src, to.shift(const Offset(0, 2)), _shadow));
       const steps = 5;
       for (var i = 0; i <= steps; i++) {

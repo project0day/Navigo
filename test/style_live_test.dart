@@ -116,6 +116,9 @@ void main() {
             engine.over
               ..solid = true
               ..showMe(const LatLng(48.8628, 2.3418), marker: 'nav-puck-arrow', bearing: 330);
+          } else if (Platform.environment['CAR'] != null) {
+            await engine.showCar((lat: 48.86335, lon: 2.34155, heading: 300));
+            engine.over.showMe(const LatLng(48.8628, 2.3405), bearing: 20, accuracy: 12);
           } else {
             engine.over.showMe(const LatLng(48.8640, 2.3385), bearing: 40, accuracy: 30);
           }

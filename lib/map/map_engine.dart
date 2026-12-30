@@ -16,6 +16,7 @@ import '../core/geo_math.dart' show bearingDeg;
 import '../core/suncalc.dart' show sunPlace;
 import '../core/dlog.dart';
 import '../core/strings.dart';
+import '../places/place_text.dart' show pt;
 import '../places/street_cover.dart';
 import '../places/street_coverage.dart';
 import '../places/street_photos.dart';
@@ -41,6 +42,7 @@ const String kPinSrc = 'lux-pins';
 const String kFoundSrc = 'lux-found';
 const String kChosenSrc = 'lux-chosen';
 const String kFavSrc = 'lux-favs';
+const String kCarSrc = 'lux-car';
 const String kIncSrc = 'lux-inc';
 const String kTransitSrc = 'lux-transit';
 const String kCamSrc = 'lux-cams';
@@ -441,6 +443,7 @@ class MapEngine {
     await add('src chosen', () => c.addGeoJsonSource(kChosenSrc, _emptyFeatures()));
     await add('src pins', () => c.addGeoJsonSource(kPinSrc, _emptyFeatures(), keep: true));
     await add('src favs', () => c.addGeoJsonSource(kFavSrc, _emptyFeatures()));
+    await add('src car', () => c.addGeoJsonSource(kCarSrc, _emptyFeatures()));
     await add('src incidents', () => c.addGeoJsonSource(kIncSrc, _emptyFeatures(), keep: true));
     await add('src transit', () => c.addGeoJsonSource(kTransitSrc, _emptyFeatures(), keep: true));
     await add('src cams', () => c.addGeoJsonSource(kCamSrc, _emptyFeatures(), keep: true));
@@ -710,6 +713,39 @@ class MapEngine {
         ),
       ),
     );
+    // The parked car lies on the road; its tag stands over it. Both are
+    // drawn each frame like the pins, so they never trail the map.
+    await add(
+      'layer car',
+      () => c.addSymbolLayer(
+        kCarSrc,
+        'ov-car',
+        const SymbolLayerProperties(
+          iconImage: 'lux-car-parked',
+          iconSize: ['interpolate', ['linear'], ['zoom'], 11, 0.6, 17, 1.2],
+          iconRotate: ['get', 'b'],
+          iconRotationAlignment: 'map',
+          iconPitchAlignment: 'map',
+          iconAllowOverlap: true,
+          iconIgnorePlacement: true,
+        ),
+      ),
+    );
+    await add(
+      'layer car tag',
+      () => c.addSymbolLayer(
+        kCarSrc,
+        'ov-car-tag',
+        const SymbolLayerProperties(
+          iconImage: ['get', 't'],
+          iconSize: 1,
+          iconAnchor: 'bottom',
+          iconAllowOverlap: true,
+          iconIgnorePlacement: true,
+        ),
+        minzoom: 13,
+      ),
+    );
     // v5.8: fixed speed cameras along the route (OSM) — red badges that
     // sit right above the incidents layer and below the pins.
     await add(
@@ -730,6 +766,7 @@ class MapEngine {
     _favImages.clear();
     _favDark = !lightMap;
     await add('favs reapply', _pushFavorites);
+    await add('car reapply', _pushCar);
 
     // Walking is a row of round dots in the colour of the route.
     await add(
@@ -839,6 +876,10 @@ class MapEngine {
     await Future<void>.delayed(const Duration(milliseconds: 220));
     if (mine == _drawing) over.dropGrow();
   }
+
+  /// The route from the user onwards: the way behind leaves the map.
+  Future<void> trimRoute(List<List<double>> ahead) =>
+      ahead.length < 2 ? Future.value() : _putRoute(ahead);
 
   Future<void> drawRoute(List<List<double>>? line) {
     _drawing++;
@@ -1140,6 +1181,39 @@ class MapEngine {
     if (c != _c || !identical(favs, _favs)) return;
     await c.setGeoJsonSource(
         kFavSrc, feats.isEmpty ? _emptyFeatures() : _fc(feats));
+  }
+
+  ({double lat, double lon, double heading})? _car;
+
+  /// The parked car on the map, or none while one drives it.
+  Future<void> showCar(({double lat, double lon, double heading})? car) async {
+    _car = car;
+    await _pushCar();
+  }
+
+  Future<void> _pushCar() async {
+    final c = _c, car = _car;
+    if (c == null || !_styleReady) return;
+    final name = pt('myCar'), tag = 'lux-car-tag-$name';
+    if (car != null) {
+      for (final (key, png) in [
+        ('lux-car-parked', parkedCarPng),
+        (tag, () => carTagPng(name)),
+      ]) {
+        if (!_favImages.add(key)) continue;
+        try {
+          await c.addImage(key, await png());
+        } catch (_) {
+          _favImages.remove(key);
+        }
+      }
+    }
+    if (c != _c || !identical(car, _car)) return;
+    await c.setGeoJsonSource(
+        kCarSrc,
+        car == null
+            ? _emptyFeatures()
+            : _fc([feature('Point', _xy([car.lat, car.lon]), {'b': car.heading, 't': tag})]));
   }
 
   Future<void> showSelection(double lat, double lon) async {

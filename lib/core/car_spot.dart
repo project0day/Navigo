@@ -7,9 +7,13 @@ class CarSpot {
     this.note = '',
     this.photo = '',
     this.rough = false,
+    this.heading,
   });
 
   final DateTime at;
+
+  /// Where the nose points, degrees from north.
+  final double? heading;
 
   /// Null when nobody said; the street is 0.
   final int? floor;
@@ -42,6 +46,7 @@ class CarSpot {
         note: note ?? this.note,
         photo: photo ?? this.photo,
         rough: rough,
+        heading: heading,
       );
 
   Map<String, Object> toJson() => {
@@ -51,6 +56,7 @@ class CarSpot {
         if (note.isNotEmpty) 'note': note,
         if (photo.isNotEmpty) 'photo': photo,
         if (rough) 'rough': true,
+        'hd': ?heading,
       };
 
   static CarSpot? read(Object? j) => j is Map && j['at'] is num
@@ -61,6 +67,7 @@ class CarSpot {
           note: '${j['note'] ?? ''}',
           photo: '${j['photo'] ?? ''}',
           rough: j['rough'] == true,
+          heading: (j['hd'] as num?)?.toDouble(),
         )
       : null;
 }

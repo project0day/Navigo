@@ -284,7 +284,7 @@ class NavCam {
     _lon = o + _carryLon;
     final turned = _turn(_brg, _on ? _bearingAt(_s) : _fixBrg);
     _brg = _wrap(_brg + turned * (1 - math.exp(-dt / 0.22)));
-    over.put(_image, LatLng(_lat, _lon), _brg, _tail());
+    over.put(_image, LatLng(_lat, _lon), _brg, const []);
 
     final goalBrg = _northUp ? 0.0 : _brg, goalTilt = _northUp ? 0.0 : _wantTilt;
     _swing = _turn(_camBrg, goalBrg);
@@ -301,24 +301,6 @@ class NavCam {
         (goalTilt - _tilt).abs() < 0.05 &&
         _blend >= 1;
     _quiet = still ? _quiet + 1 : 0;
-  }
-
-  /// The road right behind the marker, driven between two fixes.
-  List<LatLng> _tail() {
-    if (!_on) return const [];
-    final a = math.max(0.0, math.min(_fixS, _s) - _fixV * 2 - 10);
-    if (_s - a < 1) return const [];
-    LatLng at(double x) {
-      final (la, lo) = _pointAt(x);
-      return LatLng(la, lo);
-    }
-
-    return [
-      at(a),
-      for (var i = _segment(a) + 1; i < _cum.length && _cum[i] < _s; i++)
-        LatLng(_line[i][0], _line[i][1]),
-      at(_s),
-    ];
   }
 
   /// The marker is pinned to a point of the screen and the map turns and

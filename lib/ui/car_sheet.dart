@@ -26,7 +26,7 @@ typedef CarHere = ({double lat, double lon, bool rough});
 const _blue = Color(0xFF2F7DE1);
 
 /// Marks the car where the phone stands.
-Future<void> parkHere(AppState st, CarHere at) => st.setCar(
+Future<void> parkHere(AppState st, CarHere at, {double? heading}) => st.setCar(
       LuxPlace(
         name: pt('myCar'),
         lat: at.lat,
@@ -35,6 +35,7 @@ Future<void> parkHere(AppState st, CarHere at) => st.setCar(
         category: 'parking',
       ),
       rough: at.rough,
+      heading: heading,
     );
 
 Future<void> showCarSheet(

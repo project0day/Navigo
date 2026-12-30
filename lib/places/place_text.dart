@@ -385,6 +385,8 @@ const Map<String, List<String>> _t = {
   'carNoPairs': ['Телефон пока не связан ни с одной машиной', 'No paired devices yet', 'Aucun appareil associé', 'Aún no hay dispositivos vinculados', 'Noch keine gekoppelten Geräte'],
   'carAuto': ['Место машины запомнено', 'Car place remembered', 'Place de la voiture mémorisée', 'Sitio del coche guardado', 'Parkplatz gemerkt'],
   'carAutoText': ['Нажмите, чтобы добавить этаж, место или фото', 'Tap to add the floor, spot or a photo', 'Touchez pour ajouter l’étage, la place ou une photo', 'Toca para añadir planta, plaza o foto', 'Tippen, um Etage, Platz oder Foto hinzuzufügen'],
+  'carApart': ['Машина отдельно от меня', 'Car apart from me', 'Voiture à part', 'Coche aparte', 'Auto getrennt'],
+  'carApartSub': ['Припаркованная машина лежит на карте, а вы — точка, пока не поедете', 'The parked car lies on the map and you are a dot until you drive', 'La voiture garée reste sur la carte, vous êtes un point tant que vous ne roulez pas', 'El coche aparcado queda en el mapa y tú eres un punto hasta que conduces', 'Das geparkte Auto liegt auf der Karte, du bist ein Punkt, bis du fährst'],
   'carKept': ['Место машины отмечено на карте', 'Your car is marked on the map', 'Voiture marquée sur la carte', 'Coche marcado en el mapa', 'Auto auf der Karte markiert'],
   'carHere': ['Машина здесь', 'Car is here', 'Voiture ici', 'Coche aquí', 'Auto steht hier'],
   'carGone': ['Убрать метку машины', 'Remove the car marker', 'Retirer la voiture', 'Quitar el coche', 'Auto entfernen'],

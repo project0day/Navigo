@@ -5,6 +5,7 @@ library;
 import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:vmap/vmap.dart' show GeometrySink, MvtTile;
@@ -158,10 +159,7 @@ class _MiniMapState extends State<MiniMap> {
   @override
   Widget build(BuildContext context) {
     final m = widget.theme.map;
-    return RepaintBoundary(
-      child: CustomPaint(
-        size: Size.infinite,
-        painter: _MiniPainter(
+    final painter = _MiniPainter(
           shapes: _shapes,
           box: _box,
           lines: widget.lines,
@@ -182,9 +180,54 @@ class _MiniMapState extends State<MiniMap> {
           ground: _hex(m.background),
           route: _hex(m.route),
           casing: _hex(m.routeCasing),
-        ),
-      ),
+        );
+    return RepaintBoundary(
+      child: LayoutBuilder(builder: (context, box) {
+        final size = box.biggest;
+        if (_shapes.isNotEmpty && size.isFinite && !size.isEmpty) {
+          final key = Object.hash(identityHashCode(_shapes), identityHashCode(widget.lines),
+              identityHashCode(widget.theme), size);
+          if (key != _shotKey) {
+            _shotKey = key;
+            _snap(painter, size, MediaQuery.devicePixelRatioOf(context), key);
+          }
+          if (_shot case final img? when _shotOf == key) {
+            return RawImage(image: img, fit: BoxFit.fill, width: size.width, height: size.height);
+          }
+        }
+        return CustomPaint(size: Size.infinite, painter: painter);
+      }),
     );
+  }
+
+  // A still picture of the map: drawing its many lines again in every
+  // frame of a scroll is what made the list stutter.
+  ui.Image? _shot;
+
+  @override
+  void dispose() {
+    _shot?.dispose();
+    super.dispose();
+  }
+  int? _shotKey, _shotOf;
+
+  Future<void> _snap(_MiniPainter painter, Size size, double dpr, int key) async {
+    final rec = ui.PictureRecorder();
+    final canvas = Canvas(rec)..scale(dpr);
+    painter.paint(canvas, size);
+    final pic = rec.endRecording();
+    final img = await pic.toImage((size.width * dpr).round(), (size.height * dpr).round());
+    pic.dispose();
+    if (!mounted || key != _shotKey) {
+      img.dispose();
+      return;
+    }
+    final old = _shot;
+    setState(() {
+      _shot = img;
+      _shotOf = key;
+    });
+    old?.dispose();
   }
 }
 

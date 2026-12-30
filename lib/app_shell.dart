@@ -73,6 +73,25 @@ class NavigoApp extends StatelessWidget {
       splashFactory: InkSparkle.splashFactory,
       fontFamily: 'Roboto',
       iconTheme: const IconThemeData(weight: 500, opticalSize: 24),
+      // One look for every notice: a dark rounded card floating over the map.
+      snackBarTheme: SnackBarThemeData(
+        behavior: SnackBarBehavior.floating,
+        backgroundColor: t.isDark ? const Color(0xF2252D3B) : const Color(0xF21B2230),
+        elevation: 10,
+        insetPadding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: Color(0x1FFFFFFF)),
+        ),
+        contentTextStyle: const TextStyle(
+          color: Colors.white,
+          fontSize: 15,
+          fontWeight: FontWeight.w600,
+          height: 1.3,
+        ),
+        actionTextColor: Color.lerp(t.primary, Colors.white, 0.25),
+        closeIconColor: Colors.white70,
+      ),
       pageTransitionsTheme: const PageTransitionsTheme(
         builders: {
           TargetPlatform.android: ZoomPageTransitionsBuilder(),

@@ -200,6 +200,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool? _appliedSun;
   DateTime _lightAt = DateTime(2000);
   double _turnAt = -1;
+  double _trimmedAt = -1;
   String _appliedStreet = '';
   String _appliedExtras = '';
 
@@ -212,6 +213,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   double lat = _noLat, lon = _noLon;
   double zoom0 = 1.6;
   double heading = 0;
+
+  /// The way last driven or walked; a parked marker keeps it.
+  double _course = 0;
 
   // v5.1 CAMERA CONTRACT: the map NEVER drags itself back to the user while
   // the user is browsing. The camera follows the finger — period. One-time
@@ -575,8 +579,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   String _puckSig = '-';
 
+  /// Last time the phone moved at a car's pace.
+  DateTime? _droveAt;
+
+  bool _driving(AppState st) =>
+      (st.mode == TravelMode.car &&
+          (st.navPhase == NavPhase.navigating ||
+              st.navPhase == NavPhase.rerouting)) ||
+      (_droveAt != null &&
+          DateTime.now().difference(_droveAt!).inMinutes < 3);
+
+  String _carSig = '-';
+
+  /// The parked car lies on the map until one drives again: then the
+  /// marker of oneself is the car.
+  void _syncCar(AppState st) {
+    final car = st.car;
+    final show = car != null && st.carApartOn && !_driving(st);
+    final hd = st.spot?.heading ?? 0;
+    final sig = show ? '${car.lat},${car.lon},$hd' : '';
+    if (sig == _carSig) return;
+    _carSig = sig;
+    unawaited(engine.showCar(
+        show ? (lat: car.lat, lon: car.lon, heading: hd) : null));
+  }
+
   void _syncPuck(AppState state) {
-    final kind = state.puckKind;
+    _syncCar(state);
+    var kind = state.puckKind;
     final shown = gpsReady && _hasRealFix;
     final navActive =
         state.navPhase == NavPhase.navigating ||
@@ -586,16 +616,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _puckSig = '';
       return;
     }
+    // Out of the parked car one is a dot again.
+    if (state.car != null &&
+        state.carApartOn &&
+        !_driving(state) &&
+        (kind == PuckKind.car || kind == PuckKind.arrow)) {
+      kind = PuckKind.dot;
+    }
     final dev = navActive ? null : state.deviceHeading;
     final dot = kind == PuckKind.dot;
-    final bearing = dev ?? (dot && !navActive ? null : heading);
-    final sig = shown ? '$kind|$lat,$lon,$bearing,$_accuracy' : '';
+    // A car or an arrow turns with the way it moves, not with the phone:
+    // standing still it keeps its last course and a beam shows the phone.
+    final still = !navActive && !dot && state.speedKmh < 5;
+    final bearing = still
+        ? _course
+        : !navActive && !dot
+            ? heading
+            : dev ?? (dot && !navActive ? null : heading);
+    final facing = still ? dev : null;
+    final sig = shown ? '$kind|$lat,$lon,$bearing,$facing,$_accuracy' : '';
     if (sig == _puckSig) return;
     _puckSig = sig;
     engine.over.showMe(
       shown ? ml.LatLng(lat, lon) : null,
       marker: dot ? null : 'lux-puck-${kind.name}',
       bearing: bearing,
+      facing: facing,
       accuracy: _accuracy,
     );
   }
@@ -619,16 +665,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     if (f.accuracy > 25) return;
-    if (f.speed >= 2.5) {
+    // A stop is only a guess until the driver walks away from it: a red
+    // light or a queue ends with the car moving on.
+    if (f.speed >= 2.2) {
       _rolling = true;
+      _stopAt = null;
     } else if (f.speed < 0.8 && _rolling) {
       _rolling = false;
+      _stopAt = (f.lat, f.lon, _course);
+    } else if (_stopAt case (final a, final o, final hd)?
+        when distanceM(a, o, f.lat, f.lon) > 40) {
+      _stopAt = null;
+      _settleTill = null;
+      _droveAt = null;
       final st = context.read<AppState>();
       if (st.car == null) return;
-      DLog.w('car', 'stopped, place moved');
-      unawaited(parkHere(st, (lat: f.lat, lon: f.lon, rough: false)));
+      DLog.w('car', 'walked off, place moved');
+      unawaited(parkHere(st, (lat: a, lon: o, rough: false), heading: hd));
     }
   }
+
+  /// Where the car last came to rest since it was kept, and its course.
+  (double, double, double)? _stopAt;
 
   /// Under the ground only guesses come in, so the last good place counts:
   /// that is the way in.
@@ -655,8 +713,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void _keepCar({bool tell = false}) {
     final at = _carHere();
     if (at == null) return;
-    unawaited(parkHere(context.read<AppState>(), at));
-    _settleTill = DateTime.now().add(const Duration(minutes: 5));
+    unawaited(parkHere(context.read<AppState>(), at, heading: _course));
+    _droveAt = null;
+    _settleTill = DateTime.now().add(const Duration(minutes: 10));
+    _stopAt = null;
     _rolling = true;
     if (!tell) return;
     ScaffoldMessenger.of(context)
@@ -713,6 +773,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (f.accuracy <= 30) _sharp = (la, lo, _gotAt);
       // Without a usable course the marker keeps its last bearing.
       heading = f.heading ?? heading;
+      if (f.speed >= 1.4 && f.heading != null) _course = f.heading!;
+      if (f.speed >= 4.2) _droveAt = _gotAt;
     }
 
     final state = context.read<AppState>();
@@ -833,7 +895,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (h != null) h.copyWith(kind: 'home'),
       if (w != null) w.copyWith(kind: 'work'),
       ...state.favorites,
-      ?state.car,
+      if (!state.carApartOn) ?state.car,
     ];
     final sig = places
         .map((p) => '${p.kind},${p.lat},${p.lon},${p.name},${p.icon},${p.colorIdx}')

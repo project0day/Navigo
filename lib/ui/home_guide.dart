@@ -88,7 +88,10 @@ extension _HomeGuide on _HomeScreenState {
       final pace = state.traffic.pace;
       state.updateProgress(n.remainM,
           pace == null ? n.remainS : n.plannedS * pace, n.traveled);
-      unawaited(engine.drawTraveled(state.traveledLine));
+      if (!off && (n.s - _trimmedAt).abs() > 3) {
+        _trimmedAt = n.s;
+        unawaited(engine.trimRoute(n.track.slice(n.s, n.track.length)));
+      }
       _updateCarNotification(state);
     }
 
@@ -635,7 +638,7 @@ extension _HomeGuide on _HomeScreenState {
       if (state.mode == TravelMode.car &&
           state.drivenMeters > 300 &&
           state.remainingMeters < 1000) {
-        _keepCar(tell: true);
+        _keepCar();
       }
     }
     await _endGuidance();

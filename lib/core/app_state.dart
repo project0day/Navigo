@@ -33,7 +33,7 @@ import 'strings.dart';
 /// The ONE version the UI shows. It used to be a literal in the About block,
 /// where it froze at 5.6.0 while pubspec had long moved on. Keep it in step
 /// with `version:` in pubspec.yaml.
-const String kAppVersion = '7.1.29';
+const String kAppVersion = '7.1.35';
 
 /// Transport profile for routing. v5.7 adds [transit] — public transport
 /// (bus / metro / RER / tram) via the keyless Transitous router.
@@ -368,6 +368,9 @@ class AppState extends ChangeNotifier {
   bool camWarnOn = true;
   bool sunWarnOn = true;
 
+  /// The parked car lies on the map by itself; out of it one is a dot.
+  bool carApartOn = false;
+
   /// Buttons of clear glass over the map; costs some smoothness.
   bool get glassOn => MapGlass.on.value;
 
@@ -381,7 +384,7 @@ class AppState extends ChangeNotifier {
   bool smallIcons = true;
 
   /// Guidance seen low over a town of 3D houses, with the sky at the top.
-  bool city3d = true;
+  bool city3d = false;
 
   /// Profile: picture path, chosen icon, name; the first screen seen.
   String face = '';
@@ -884,6 +887,7 @@ class AppState extends ChangeNotifier {
     avoidFerries = _prefs.getBool('lux.noFerry') ?? false;
     hapticsOn = _prefs.getBool('lux.haptics') ?? true;
     camWarnOn = _prefs.getBool('lux.cams') ?? true;
+    carApartOn = _prefs.getBool('lux.carApart') ?? false;
     chipsOn = _prefs.getBool('lux.chips') ?? true;
     sightsOn = _prefs.getBool('lux.sights') ?? true;
     linesOn = _prefs.getBool('lux.lines') ?? true;
@@ -895,7 +899,7 @@ class AppState extends ChangeNotifier {
     flybyOn = _prefs.getBool('lux.flyby') ?? false;
     rocketsOn = _prefs.getBool('lux.rockets') ?? flybyOn;
     smallIcons = _prefs.getBool('lux.small') ?? true;
-    city3d = _prefs.getBool('lux.city3d') ?? true;
+    city3d = _prefs.getBool('lux.city3d') ?? false;
     face = _prefs.getString('lux.face') ?? '';
     avatar = _prefs.getInt('lux.avatar') ?? 0;
     nick = _prefs.getString('lux.nick') ?? '';
@@ -1205,6 +1209,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> setCarApart(bool v) async {
+    carApartOn = v;
+    await _prefs.setBool('lux.carApart', v);
+    notifyListeners();
+  }
+
   Future<void> setCamWarn(bool v) async {
     camWarnOn = v;
     if (!v) camAlert = null;
@@ -1287,7 +1297,8 @@ class AppState extends ChangeNotifier {
   /// Its floor, number and picture; there whenever [car] is.
   CarSpot? spot;
 
-  Future<void> setCar(LuxPlace? p, {DateTime? at, bool rough = false}) async {
+  Future<void> setCar(LuxPlace? p,
+      {DateTime? at, bool rough = false, double? heading}) async {
     final was = car, old = spot;
     if (p == null && was == null) return;
     if (p == null) {
@@ -1309,8 +1320,9 @@ class AppState extends ChangeNotifier {
               place: old.place,
               note: old.note,
               photo: old.photo,
-              rough: rough)
-          : CarSpot(at: now, rough: rough);
+              rough: rough,
+              heading: heading ?? old.heading)
+          : CarSpot(at: now, rough: rough, heading: heading);
     }
     car = p;
     await _savePlace('lux.car', p);

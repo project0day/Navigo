@@ -383,6 +383,13 @@ class SettingsPage extends StatelessWidget {
             ],
           ),
         ),
+        _Row(
+          icon: Symbols.local_parking_rounded,
+          tint: const Color(0xFF1F6FEB),
+          title: pt('carApart'),
+          subtitle: pt('carApartSub'),
+          trailing: _Toggle(value: state.carApartOn, onChanged: read.setCarApart),
+        ),
       ]),
     ];
   }
@@ -432,7 +439,7 @@ class SettingsPage extends StatelessWidget {
             tint: const Color(0xFF5E6AD2),
             title: pt('skyNow'),
             chevron: true,
-            onTap: () => _out(context, links.sky),
+            onTap: links.sky,
           ),
         if (links.overhead != null)
           _Row(
@@ -440,7 +447,7 @@ class SettingsPage extends StatelessWidget {
             tint: const Color(0xFF4A6FC9),
             title: pt('overheadRow'),
             chevron: true,
-            onTap: () => _out(context, links.overhead),
+            onTap: links.overhead,
           ),
         if (links.earth != null)
           _Row(
@@ -448,7 +455,7 @@ class SettingsPage extends StatelessWidget {
             tint: const Color(0xFF1E9E8A),
             title: pt('earthRow'),
             chevron: true,
-            onTap: () => _out(context, links.earth),
+            onTap: links.earth,
           ),
       ]),
       const SizedBox(height: 16),

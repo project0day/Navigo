@@ -441,6 +441,78 @@ Future<Uint8List> favPinPng(LuxPlace p) => _pinPng(
       icon: placeIcon(p.icon),
     );
 
+/// The parked car: the own car of the road, grey and at rest.
+Future<Uint8List> parkedCarPng() =>
+    puckPng(PuckKind.car, const Color(0xFFB4BFD0), scale: 1.15);
+
+/// "P · My car" over the parked car; the clear foot keeps it off the roof.
+Future<Uint8List> carTagPng(String name, {double foot = 58}) {
+  const k = 2.6;
+  final text = TextPainter(
+    textDirection: TextDirection.ltr,
+    maxLines: 1,
+    text: TextSpan(
+      text: name,
+      style: const TextStyle(
+        fontFamily: 'Roboto',
+        fontSize: 12.5 * k,
+        fontWeight: FontWeight.w800,
+        color: Color(0xFFEEF2F8),
+      ),
+    ),
+  )..layout(maxWidth: 520);
+  const p = 18 * k, gap = 6 * k, padX = 10 * k, padY = 6 * k;
+  final w = padX * 2 + p + gap + text.width;
+  final h = padY * 2 + p;
+  const shadow = 10.0;
+  return _renderPng((w + shadow * 2).ceil(), (h + shadow * 2 + foot).ceil(),
+      (c, _) {
+    final box = RRect.fromRectAndRadius(
+        Rect.fromLTWH(shadow, shadow, w, h), const Radius.circular(13 * k));
+    c.drawRRect(
+      box.shift(const Offset(0, 4)),
+      Paint()
+        ..color = Colors.black.withValues(alpha: 0.4)
+        ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 8),
+    );
+    c.drawRRect(box, Paint()..color = const Color(0xF00E1420));
+    c.drawRRect(
+      box,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.4
+        ..color = Colors.white.withValues(alpha: 0.18),
+    );
+    final sq = Rect.fromLTWH(shadow + padX, shadow + padY, p, p);
+    c.drawRRect(RRect.fromRectAndRadius(sq, const Radius.circular(5 * k)),
+        Paint()..color = const Color(0xFF1F6FEB));
+    final letter = TextPainter(
+      textDirection: TextDirection.ltr,
+      text: const TextSpan(
+        text: 'P',
+        style: TextStyle(
+            fontFamily: 'Roboto',
+            fontSize: 11.5 * k,
+            fontWeight: FontWeight.w900,
+            color: Colors.white),
+      ),
+    )..layout();
+    letter.paint(c, sq.center - Offset(letter.width / 2, letter.height / 2));
+    text.paint(
+        c, Offset(sq.right + gap, shadow + padY + (p - text.height) / 2));
+    // A short stem points down at the car.
+    final mid = shadow + w / 2;
+    c.drawPath(
+      Path()
+        ..moveTo(mid - 7 * k / 2, shadow + h - 1)
+        ..lineTo(mid + 7 * k / 2, shadow + h - 1)
+        ..lineTo(mid, shadow + h + 5 * k)
+        ..close(),
+      Paint()..color = const Color(0xF00E1420),
+    );
+  });
+}
+
 /// The name of a saved place, drawn under its pin.
 Future<Uint8List> favNamePng(String name, {required bool dark}) {
   TextPainter paint(Paint? edge) => TextPainter(
